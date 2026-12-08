@@ -77,17 +77,14 @@ pub fn save_document(
 
 #[cfg(unix)]
 fn write_with_mode(path: &Path, contents: String, existed: bool) -> Result<(), EditError> {
-    use std::os::unix::fs::PermissionsExt;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path)
-        .map_err(EditError::Io)?;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
     if !existed {
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))
-            .map_err(EditError::Io)?;
+        // Atomic 0600 on creation; `mode` only applies when the file is made.
+        options.mode(0o600);
     }
+    let mut file = options.open(path).map_err(EditError::Io)?;
     std::io::Write::write_all(&mut file, contents.as_bytes()).map_err(EditError::Io)
 }
 
@@ -167,6 +164,11 @@ mod tests {
         std::fs::write(&path, "# changed externally\n").expect("clobber");
         let err = save_document(&doc, &path, &baseline).expect_err("conflict expected");
         assert!(matches!(err, EditError::Conflict), "got {err:?}");
+        // The conflicting write must not have clobbered the external content.
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("re-read"),
+            "# changed externally\n"
+        );
     }
 
     #[cfg(unix)]
@@ -234,6 +236,10 @@ mod tests {
         set_defaults(&mut doc, &[("gitName", toml_edit::value("Acme"))]).expect("defaults");
         let out = doc.to_string();
         assert!(out.contains("# my accounts"), "comment lost: {out}");
+        assert!(
+            out.contains("account = \"Personal\""),
+            "pre-existing defaults content lost: {out}"
+        );
         assert!(out.contains("gitName = \"Acme\""));
         gitwho::config::Config::parse(&out).expect("still parses");
     }
