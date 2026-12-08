@@ -6,7 +6,7 @@ edition = "2021"
 [dependencies]
 gpui = { package = "gpui-unofficial", version = "=1.14.2" }
 gpui_platform = { package = "gpui-platform-gpui-unofficial", version = "=1.14.2", features = ["font-kit"] }
-gpuikit = "0.9.0"
+gpuikit = "=0.9.0"
 gitwho = { path = ".." }
 toml_edit = "0.22"
 globset = "0.4"
