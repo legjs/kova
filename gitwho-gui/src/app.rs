@@ -1,7 +1,6 @@
 //! The root view: three navigation entries on the left, the selected panel on
-//! the right. The accounts panel is the only one implemented in this version;
-//! Resolve and Doctor are labelled placeholders so the navigation shape exists
-//! before those panels do.
+//! the right. Each entry owns its own panel entity; switching pages only swaps
+//! which one is drawn.
 
 use std::path::PathBuf;
 
@@ -13,6 +12,7 @@ use gpuikit::elements::button::button;
 use gpuikit::layout::{h_stack, v_stack};
 
 use crate::accounts_panel::AccountsPanel;
+use crate::doctor_panel::DoctorPanel;
 use crate::resolve_panel::ResolvePanel;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,16 +26,19 @@ pub struct GitwhoApp {
     page: Page,
     accounts: Entity<AccountsPanel>,
     resolve: Entity<ResolvePanel>,
+    doctor: Entity<DoctorPanel>,
 }
 
 impl GitwhoApp {
     fn new(cx: &mut Context<Self>) -> Self {
         let accounts = cx.new(|cx| AccountsPanel::new(accounts_path(), cx));
         let resolve = cx.new(|cx| ResolvePanel::new(accounts_path(), cx));
+        let doctor = cx.new(DoctorPanel::new);
         Self {
             page: Page::Accounts,
             accounts,
             resolve,
+            doctor,
         }
     }
 }
@@ -104,19 +107,7 @@ impl Render for GitwhoApp {
             .child(div().flex_1().h_full().child(match self.page {
                 Page::Accounts => self.accounts.clone().into_any_element(),
                 Page::Resolve => self.resolve.clone().into_any_element(),
-                Page::Doctor => placeholder(
-                    "Doctor",
-                    "See the credential-helper findings grouped by severity.",
-                ),
+                Page::Doctor => self.doctor.clone().into_any_element(),
             }))
     }
-}
-
-fn placeholder(title: &str, body: &str) -> gpui::AnyElement {
-    v_stack()
-        .p_6()
-        .gap_2()
-        .child(div().text_size(px(18.0)).child(title.to_string()))
-        .child(div().child(body.to_string()))
-        .into_any_element()
 }

@@ -4,4 +4,5 @@
 pub mod accounts_panel;
 pub mod app;
 pub mod config_edit;
+pub mod doctor_panel;
 pub mod resolve_panel;

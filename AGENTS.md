@@ -25,6 +25,12 @@ gitwho doctor                               # 只读集成检查，问题则非�
 
 跑单个测试文件：`cargo test --test resolve`（`tests/` 下按模块分文件，多数 shell 出真实 git，需 git ≥ 2.36）。
 
+## GUI（`gitwho-gui`）
+
+- 启动：`cargo run -p gitwho-gui`。三个面板 Accounts / Resolve / Doctor，Doctor 只读（`run doctor` 仅描述，不修改；R12）。
+- 首次编译 gpui 需要完整 Xcode 的 Metal toolchain（缺 `metal` 会构建失败）；`xcode-select -p` 须指向完整 Xcode 而非 CLT。
+- 测试全部离屏：纯函数单测 + `#[gpui::test]`，不开窗口；`cargo test -p gitwho-gui`。
+
 ## 验证已完成前
 
 - `gitwho doctor` 输出安全可粘贴（不含 secret）。
