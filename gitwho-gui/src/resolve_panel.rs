@@ -47,6 +47,9 @@ pub enum ResolveOutcome {
 /// account, which would present a bogus `Default` for a path that does not
 /// exist. That is exactly the wrong-but-quiet answer R8 forbids.
 pub fn resolve_dir(config: &Config, dir: &Path) -> ResolveOutcome {
+    if dir.as_os_str().to_string_lossy().trim().is_empty() {
+        return ResolveOutcome::Error("no path entered".to_string());
+    }
     if !dir.is_dir() {
         return ResolveOutcome::Error(format!("{} is not a directory", dir.display()));
     }
@@ -57,10 +60,12 @@ pub fn resolve_dir(config: &Config, dir: &Path) -> ResolveOutcome {
             Reason::Default => ResolveOutcome::Default {
                 account: resolved.account.name.clone(),
             },
-            reason => ResolveOutcome::Resolved {
-                account: resolved.account.name.clone(),
-                reason: reason.describe().to_string(),
-            },
+            Reason::UrlMatch | Reason::OriginUrl | Reason::PathFallback => {
+                ResolveOutcome::Resolved {
+                    account: resolved.account.name.clone(),
+                    reason: resolved.reason.describe().to_string(),
+                }
+            }
         },
         // The library's message verbatim: it names accounts and patterns, never
         // a secret (R10).
@@ -234,6 +239,32 @@ match = ["example.com/acme/**"]
                 account: "Personal".to_string(),
                 reason: Reason::OriginUrl.describe().to_string(),
             }
+        );
+    }
+
+    #[test]
+    fn an_unclaimed_remote_is_unmatched_not_default() {
+        // origin exists but the SAMPLE account only claims `example.com/acme/**`,
+        // so this third-party clone is found-but-unclaimed: Unmatched, not the
+        // declared Default.
+        let dir = empty_dir();
+        repo_with_origin(dir.path(), "https://example.com/other/repo.git");
+        let config = Config::parse(SAMPLE).expect("sample parses");
+
+        assert_eq!(resolve_dir(&config, dir.path()), ResolveOutcome::Unmatched);
+    }
+
+    #[test]
+    fn an_empty_path_is_an_error() {
+        let config = Config::parse(SAMPLE).expect("sample parses");
+
+        assert_eq!(
+            resolve_dir(&config, Path::new("")),
+            ResolveOutcome::Error("no path entered".to_string())
+        );
+        assert_eq!(
+            resolve_dir(&config, Path::new("   ")),
+            ResolveOutcome::Error("no path entered".to_string())
         );
     }
 
