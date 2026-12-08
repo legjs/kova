@@ -4,3 +4,4 @@
 pub mod accounts_panel;
 pub mod app;
 pub mod config_edit;
+pub mod resolve_panel;

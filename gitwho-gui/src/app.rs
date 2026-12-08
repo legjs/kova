@@ -13,6 +13,7 @@ use gpuikit::elements::button::button;
 use gpuikit::layout::{h_stack, v_stack};
 
 use crate::accounts_panel::AccountsPanel;
+use crate::resolve_panel::ResolvePanel;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -24,14 +25,17 @@ enum Page {
 pub struct GitwhoApp {
     page: Page,
     accounts: Entity<AccountsPanel>,
+    resolve: Entity<ResolvePanel>,
 }
 
 impl GitwhoApp {
     fn new(cx: &mut Context<Self>) -> Self {
         let accounts = cx.new(|cx| AccountsPanel::new(accounts_path(), cx));
+        let resolve = cx.new(|cx| ResolvePanel::new(accounts_path(), cx));
         Self {
             page: Page::Accounts,
             accounts,
+            resolve,
         }
     }
 }
@@ -99,10 +103,7 @@ impl Render for GitwhoApp {
             )
             .child(div().flex_1().h_full().child(match self.page {
                 Page::Accounts => self.accounts.clone().into_any_element(),
-                Page::Resolve => placeholder(
-                    "Resolve",
-                    "Pick a repository and see which account decides, and why.",
-                ),
+                Page::Resolve => self.resolve.clone().into_any_element(),
                 Page::Doctor => placeholder(
                     "Doctor",
                     "See the credential-helper findings grouped by severity.",
