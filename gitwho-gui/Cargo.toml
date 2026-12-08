@@ -1,0 +1,16 @@
+[package]
+name = "gitwho-gui"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+gpui = { package = "gpui-unofficial", version = "=1.14.2" }
+gpui_platform = { package = "gpui-platform-gpui-unofficial", version = "=1.14.2", features = ["font-kit"] }
+gpuikit = "0.9.0"
+gitwho = { path = ".." }
+toml_edit = "0.22"
+globset = "0.4"
+
+[dev-dependencies]
+gpui = { package = "gpui-unofficial", version = "=1.14.2", features = ["test-support"] }
+tempfile = "3"
