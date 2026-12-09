@@ -8,10 +8,21 @@ edition = "2021"
 # cargo workspace) from pulling this crate into the release matrix, where it
 # would fail for want of a `repository`/`description`/`homepage`.
 publish = false
+# The GUI's own floor. The crates it pulls in declare higher ones on Linux
+# only -- `oo7` 1.92, `cosmic-text` 1.89, `notify-rust` 1.89, `ordered-float`
+# 1.90, all of them behind `gpui-linux-gpui-unofficial` -- so the Linux backend
+# needs rustc 1.92 while the macOS one builds on 1.88. The declared floor is
+# the lower of the two: it is what `cargo` checks against, and the CI `msrv`
+# job builds `gitwho` alone, so nothing here is checked by that job.
+rust-version = "1.88"
 
 [dependencies]
 gpui = { package = "gpui-unofficial", version = "=1.14.2" }
-gpui_platform = { package = "gpui-platform-gpui-unofficial", version = "=1.14.2", features = ["font-kit"] }
+# `runtime_shaders` compiles the Metal shaders at run time instead of build
+# time. Without it, `gpui-macos`'s build script shells out to `xcrun metal`,
+# which a machine without the full Xcode -- a CI runner, or any mac with only
+# the command line tools -- does not have, and the build fails there.
+gpui_platform = { package = "gpui-platform-gpui-unofficial", version = "=1.14.2", features = ["font-kit", "runtime_shaders"] }
 gpuikit = "=0.9.0"
 gitwho = { path = ".." }
 toml_edit = "0.22"

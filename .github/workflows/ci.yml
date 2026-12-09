@@ -35,7 +35,30 @@ jobs:
       # a git older than 2.36 would fail them for the right reason but in a
       # confusing place. Both runners ship far newer; this records what broke.
       - run: git --version
-      - run: cargo test --locked
+      # `gitwho` alone: the root package is also the workspace root, so cargo's
+      # default is that package alone and `gitwho-gui` would never be compiled
+      # or tested here. The GUI gets its own job below.
+      - run: cargo test --locked -p gitwho
+
+  # The GUI is a macOS-local tool and is verified on macOS only. Its Linux
+  # dependency graph needs rustc 1.92 (`oo7`) and the windowing libraries
+  # gpui-linux links against, so a Linux job is a separate piece of work --
+  # it is not covered here rather than claimed to work.
+  #
+  # `runtime_shaders` in gitwho-gui's Cargo.toml compiles the Metal shaders at
+  # run time; without it the build shells out to `xcrun metal`, which a CI
+  # runner without the full Xcode does not have.
+  gui:
+    name: gui (macos-14)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # The GUI's tests are offscreen -- they drive the views through gpui's
+      # test context and open no window -- so this needs no display.
+      - run: cargo test --locked -p gitwho-gui
+      - run: cargo clippy --locked -p gitwho-gui --all-targets -- -D warnings
 
   lint:
     runs-on: ubuntu-latest
@@ -51,10 +74,14 @@ jobs:
   # Cargo.toml claims a minimum Rust version, and nothing else checks it.
   # A wrong claim here does not fail the build -- it fails `cargo install` for
   # whoever is on that version, which is a bug report rather than a red run.
+  #
+  # `gitwho` only, deliberately: `gitwho-gui`'s Linux dependency graph needs
+  # rustc 1.92 (`oo7`), which this job's 1.88 cannot build. The GUI is a local
+  # tool, so the floor that matters for `cargo install` is the CLI's.
   msrv:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.88
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked
+      - run: cargo build --locked -p gitwho
