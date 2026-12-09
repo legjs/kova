@@ -13,8 +13,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use gpui::{div, px, Context, Hsla, IntoElement, ParentElement, Render, Styled, Window};
+use gpui::{
+    div, px, App, AppContext, Context, Entity, Hsla, IntoElement, ParentElement, Render, Styled,
+    Window,
+};
 use gpuikit::elements::button::button;
+use gpuikit::elements::text_field::text_field;
+use gpuikit::input::InputState;
 use gpuikit::layout::v_stack;
 
 use gitwho::config::Config;
@@ -55,13 +60,38 @@ fn level_label(level: Level) -> &'static str {
     }
 }
 
+/// The directory the check should look at.
+///
+/// `None` -- the caller's choice -- means the working directory, exactly as
+/// the CLI's `doctor_report` reads it. The alternative -- no directory at all
+/// -- left the repo-identity check permanently inert: with no remotes and no
+/// identity read, `check_repo_identity` returned early every time, so the
+/// panel's report was quietly weaker than `gitwho doctor` in a shell, with
+/// nothing on screen saying so (R8).
+fn repo_dir_or_cwd(repo_dir: Option<&Path>, cwd: Option<&Path>) -> Option<PathBuf> {
+    repo_dir
+        .map(PathBuf::from)
+        .or_else(|| cwd.map(PathBuf::from))
+}
+
 /// Run the doctor against the real machine, optionally from inside `repo_dir`
 /// so its remotes and identity can be considered.
+///
+/// `None` means the current working directory, exactly as the CLI's
+/// `doctor_report` reads it -- see [`repo_dir_or_cwd`].
 ///
 /// This only gathers inputs; the check itself and the mapping to
 /// [`DoctorState`] live in `run_doctor_with`. A config that cannot be read is
 /// itself a problem finding rather than a blank panel (R8).
 pub fn run_doctor(repo_dir: Option<&Path>) -> DoctorState {
+    let cwd = std::env::current_dir().ok();
+    let repo_dir = repo_dir_or_cwd(repo_dir, cwd.as_deref());
+    run_doctor_in(repo_dir.as_deref())
+}
+
+/// The check, against the machine, for a directory that has already been
+/// chosen.
+fn run_doctor_in(repo_dir: Option<&Path>) -> DoctorState {
     let config_file = match config_path() {
         Ok(path) => path,
         Err(message) => return error_state("config", message),
@@ -80,10 +110,14 @@ pub fn run_doctor(repo_dir: Option<&Path>) -> DoctorState {
         github_helper: gitwho::git::credential_helper_for("https://github.com"),
         use_http_path: gitwho::git::use_http_path_for_github(),
         // Where the panel was asked to look decides which repository it can say
-        // anything about. Without one, both read empty and the repo check has
-        // nothing to report -- the honest answer, not a silent skip.
-        remotes: repo_dir.map(gitwho::git::remotes).unwrap_or_default(),
-        identity_pinned: repo_dir.is_some_and(gitwho::git::identity_pinned),
+        // anything about.
+        remotes: repo_dir
+            .as_ref()
+            .map(|dir| gitwho::git::remotes(dir))
+            .unwrap_or_default(),
+        identity_pinned: repo_dir
+            .as_ref()
+            .is_some_and(|dir| gitwho::git::identity_pinned(dir)),
     };
 
     let store = Store {
@@ -167,22 +201,56 @@ fn shim_dir() -> Option<PathBuf> {
         .map(|home| PathBuf::from(home).join(".local/share/gitwho/shims"))
 }
 
-/// The doctor view: a single "Run doctor" button and the findings it returns,
-/// grouped by severity. Read-only by construction -- there is nothing here that
-/// writes.
+/// The doctor view: a path to check, a "Run doctor" button and the findings
+/// it returns, grouped by severity. Read-only by construction -- there is
+/// nothing here that writes.
 pub struct DoctorPanel {
     state: Option<DoctorState>,
+    /// The repository to check, as typed. Empty means the working directory.
+    repo_path: Entity<InputState>,
+    /// The error from the last run, if the path could not be used.
+    error: Option<String>,
 }
 
 impl DoctorPanel {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
-        Self { state: None }
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            state: None,
+            repo_path: cx.new(InputState::new_singleline),
+            error: None,
+        }
+    }
+
+    /// The directory the check should look at.
+    ///
+    /// An empty field means the working directory, which is what the CLI
+    /// does. A path that does not exist is reported rather than quietly
+    /// falling back to the working directory: the user asked about a
+    /// particular repository, and checking a different one would be the
+    /// wrong-and-quiet answer (R8).
+    fn target(&self, cx: &App) -> Result<Option<PathBuf>, String> {
+        let typed = self.repo_path.read(cx).content().trim();
+        if typed.is_empty() {
+            return Ok(None);
+        }
+        let path = PathBuf::from(typed);
+        if !path.is_dir() {
+            return Err(format!("{} is not a directory", path.display()));
+        }
+        Ok(Some(path))
     }
 
     fn run(&mut self, cx: &mut Context<Self>) {
-        // No repo is implied by a config editor, so the identity check is left
-        // to say what it can from nothing: nothing.
-        self.state = Some(run_doctor(None));
+        match self.target(cx) {
+            Ok(target) => {
+                self.state = Some(run_doctor(target.as_deref()));
+                self.error = None;
+            }
+            Err(error) => {
+                self.error = Some(error);
+                self.state = None;
+            }
+        }
         cx.notify();
     }
 }
@@ -197,11 +265,23 @@ impl Render for DoctorPanel {
                     "Inspects accounts.toml, the credential wiring, tokens and the store. \
                      Read-only: nothing is changed.",
                 ))
+                .child(div().child("Repository path (empty: the current directory)"))
+                .child(text_field(&self.repo_path, cx))
                 .child(
                     button("run-doctor", "Run doctor")
                         .on_click(cx.listener(|this, _event, _window, cx| this.run(cx))),
                 ),
         );
+
+        if let Some(error) = &self.error {
+            root = root.child(
+                div()
+                    .p_2()
+                    .rounded_md()
+                    .text_color(gpui::rgb(0xcc3333))
+                    .child(format!("Error: {error}")),
+            );
+        }
 
         if let Some(state) = &self.state {
             if state.has_problems {
@@ -506,5 +586,93 @@ mod tests {
         assert_eq!(state.findings.len(), 1);
         assert_eq!(state.findings[0].level, Level::Problem);
         assert_eq!(state.findings[0].check, "config");
+    }
+
+    /// `None` must mean the working directory, not "no directory".
+    ///
+    /// The old code read no remotes and no identity when no directory was
+    /// given, so `check_repo_identity` returned early every time and the
+    /// panel's report was quietly weaker than `gitwho doctor` in a shell --
+    /// with nothing on screen saying so (R8).
+    #[test]
+    fn no_directory_given_means_the_working_directory() {
+        let cwd = std::env::current_dir().expect("a working directory");
+        let chosen = repo_dir_or_cwd(None, Some(&cwd)).expect("the working directory is used");
+        assert_eq!(
+            chosen, cwd,
+            "None must mean the working directory, as in the CLI"
+        );
+    }
+
+    /// An explicit directory is used as given.
+    #[test]
+    fn an_explicit_directory_is_used_as_given() {
+        let chosen = repo_dir_or_cwd(Some(Path::new("/tmp")), None).expect("the given directory");
+        assert_eq!(chosen, PathBuf::from("/tmp"));
+    }
+
+    /// The repo-identity check must actually be reachable: a repo whose remotes
+    /// are claimed by two accounts has to produce the identity warning.
+    ///
+    /// This is the finding that the GUI's doctor panel was permanently unable
+    /// to produce, because it always passed no remotes at all.
+    #[test]
+    fn a_remote_claimed_by_two_accounts_produces_the_identity_warning() {
+        let config = Config::parse(
+            r#"
+[defaults]
+account = "Personal"
+gitName = "Test Person"
+
+[[accounts]]
+name = "Personal"
+provider = "github"
+login = "acme-personal"
+email = "acme@example.com"
+match = ["example.com/acme/**"]
+
+[[accounts]]
+name = "Work"
+provider = "github"
+login = "acme-work"
+email = "acme@example.net"
+match = ["git.example.com/acme/**"]
+"#,
+        )
+        .expect("config parses");
+
+        let mut wiring = healthy_wiring();
+        // Two remotes, one claimed by each account: the library counts the
+        // accounts that claim a remote, so one remote claimed by one account
+        // is not a contest.
+        wiring.remotes = vec![
+            (
+                "origin".to_string(),
+                "https://example.com/acme/repo.git".to_string(),
+            ),
+            (
+                "upstream".to_string(),
+                "https://git.example.com/acme/other.git".to_string(),
+            ),
+        ];
+        wiring.identity_pinned = false;
+
+        let dir = hardened_store();
+        let state = run_doctor_with(
+            &config,
+            &stocked_runner(),
+            &BTreeMap::new(),
+            &wiring,
+            &store_at(dir.path()),
+        );
+
+        assert!(
+            state
+                .findings
+                .iter()
+                .any(|finding| finding.check == "identity"),
+            "the identity check must report the two claimants: {:?}",
+            state.findings
+        );
     }
 }

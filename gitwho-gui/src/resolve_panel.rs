@@ -93,31 +93,54 @@ fn status_label(outcome: &ResolveOutcome) -> &'static str {
     }
 }
 
-/// The panel view. The config is loaded once, from the same `accounts.toml` the
-/// CLI and the accounts panel read; a load failure is shown instead of the
-/// panel aborting before it can explain itself.
+/// The panel view. The config is loaded from the same `accounts.toml` the CLI
+/// and the accounts panel read; a load failure is shown instead of the panel
+/// aborting before it can explain itself.
+///
+/// The config is re-read every time the user hits Resolve, not once at
+/// construction. Two panels that disagree about the same file defeat the
+/// point of having two panels: an account edited in the Accounts panel has to
+/// change what Resolve resolves against, without a restart.
 pub struct ResolvePanel {
     state: ResolveState,
     input: Entity<InputState>,
-    config: Result<Config, String>,
+    /// Where the config lives, so it can be re-read at resolve time.
+    config_path: Option<PathBuf>,
+    /// The error from the last load, if the config could not be read.
+    config_error: Option<String>,
 }
 
 impl ResolvePanel {
     pub fn new(path: Result<PathBuf, String>, cx: &mut Context<Self>) -> Self {
+        let config_path = path.ok();
+        let config_error = match config_path.clone() {
+            Some(ref config_path) => load_config(Ok(config_path.clone())).err(),
+            None => Some("no accounts file to resolve against".to_string()),
+        };
         Self {
             state: ResolveState {
                 input_path: String::new(),
                 outcome: None,
             },
             input: cx.new(InputState::new_singleline),
-            config: load_config(path),
+            config_path,
+            config_error,
         }
     }
 
+    /// Resolve the path in the field against the config *as it is now*.
+    ///
+    /// The config is read here rather than kept from construction, so an
+    /// account edited in the Accounts panel is resolved against immediately.
     fn resolve(&mut self, cx: &mut Context<Self>) {
         let path = self.input.read(cx).content().to_string();
         self.state.input_path = path.clone();
-        self.state.outcome = Some(match &self.config {
+        let config = match self.config_path.clone() {
+            Some(config_path) => load_config(Ok(config_path)),
+            None => Err("no accounts file to resolve against".to_string()),
+        };
+        self.config_error = config.as_ref().err().cloned();
+        self.state.outcome = Some(match &config {
             Ok(config) => resolve_dir(config, Path::new(&path)),
             Err(error) => ResolveOutcome::Error(error.clone()),
         });
@@ -163,7 +186,7 @@ impl ResolvePanel {
 impl Render for ResolvePanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut root = v_stack().p_4().gap_3().size_full();
-        if let Err(error) = &self.config {
+        if let Some(error) = &self.config_error {
             root = root.child(div().child(format!("Accounts unavailable: {error}")));
         }
         root = root.child(
@@ -343,5 +366,65 @@ match = ["example.com/acme/**"]
             ),
             other => panic!("expected Error, got {other:?}"),
         }
+    }
+
+    /// The panel must resolve against the config *as it is now*, not the one
+    /// it saw when it was built.
+    ///
+    /// The old code loaded the config once, in the constructor, so an account
+    /// edited in the Accounts panel did not change what Resolve resolved
+    /// against until the app was restarted: two panels disagreeing about the
+    /// same file.
+    #[gpui::test]
+    async fn the_config_is_read_again_at_resolve_time(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_path = dir.path().join("accounts.toml");
+        std::fs::write(&config_path, SAMPLE).expect("write the config");
+
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("make the repo dir");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(
+            &repo,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://example.com/acme/repo.git",
+            ],
+        );
+
+        let panel = cx.update(|cx| cx.new(|cx| ResolvePanel::new(Ok(config_path.clone()), cx)));
+
+        // The first resolve sees the config as written.
+        cx.update(|cx| {
+            panel.update(cx, |panel, cx| {
+                panel.input.update(cx, |state, cx| {
+                    state.set_content(repo.to_string_lossy().into_owned(), cx)
+                });
+                panel.resolve(cx);
+                assert!(
+                    matches!(panel.state.outcome, Some(ResolveOutcome::Resolved { .. })),
+                    "the first resolve should have matched: {:?}",
+                    panel.state.outcome
+                );
+            })
+        });
+
+        // Now the account's pattern is changed on disk, so the same remote is
+        // claimed by nobody.
+        let changed = SAMPLE.replace("example.com/acme/**", "git.example.com/other/**");
+        std::fs::write(&config_path, changed).expect("rewrite the config");
+
+        cx.update(|cx| {
+            panel.update(cx, |panel, cx| {
+                panel.resolve(cx);
+                assert_eq!(
+                    panel.state.outcome,
+                    Some(ResolveOutcome::Unmatched),
+                    "the panel must resolve against the config as it is now"
+                );
+            })
+        });
     }
 }

@@ -583,4 +583,175 @@ match = [\"example.com/acme/**\"]
             "value not written: {out}"
         );
     }
+
+    /// The write must not happen in the target file.
+    ///
+    /// The old code opened the target with `truncate(true)` and wrote into it,
+    /// so a crash between the truncate and the end of the write left the user
+    /// with a truncated `accounts.toml`. The fix writes a temp file and
+    /// renames it over the target, so the target is *replaced*, not emptied.
+    ///
+    /// The replacement is observable: the file the path names afterwards is a
+    /// different file -- a different inode -- from the one that was there
+    /// before. An in-place write would leave the same inode in place.
+    #[cfg(unix)]
+    #[test]
+    fn the_write_replaces_the_file_rather_than_truncating_it() {
+        use std::os::unix::fs::MetadataExt;
+
+        let (_dir, path) = temp_sample();
+        let baseline = std::fs::read_to_string(&path).expect("read baseline");
+        let before = std::fs::metadata(&path).expect("stat").ino();
+
+        let mut doc = parse_sample();
+        update_account_fields(
+            &mut doc,
+            "Personal",
+            &[("login", toml_edit::value("acme-other"))],
+        )
+        .expect("update");
+        save_document(&doc, &path, &baseline).expect("save");
+
+        let after = std::fs::metadata(&path).expect("stat").ino();
+        assert_ne!(
+            before, after,
+            "the target was written in place; a crash mid-write would truncate it"
+        );
+        assert!(
+            std::fs::read_to_string(&path)
+                .expect("read")
+                .contains("acme-other"),
+            "the new contents must be there"
+        );
+    }
+
+    /// A save that cannot finish must leave the user's file exactly as it
+    /// was, and must not leave a temp file behind.
+    ///
+    /// The way to make the save fail is to make the *directory* unwritable:
+    /// the temp file cannot be created there. The old code never created a
+    /// file in the directory at all -- it wrote into the target -- so it
+    /// failed at a different point, and the target had already been
+    /// truncated by then.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_save_leaves_the_file_and_the_directory_untouched() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("accounts.toml");
+        std::fs::write(&path, SAMPLE).expect("write sample");
+        let baseline = std::fs::read_to_string(&path).expect("read baseline");
+
+        let mut doc = parse_sample();
+        update_account_fields(
+            &mut doc,
+            "Personal",
+            &[("login", toml_edit::value("acme-other"))],
+        )
+        .expect("update");
+
+        // Make the directory read-only, so no file can be created in it.
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500))
+            .expect("chmod the directory");
+
+        let result = save_document(&doc, &path, &baseline);
+
+        // Put the mode back so the temp dir can be cleaned up.
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod the directory back");
+
+        assert!(
+            result.is_err(),
+            "the save should have failed with an unwritable directory"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("re-read"),
+            baseline,
+            "the file must be exactly as it was: a failed save must not touch it"
+        );
+        // And nothing may be left behind next to it.
+        let leftovers: Vec<String> = std::fs::read_dir(dir.path())
+            .expect("read the directory")
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name != "accounts.toml")
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "a failed save left files behind: {leftovers:?}"
+        );
+    }
+
+    /// A successful save leaves nothing behind either.
+    #[cfg(unix)]
+    #[test]
+    fn a_successful_save_leaves_no_temp_file_behind() {
+        let (dir, path) = temp_sample();
+        let baseline = std::fs::read_to_string(&path).expect("read baseline");
+        let mut doc = parse_sample();
+        update_account_fields(
+            &mut doc,
+            "Personal",
+            &[("login", toml_edit::value("acme-other"))],
+        )
+        .expect("update");
+        save_document(&doc, &path, &baseline).expect("save");
+
+        let names: Vec<String> = std::fs::read_dir(dir.path())
+            .expect("read the directory")
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["accounts.toml".to_string()],
+            "the save left files behind: {names:?}"
+        );
+    }
+
+    /// The mode rules survive the change: a new file is 0600, and an
+    /// existing file keeps the mode it had.
+    #[cfg(unix)]
+    #[test]
+    fn the_mode_rules_survive_the_atomic_write() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (dir, path) = temp_sample();
+        let baseline = std::fs::read_to_string(&path).expect("read baseline");
+        let mut doc = parse_sample();
+
+        // A file that does not exist yet comes out 0600.
+        let new_path = dir.path().join("fresh.toml");
+        save_document(&doc, &new_path, "").expect("save new");
+        assert_eq!(
+            std::fs::metadata(&new_path)
+                .expect("stat")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600,
+            "a new file must be 0600"
+        );
+
+        // An existing file keeps its own mode.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).expect("chmod");
+        let baseline2 = std::fs::read_to_string(&path).expect("read baseline");
+        update_account_fields(
+            &mut doc,
+            "Personal",
+            &[("login", toml_edit::value("acme-other"))],
+        )
+        .expect("update");
+        save_document(&doc, &path, &baseline2).expect("save");
+        assert_eq!(
+            std::fs::metadata(&path).expect("stat").permissions().mode() & 0o777,
+            0o640,
+            "an existing file must keep its mode"
+        );
+        assert!(std::fs::read_to_string(&path)
+            .expect("read")
+            .contains("acme-other"));
+        let _ = baseline;
+    }
 }
