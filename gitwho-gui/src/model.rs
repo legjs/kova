@@ -12,12 +12,19 @@
 //!   back. The hard part is the difference between "this account has no
 //!   `match` key" and "this account says `match = []`"; the parsed config
 //!   cannot tell them apart, so the document is read alongside it.
+//!   Whether the form holds unsaved edits is asked of the form itself
+//!   ([`AccountsState::is_dirty`]), never remembered: a remembered flag is
+//!   false in the common case, because typing is not a call.
 //! * **resolve** -- ask the library which account owns a repository, and say
 //!   plainly how much that answer can be trusted. Four outcomes, four
 //!   distinct labels: `Resolved`, `Unmatched` and `Default` all end on *some*
 //!   account, but only one of them is evidence (R8).
 //! * **doctor** -- run the library's read-only check and flatten its findings
 //!   for display. It only describes; it never changes anything (R12).
+//!
+//! Every write hands back the file's new text, so the next write compares
+//! against the file the last one wrote. Without that, the second save
+//! reports a conflict against the caller's own write (R8).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -76,27 +83,9 @@ pub struct AccountsState {
     pub accounts: Vec<AccountRow>,
     /// The account the form is editing.
     pub selected: Option<usize>,
-    /// Whether the form holds edits that are not on disk, as of the last
-    /// [`Self::refresh_dirty`].
-    ///
-    /// This is a mirror, not the truth: [`Self::is_dirty`] recomputes the
-    /// answer from the form at the moment it is asked, so it cannot be stale.
-    /// The field is here so a view can read the flag without holding the form
-    /// -- and every state-changing call refreshes it, so it never disagrees
-    /// with the form it was last given.
-    pub dirty: bool,
 }
 
 impl AccountsState {
-    /// The state of an accounts file that could not be read.
-    pub fn empty() -> Self {
-        Self {
-            accounts: Vec::new(),
-            selected: None,
-            dirty: false,
-        }
-    }
-
     /// The row the form is editing, if there is one.
     pub fn loaded_row(&self) -> Option<&AccountRow> {
         self.selected.and_then(|index| self.accounts.get(index))
@@ -108,19 +97,17 @@ impl AccountsState {
     /// says. The answer is computed from the two at the moment it is asked,
     /// so it cannot be stale -- a dirty flag that lags a frame behind the
     /// keystroke that caused it is a wrong-and-quiet signal (R8).
+    ///
+    /// This is the *only* way to ask. There is no stored flag to read
+    /// instead: a mirror of this answer would be false in the common case --
+    /// the user typed, and typing is not a state-changing call, so nothing
+    /// had a chance to update the mirror. A view that could read the mirror
+    /// would show "no unsaved changes" over an unsaved edit.
     pub fn is_dirty(&self, form: &AccountRow) -> bool {
         match self.loaded_row() {
             Some(loaded) => form != loaded,
             None => false,
         }
-    }
-
-    /// Recompute [`Self::dirty`] from what the form says now.
-    ///
-    /// Called by every state-changing operation below, so the stored flag and
-    /// the form never disagree.
-    pub fn refresh_dirty(&mut self, form: &AccountRow) {
-        self.dirty = self.is_dirty(form);
     }
 
     /// Switch to another account.
@@ -132,15 +119,13 @@ impl AccountsState {
     /// The dirty check is made here, at the moment the edits would be lost,
     /// rather than trusted from an earlier frame.
     pub fn select_account(&mut self, index: usize, form: &AccountRow) -> Result<(), String> {
-        self.refresh_dirty(form);
-        if self.dirty {
+        if self.is_dirty(form) {
             return Err(UNSAVED_CHANGES_SWITCH.to_string());
         }
         if self.accounts.get(index).is_none() {
             return Err(format!("no account at index {index}"));
         }
         self.selected = Some(index);
-        self.dirty = false;
         Ok(())
     }
 
@@ -155,13 +140,44 @@ impl AccountsState {
     /// caller would keep the old baseline, and every later save would report
     /// a conflict against a file the caller itself had just replaced.
     pub fn reload_accounts(&mut self, path: &Path, form: &AccountRow) -> Result<String, String> {
-        self.refresh_dirty(form);
-        if self.dirty {
+        if self.is_dirty(form) {
             return Err(UNSAVED_CHANGES_RELOAD.to_string());
         }
         let (state, baseline) = load_accounts(path)?;
         *self = state;
         Ok(baseline)
+    }
+
+    /// Save the form's account and bring the state back in line with the file.
+    ///
+    /// Two things happen after a successful write, and both are needed for
+    /// the next save to work:
+    ///
+    /// * the loaded row becomes the row that was just written, so the form
+    ///   is no longer dirty -- otherwise the panel would keep saying "unsaved
+    ///   changes" about edits that are already on disk, and every switch
+    ///   would be refused;
+    /// * the file's new text comes back as the next save baseline, so the
+    ///   next save compares against the file this one wrote rather than
+    ///   against the one before it.
+    ///
+    /// The account written is the one the form is editing; there is no index
+    /// to get wrong. The shape is the mirror of [`Self::reload_accounts`]:
+    /// both take the baseline, both hand back the new one.
+    pub fn save_accounts(
+        &mut self,
+        path: &Path,
+        baseline: &str,
+        form: &AccountRow,
+    ) -> Result<String, String> {
+        let selected = self
+            .selected
+            .ok_or_else(|| "no account is selected".to_string())?;
+        let written = write_account(path, baseline, selected, form)?;
+        // The file now holds exactly what the form holds, so the loaded row
+        // is the form. The form is clean until the user changes it again.
+        self.accounts[selected] = form.clone();
+        Ok(written)
     }
 }
 
@@ -187,14 +203,7 @@ pub fn load_accounts(path: &Path) -> Result<(AccountsState, String), String> {
         .map(|(index, account)| row_from_account(account, table_at(&doc, index)))
         .collect();
     let selected = if accounts.is_empty() { None } else { Some(0) };
-    Ok((
-        AccountsState {
-            accounts,
-            selected,
-            dirty: false,
-        },
-        text,
-    ))
+    Ok((AccountsState { accounts, selected }, text))
 }
 
 /// The `[[accounts]]` table at `index`, if the document has one.
@@ -206,12 +215,23 @@ fn table_at(doc: &toml_edit::DocumentMut, index: usize) -> Option<&toml_edit::Ta
 
 /// Write `edited` over the account at `selected`, refusing to clobber external
 /// edits (the file must still equal `baseline`).
-pub fn save_accounts(
+///
+/// The file's new text comes back as the next save baseline.
+///
+/// Without it the caller would keep the baseline it already had, and the
+/// *second* save would report "conflict: accounts.toml changed on disk"
+/// against a file the caller itself had just written -- a refusal that looks
+/// like someone else's edit and is not. The same trap the reload had.
+///
+/// This is the raw write. [`AccountsState::save_accounts`] is the way to
+/// call it: it also does the bookkeeping that has to happen after a write --
+/// the loaded row follows the file, so the form is not dirty any more.
+pub fn write_account(
     path: &Path,
     baseline: &str,
     selected: usize,
     edited: &AccountRow,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let mut doc = load_document(path).map_err(edit_error)?;
     let original = doc["accounts"]
         .as_array_of_tables()
@@ -228,7 +248,9 @@ pub fn save_accounts(
     // (R8).
     Config::parse(&doc.to_string()).map_err(|error| error.to_string())?;
 
-    save_document(&doc, path, baseline).map_err(edit_error)
+    let written = doc.to_string();
+    save_document(&doc, path, baseline).map_err(edit_error)?;
+    Ok(written)
 }
 
 /// Build a row from the parsed account and the table it came from.
@@ -361,7 +383,7 @@ pub fn join_lines(values: Option<&[String]>) -> String {
 ///   so the explicit empty list survives;
 /// * the file had a key, and the field is now empty -> `Some([])`, because
 ///   the user emptied it, which is a statement they made.
-pub fn read_list(loaded: Option<&Vec<String>>, current: &str) -> Option<Vec<String>> {
+pub fn read_list(loaded: Option<&[String]>, current: &str) -> Option<Vec<String>> {
     let values = lines(current);
     match loaded {
         // The file had no key. If the field is still empty the user has not
@@ -502,21 +524,26 @@ pub fn resolve_dir(config: &Config, dir: &Path) -> ResolveOutcome {
 /// The title and the explanation of an outcome, in Chinese.
 ///
 /// The four states have to be tellable apart at a glance, so each gets its
-/// own title and its own explanation -- and the two that both end on the
-/// default account say *different* things about it: `Unmatched` says the
-/// credential helper will refuse, `Default` says there was no basis for the
-/// answer at all. A user who cannot tell those two apart cannot tell a
-/// forgotten pattern from a coincidence (R8).
+/// own title and its own explanation. The two that both end on the default
+/// account -- `Unmatched` and `Default` -- say different things about it, but
+/// the difference is the *basis*, not the outcome: both are refused by the
+/// credential helper, because neither named an account (see
+/// `gitwho::resolve::Reason::identifies_an_account`), and what differs is
+/// what was looked at. `Unmatched` looked at a remote and found nobody
+/// claiming it -- which is also what a forgotten pattern looks like.
+/// `Default` looked at everything and found nothing: no remote, no path
+/// prefix. A user who cannot tell those two apart cannot tell a forgotten
+/// pattern from a coincidence (R8).
 pub fn resolve_status_label(outcome: &ResolveOutcome) -> (&'static str, &'static str) {
     match outcome {
         ResolveOutcome::Resolved { .. } => ("已匹配", "找到了明确认领这个仓库的账号，结论可靠。"),
         ResolveOutcome::Unmatched => (
             "未匹配",
-            "找到了远程仓库，但没有账号声明它；将使用默认账号，凭据助手会拒绝。",
+            "找到了远程仓库，却没有账号声明它；只能落到默认账号，凭据助手会拒绝。",
         ),
         ResolveOutcome::Default { .. } => (
             "默认兜底",
-            "没有任何依据能确定这个仓库属于谁；默认账号只是最后的兜底。",
+            "没有任何依据能确定这个仓库属于谁：既没有远程仓库，也没有路径前缀命中；只能落到默认账号，凭据助手会拒绝。",
         ),
         ResolveOutcome::Error(_) => ("错误", "没有得出结论：路径无效，或账号配置有问题。"),
     }
@@ -554,7 +581,26 @@ pub struct DoctorState {
 pub fn run_doctor(repo_dir: Option<&Path>) -> DoctorState {
     let cwd = std::env::current_dir().ok();
     let repo_dir = repo_dir_or_cwd(repo_dir, cwd.as_deref());
-    run_doctor_in(repo_dir.as_deref())
+    let config_file = match config_path() {
+        Ok(path) => path,
+        Err(message) => return error_state("config", message),
+    };
+    run_doctor_in(repo_dir.as_deref(), &config_file)
+}
+
+/// The check, against a given config file.
+///
+/// The config path is an argument so the check can be pointed at a fixture
+/// instead of at the machine's own `~/.config/gitwho/accounts.toml`. A test
+/// that read the real file would be testing the user's account file, and
+/// would be measuring whatever that file happens to say today.
+///
+/// `repo_dir` is the directory the check looks at; `None` means the working
+/// directory, exactly as the CLI's `doctor_report` reads it.
+pub fn run_doctor_at(config_file: &Path, repo_dir: Option<&Path>) -> DoctorState {
+    let cwd = std::env::current_dir().ok();
+    let repo_dir = repo_dir_or_cwd(repo_dir, cwd.as_deref());
+    run_doctor_in(repo_dir.as_deref(), config_file)
 }
 
 /// The directory the check should look at.
@@ -573,11 +619,8 @@ fn repo_dir_or_cwd(repo_dir: Option<&Path>, cwd: Option<&Path>) -> Option<PathBu
 
 /// The check, against the machine, for a directory that has already been
 /// chosen.
-fn run_doctor_in(repo_dir: Option<&Path>) -> DoctorState {
-    let config_file = match config_path() {
-        Ok(path) => path,
-        Err(message) => return error_state("config", message),
-    };
+fn run_doctor_in(repo_dir: Option<&Path>, config_file: &Path) -> DoctorState {
+    let config_file = config_file.to_path_buf();
     let config = match Config::load(&config_file) {
         Ok(config) => config,
         Err(error) => return error_state("config", error.to_string()),
@@ -753,7 +796,6 @@ mod tests {
         // The file has no `paths` key, so the row must not claim one.
         assert_eq!(row.paths, None);
         assert_eq!(state.selected, Some(0));
-        assert!(!state.dirty);
     }
 
     /// The parsed config cannot tell an absent key from an empty one, so the
@@ -788,7 +830,7 @@ mod tests {
         let (_dir, path) = temp_file(NO_LISTS);
         let (state, baseline) = load_accounts(&path).expect("load");
         let row = state.accounts[0].clone();
-        save_accounts(&path, &baseline, 0, &row).expect("save");
+        write_account(&path, &baseline, 0, &row).expect("save");
 
         let text = std::fs::read_to_string(&path).expect("read");
         assert!(
@@ -809,7 +851,7 @@ mod tests {
         let (state, baseline) = load_accounts(&path).expect("load");
         let mut row = state.accounts[0].clone();
         row.matches = Some(Vec::new());
-        save_accounts(&path, &baseline, 0, &row).expect("save");
+        write_account(&path, &baseline, 0, &row).expect("save");
 
         let text = std::fs::read_to_string(&path).expect("read");
         assert!(
@@ -826,7 +868,7 @@ mod tests {
         let (_dir, path) = temp_file(EMPTY_LISTS);
         let (state, baseline) = load_accounts(&path).expect("load");
         let row = state.accounts[0].clone();
-        save_accounts(&path, &baseline, 0, &row).expect("save");
+        write_account(&path, &baseline, 0, &row).expect("save");
 
         let text = std::fs::read_to_string(&path).expect("read");
         assert!(
@@ -845,7 +887,7 @@ mod tests {
         let (state, baseline) = load_accounts(&path).expect("load");
         let mut row = state.accounts[0].clone();
         row.login = "acme-other".to_string();
-        save_accounts(&path, &baseline, 0, &row).expect("save");
+        write_account(&path, &baseline, 0, &row).expect("save");
 
         let text = std::fs::read_to_string(&path).expect("read");
         assert!(text.contains("# personal acct"), "comment lost: {text}");
@@ -865,7 +907,7 @@ mod tests {
 
         std::fs::write(&path, SAMPLE.replace("acme-user", "acme-external")).expect("external edit");
 
-        let err = save_accounts(&path, &baseline, 0, &row).expect_err("conflict expected");
+        let err = write_account(&path, &baseline, 0, &row).expect_err("conflict expected");
         assert!(err.to_lowercase().contains("conflict"), "got {err}");
 
         let text = std::fs::read_to_string(&path).expect("read");
@@ -945,7 +987,7 @@ mod tests {
         // The selection did not move.
         assert_eq!(state.selected, Some(0));
         // And the refusal did not pretend the form was clean.
-        assert!(state.dirty, "the edit is still unsaved");
+        assert!(state.is_dirty(&form), "the edit is still unsaved");
     }
 
     /// The same for a reload: it must not silently drop the edit.
@@ -984,55 +1026,50 @@ mod tests {
         assert_eq!(state.accounts[1].login, "acme-work");
     }
 
-    /// The dirty flag must be right the moment the user types, not at the
+    /// The dirty answer must be right the moment the user types, not at the
     /// next render.
     ///
     /// The old code computed it only in `render`, so between the keystroke
     /// and the next frame the banner said "no unsaved changes" while the
     /// user's edit was already unsaved -- a wrong-and-quiet signal (R8).
+    ///
+    /// There is no stored flag any more: the answer is computed from the
+    /// form every time it is asked, so it cannot lag a frame behind
+    /// anything.
     #[test]
-    fn the_dirty_flag_is_set_by_the_keystroke_that_causes_it() {
+    fn the_dirty_answer_follows_the_form_the_moment_it_changes() {
         let (_dir, path) = temp_file(TWO_ACCOUNTS);
-        let (mut state, _baseline) = load_accounts(&path).expect("load");
+        let (state, _baseline) = load_accounts(&path).expect("load");
         let loaded = state.accounts[0].clone();
 
         let form = AccountRow {
             login: "acme-edited".to_string(),
             ..loaded.clone()
         };
-        state.refresh_dirty(&form);
         assert!(
             state.is_dirty(&form),
             "the edit must be visible as dirty the moment it is typed"
-        );
-        assert!(
-            state.dirty,
-            "the stored dirty flag must be set by the input event, without \
-             waiting for a render"
         );
     }
 
     /// And it must go back to clean when the user undoes the edit.
     #[test]
-    fn the_dirty_flag_clears_when_the_edit_is_undone() {
+    fn the_dirty_answer_clears_when_the_edit_is_undone() {
         let (_dir, path) = temp_file(TWO_ACCOUNTS);
-        let (mut state, _baseline) = load_accounts(&path).expect("load");
+        let (state, _baseline) = load_accounts(&path).expect("load");
         let loaded = state.accounts[0].clone();
 
         let edited = AccountRow {
             login: "acme-edited".to_string(),
             ..loaded.clone()
         };
-        state.refresh_dirty(&edited);
         assert!(state.is_dirty(&edited));
 
         // Putting the text back is what the user's undo does.
-        state.refresh_dirty(&loaded);
         assert!(
             !state.is_dirty(&loaded),
             "putting the text back must clear the dirty flag"
         );
-        assert!(!state.dirty, "and the stored flag must clear with it");
     }
 
     /// Loading a row into the form must not look like an edit: the panel
@@ -1111,31 +1148,113 @@ mod tests {
         );
     }
 
-    /// The stored dirty flag must follow the form.
+    /// The save must hand back the new baseline.
     ///
-    /// `is_dirty` is the truth -- it is computed from the form at the moment
-    /// it is asked -- but the stored flag is what a view reads when it has no
-    /// form to hand, so the two must not disagree.
+    /// The caller keeps the baseline it will compare against at save time. A
+    /// save that replaced the file without handing back the new text would
+    /// leave the caller comparing against the *old* file, and the *second*
+    /// save would report a conflict against a file the caller itself had just
+    /// replaced -- a refusal that looks like someone else's edit and is not.
     #[test]
-    fn the_stored_dirty_flag_follows_the_form() {
-        let (_dir, path) = temp_file(TWO_ACCOUNTS);
-        let (mut state, _baseline) = load_accounts(&path).expect("load");
-        let loaded = state.accounts[0].clone();
-        assert!(!state.dirty, "a freshly loaded form is clean");
+    fn saving_hands_back_the_new_baseline() {
+        let (_dir, path) = temp_sample();
+        let (mut state, baseline) = load_accounts(&path).expect("load");
+        let mut form = state.accounts[0].clone();
+        form.login = "acme-other".to_string();
 
-        let edited = AccountRow {
-            login: "acme-edited".to_string(),
-            ..loaded.clone()
-        };
-        state.refresh_dirty(&edited);
-        assert!(state.dirty, "the stored flag must follow the form");
-        assert!(
-            state.is_dirty(&edited),
-            "and agree with the computed answer"
+        let baseline = state
+            .save_accounts(&path, &baseline, &form)
+            .expect("a save must succeed");
+
+        assert_eq!(
+            baseline,
+            std::fs::read_to_string(&path).expect("read"),
+            "the baseline must be the file as it is now"
         );
+    }
 
-        state.refresh_dirty(&loaded);
-        assert!(!state.dirty, "and clear again when the edit is undone");
+    /// The false conflict: save twice with the baseline the first save
+    /// returned, and the second save must succeed.
+    ///
+    /// This is the bug the reload had and the save inherited: the caller
+    /// kept the baseline it already had, so the second save compared the
+    /// file against the text *before* the first save -- and reported
+    /// "conflict: accounts.toml changed on disk" against a file the caller
+    /// itself had just written. A refusal that blames somebody else for your
+    /// own write is a wrong-and-quiet answer (R8).
+    #[test]
+    fn saving_twice_with_the_returned_baseline_does_not_report_a_false_conflict() {
+        let (_dir, path) = temp_sample();
+        let (mut state, baseline) = load_accounts(&path).expect("load");
+        let mut form = state.accounts[0].clone();
+        form.login = "acme-other".to_string();
+
+        let baseline = state
+            .save_accounts(&path, &baseline, &form)
+            .expect("the first save must succeed");
+
+        // A second edit, saved against the baseline the first save returned.
+        form.login = "acme-third".to_string();
+        state
+            .save_accounts(&path, &baseline, &form)
+            .expect("the second save must not report a conflict against our own write");
+
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            text.contains("acme-third"),
+            "the second edit was not written: {text}"
+        );
+    }
+
+    /// After a successful save the state is no longer dirty.
+    ///
+    /// Otherwise the panel keeps saying "unsaved changes" about edits that
+    /// are already on disk, and every account switch is refused for edits
+    /// that no longer exist.
+    #[test]
+    fn a_successful_save_leaves_the_state_clean() {
+        let (_dir, path) = temp_file(TWO_ACCOUNTS);
+        let (mut state, baseline) = load_accounts(&path).expect("load");
+        let mut form = state.accounts[0].clone();
+        form.login = "acme-edited".to_string();
+        assert!(state.is_dirty(&form), "the edit starts out unsaved");
+
+        state
+            .save_accounts(&path, &baseline, &form)
+            .expect("the save must succeed");
+
+        assert!(
+            !state.is_dirty(&form),
+            "the edit is on disk now, so the form is not dirty any more"
+        );
+        // And the guard that uses it agrees: a clean form may switch.
+        state
+            .select_account(1, &form)
+            .expect("a clean form may switch accounts");
+        assert_eq!(state.selected, Some(1));
+    }
+
+    /// A save that failed must leave the edit unsaved.
+    ///
+    /// The other half of the rule above: if the write did not happen, the
+    /// user's edit is still theirs to keep, and the panel must say so.
+    #[test]
+    fn a_failed_save_leaves_the_edit_unsaved() {
+        let (_dir, path) = temp_sample();
+        let (mut state, baseline) = load_accounts(&path).expect("load");
+        let mut form = state.accounts[0].clone();
+        form.login = "acme-edited".to_string();
+
+        // Someone else changed the file, so the save is refused.
+        std::fs::write(&path, SAMPLE.replace("acme-user", "acme-external")).expect("external edit");
+        state
+            .save_accounts(&path, &baseline, &form)
+            .expect_err("the save must be refused");
+
+        assert!(
+            state.is_dirty(&form),
+            "the edit was not written, so it is still unsaved"
+        );
     }
 
     /// The two refusals say different things: a switch and a reload are
@@ -1179,13 +1298,10 @@ mod tests {
         );
         // The file had `match = []` and the field is still empty: the explicit
         // empty list survives.
-        assert_eq!(read_list(Some(&Vec::new()), ""), Some(Vec::new()));
+        assert_eq!(read_list(Some(&[]), ""), Some(Vec::new()));
         // The file had a key and the user emptied it: that is a statement they
         // made.
-        assert_eq!(
-            read_list(Some(&vec!["a".to_string()]), ""),
-            Some(Vec::new())
-        );
+        assert_eq!(read_list(Some(&["a".to_string()]), ""), Some(Vec::new()));
     }
 
     /// The lines of a textarea: trimmed, and the empty ones dropped.
@@ -1363,12 +1479,20 @@ match = ["example.com/acme/**"]
     }
 
     /// The two states that both end on the default account must say different
-    /// things about it: one says the credential helper will refuse, the other
-    /// says there was no basis for the answer at all.
+    /// things about it, and neither may imply that the other is allowed.
     ///
-    /// A user who cannot tell those two apart cannot tell a forgotten pattern
-    /// from a coincidence -- and a forgotten pattern is a bug in their config
-    /// (R8).
+    /// Both are refused by the credential helper -- the library treats
+    /// `Default` and `Unmatched` alike (`Reason::identifies_an_account`
+    /// refuses both, and `credential::choose_account` returns the same
+    /// `LowConfidence` error for each). So the explanation of each must name
+    /// the refusal, and neither may say something that reads as "this one
+    /// will work".
+    ///
+    /// What differs is the *basis*: `Unmatched` looked at a remote and found
+    /// nobody claiming it, which is also what a forgotten pattern looks like;
+    /// `Default` looked at everything and found nothing at all. A user who
+    /// cannot tell those two apart cannot tell a forgotten pattern from a
+    /// coincidence -- and a forgotten pattern is a bug in their config (R8).
     #[test]
     fn unmatched_and_default_say_different_things_about_the_default_account() {
         let (_, unmatched) = resolve_status_label(&ResolveOutcome::Unmatched);
@@ -1384,18 +1508,68 @@ match = ["example.com/acme/**"]
             default.contains("默认账号"),
             "the default explanation must name the default account: {default}"
         );
+        // Both are refused, so both must say so.
         assert!(
             unmatched.contains("拒绝"),
             "the unmatched explanation must say the credential helper will refuse: {unmatched}"
+        );
+        assert!(
+            default.contains("拒绝"),
+            "the default explanation must say the credential helper will refuse too: {default}"
+        );
+        // The basis is what differs: a remote nobody claimed, against
+        // nothing at all.
+        assert!(
+            unmatched.contains("远程"),
+            "the unmatched explanation must name the remote that was found: {unmatched}"
         );
         assert!(
             default.contains("依据"),
             "the default explanation must say there was no basis for the answer: {default}"
         );
         assert!(
-            !default.contains("拒绝"),
-            "the default explanation must not repeat the unmatched wording: {default}"
+            default.contains("没有远程"),
+            "the default explanation must say no remote was found either: {default}"
         );
+        // And the two must not say the same thing.
+        assert_ne!(
+            unmatched, default,
+            "the unmatched and default explanations must differ: {unmatched} / {default}"
+        );
+    }
+
+    /// Neither of the two low-confidence states may read as "this will work".
+    ///
+    /// The old copy said the credential helper would refuse `Unmatched` and
+    /// said nothing of the sort about `Default` -- which reads as the
+    /// opposite, and is wrong: the library refuses both, with the same error.
+    /// A user who reads that the default account is fine will hand over a
+    /// credential the helper is about to refuse.
+    #[test]
+    fn neither_low_confidence_state_reads_as_allowed() {
+        for (outcome, name) in [
+            (ResolveOutcome::Unmatched, "unmatched"),
+            (
+                ResolveOutcome::Default {
+                    account: "Personal".into(),
+                },
+                "default",
+            ),
+        ] {
+            let (title, explanation) = resolve_status_label(&outcome);
+            assert!(
+                explanation.contains("拒绝"),
+                "the {name} explanation must say the credential helper refuses: {explanation}"
+            );
+            assert!(
+                !explanation.contains("可靠"),
+                "the {name} explanation must not claim the answer is reliable: {explanation}"
+            );
+            assert!(
+                !title.contains("可靠"),
+                "the {name} title must not claim the answer is reliable: {title}"
+            );
+        }
     }
 
     /// The titles are the words the status badge shows.
@@ -1675,6 +1849,11 @@ match = ["example.com/acme/**"]
     /// public [`run_doctor`], not a blank panel that looks like a clean bill of
     /// health (R8). Pointing `GITWHO_CONFIG` at invalid TOML makes the load
     /// fail before any token is read, so no external program is spawned.
+    ///
+    /// `std::env::set_var` is unsafe in Rust 2024; this crate is edition
+    /// 2021, so it compiles as it is. The environment variable is
+    /// process-global, so only one test may write it at a time -- hence the
+    /// one test here, and [`run_doctor_at`] for everything else.
     #[test]
     fn run_doctor_reports_a_config_it_cannot_load() {
         struct EnvGuard {
@@ -1704,6 +1883,52 @@ match = ["example.com/acme/**"]
         assert_eq!(state.findings.len(), 1);
         assert_eq!(state.findings[0].level, Level::Problem);
         assert_eq!(state.findings[0].check, "config");
+    }
+
+    /// The same broken config, pointed at by path rather than by environment
+    /// variable.
+    ///
+    /// The env-var route is process-global, so a second test using it would
+    /// race with the first for the variable. The path route touches nothing
+    /// outside the test's own temporary directory, so the machine's own
+    /// `~/.config/gitwho/accounts.toml` is never read.
+    #[test]
+    fn run_doctor_at_reports_a_config_it_cannot_load() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let broken = dir.path().join("broken.toml");
+        std::fs::write(&broken, b"this is not = = valid toml").unwrap();
+
+        let state = run_doctor_at(&broken, None);
+
+        assert!(state.has_problems, "an unreadable config is a problem");
+        assert_eq!(state.findings.len(), 1);
+        assert_eq!(state.findings[0].level, Level::Problem);
+        assert_eq!(state.findings[0].check, "config");
+    }
+
+    /// The injected path is the one that is read -- not the machine's own.
+    ///
+    /// A test that read the real `~/.config/gitwho/accounts.toml` would be
+    /// measuring whatever the user's own file happens to say today, and would
+    /// pass or fail with the user's account file rather than with the code.
+    #[test]
+    fn run_doctor_at_reads_the_path_it_is_given() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let config = dir.path().join("accounts.toml");
+        std::fs::write(&config, ACCOUNTS).expect("write the config");
+
+        let state = run_doctor_at(&config, None);
+
+        // The permissions check names the file it checked, so the path in
+        // the message is the proof that this file -- and not the user's own
+        // -- is the one that was read.
+        assert!(
+            state
+                .findings
+                .iter()
+                .any(|finding| finding.message.contains(&config.display().to_string())),
+            "the check must have read the path it was given: {state:?}"
+        );
     }
 
     /// `None` must mean the working directory, not "no directory".
