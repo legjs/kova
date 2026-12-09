@@ -2,6 +2,12 @@
 name = "gitwho-gui"
 version = "0.1.0"
 edition = "2021"
+# Not published: this is a desktop app, not a library. `publish = false` also
+# keeps `cargo publish` in this workspace unambiguous -- only `gitwho` is
+# publishable -- and keeps `dist` (whose `members = ["cargo:."]` spans the whole
+# cargo workspace) from pulling this crate into the release matrix, where it
+# would fail for want of a `repository`/`description`/`homepage`.
+publish = false
 
 [dependencies]
 gpui = { package = "gpui-unofficial", version = "=1.14.2" }
