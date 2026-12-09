@@ -7,8 +7,9 @@
 //!
 //! The tests in this crate run offscreen -- through `Context` and `Offscreen`,
 //! with no window opened and no display needed -- so the whole suite runs in
-//! CI on a machine with no screen. `config_edit` is free of the framework
-//! entirely.
+//! CI on a machine with no screen. `config_edit` and `model` are free of the
+//! framework entirely.
 
 pub mod app;
 pub mod config_edit;
+pub mod model;
