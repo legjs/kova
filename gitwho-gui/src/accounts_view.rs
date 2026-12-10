@@ -135,6 +135,7 @@ impl Default for AccountsView {
             state: AccountsState {
                 accounts: Vec::new(),
                 selected: None,
+                origin: None,
             },
             form: Form::default(),
             status: None,
@@ -255,10 +256,14 @@ impl AccountsView {
     /// into a row and compared with the row the file holds. The view keeps no
     /// second copy of that rule, so the two cannot drift apart (R8).
     pub fn is_dirty(&self) -> bool {
-        let Some(loaded) = self.state.loaded_row() else {
+        // The row the form was loaded from, on both sides of the comparison:
+        // the form's shape ("no `match` key" versus "an empty list") is
+        // decided against the row it was filled from, so the comparison asks
+        // the same question the user's edits answer.
+        let Some(origin) = self.state.origin_row() else {
             return false;
         };
-        self.state.is_dirty(&self.form.to_row(loaded))
+        self.state.is_dirty(&self.form.to_row(origin))
     }
 
     /// The bad glob patterns in the form, checked now.
@@ -267,6 +272,8 @@ impl AccountsView {
     /// only fails at resolve time, with nothing on screen to say why. The
     /// check happens here, in the field the user typed it in (R8).
     pub fn check_globs(&mut self) {
+        // The shape that matters is the one the file holds now: that is what
+        // a save would write, so that is what the patterns have to parse as.
         let row = self
             .form
             .to_row(self.state.loaded_row().unwrap_or(&EMPTY_ROW));
@@ -303,6 +310,9 @@ impl AccountsView {
             return Err(message);
         };
         self.form = Form::from_row(&row);
+        // The form now holds this row, so this row is what it was loaded
+        // from: the snapshot that says which fields the user changes.
+        self.state.origin = Some(row.clone());
         self.status = None;
         self.glob_errors.clear();
         Ok(())
@@ -336,15 +346,25 @@ impl AccountsView {
                     .loaded_row()
                     .map(Form::from_row)
                     .unwrap_or_default();
+                self.state.origin = self.state.loaded_row().cloned();
                 self.baseline = baseline;
                 self.status = Some(Status::Reloaded);
                 self.glob_errors.clear();
+                // The file is readable now, so the earlier complaint about it
+                // is no longer true.
+                self.load_error = None;
                 Ok(())
             }
-            Err(_error) => {
-                // The model refuses a dirty form. The wording is the view's,
-                // because the interface is in Chinese.
-                let message = "有未保存的修改：请先保存或还原，再重新载入".to_string();
+            Err(error) => {
+                // The model's reason, in Chinese. The usual one is the dirty
+                // form, but the file may also be gone or broken, and saying
+                // "unsaved changes" about a deleted file would send the user
+                // after the wrong thing.
+                let message = if self.is_dirty() {
+                    "有未保存的修改：请先保存或还原，再重新载入".to_string()
+                } else {
+                    load_error_message(path, &error)
+                };
                 self.status = Some(Status::Error(message.clone()));
                 Err(message)
             }
@@ -406,7 +426,21 @@ impl AccountsView {
             self.status = Some(Status::Error(message.clone()));
             return Err(message);
         };
+        // The row the form describes, and the row it was loaded from. The
+        // second one is what says which fields the user changed; the first is
+        // what the form says now.
         let row = self.form.to_row(&loaded);
+        // A field the user left alone must not be written from the form: the
+        // file may have moved under the panel since it was loaded, and
+        // writing the form wholesale would put back the other party's edit
+        // without a word (R8). So the form's edits are merged over the row
+        // the file holds now -- field by field, only where they differ.
+        // The origin is the row the form was loaded from; it survives a
+        // rebase, which is the whole point of it.
+        let row = match self.state.origin_row() {
+            Some(origin) => model::AccountsState::merge_edits(&row, origin, &loaded),
+            None => row,
+        };
         self.check_globs();
         if !self.glob_errors.is_empty() {
             // Do not write a file the library cannot resolve against: a bad
@@ -462,6 +496,7 @@ impl AccountsView {
     pub fn revert(&mut self) {
         if let Some(loaded) = self.state.loaded_row() {
             self.form = Form::from_row(loaded);
+            self.state.origin = Some(loaded.clone());
         }
         self.glob_errors.clear();
         self.status = None;
@@ -527,20 +562,25 @@ fn pattern_error_message(errors: &[PatternError]) -> String {
 /// of them is kept as it is: a message we do not understand is better than
 /// one we mistranslate (R8).
 fn glob_reason(reason: &str) -> String {
+    // globset's own wording, matched in order. Every kind it has is covered
+    // here, so no English reaches the interface: the user typed a pattern
+    // and the panel owes them a Chinese sentence about it.
     if reason.contains("unclosed character class") {
         "方括号没有闭合".to_string()
     } else if reason.contains("invalid range") {
         "字符区间的起止顺序反了".to_string()
+    } else if reason.contains("invalid use of **") {
+        "** 只能作为一个路径段使用".to_string()
     } else if reason.contains("unclosed alternate group") {
         "花括号没有闭合".to_string()
     } else if reason.contains("unopened alternate group") {
         "花括号没有配对".to_string()
     } else if reason.contains("nested alternate groups") {
         "花括号不能嵌套".to_string()
-    } else if reason.contains("dangling escape") {
+    } else if reason.contains("dangling") {
         "结尾的转义符没有跟着字符".to_string()
     } else {
-        reason.to_string()
+        "这个通配符无法解析".to_string()
     }
 }
 
@@ -661,7 +701,18 @@ fn render_form(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
         // reason there is no account, and a panel that said only "no
         // accounts" would leave the user with nothing to act on (R8).
         if let Some(error) = view.load_error.clone() {
+            // The file could not be read, so there is nothing to edit -- but
+            // the user may have fixed it, and the only way to find out is to
+            // try again. The reload button is offered here for that reason.
             ui.alert(error).danger();
+            if ui.button("重新载入").clicked() {
+                // A load that failed leaves nothing to lose, so a plain
+                // reload is right here -- and it clears the error when it
+                // succeeds.
+                let _ = view.reload(path);
+                view.load_error = None;
+            }
+            return;
         }
         if !selected {
             ui.text("请选择一个账号").muted();
@@ -1398,6 +1449,86 @@ mod tests {
         assert!(
             !app.view.is_dirty(),
             "the edit is on disk now, so the form is not dirty"
+        );
+    }
+
+    /// A rebase followed by a save keeps the other party's edits.
+    ///
+    /// The file moved under the panel: somebody changed A's login and B's
+    /// email while the user was editing B's login. The panel offers to
+    /// re-read the file and keep the user's own edit, and then the user
+    /// saves. The save must write the user's edit and leave the other
+    /// party's alone -- writing the form wholesale would put back every
+    /// field the user never touched, undoing their work without a word
+    /// (R8).
+    #[test]
+    fn a_rebase_and_save_keep_the_other_partys_edits() {
+        let (_dir, path, view) = view_over(TWO_ACCOUNTS);
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = App {
+            view,
+            path: Some(path.clone()),
+        };
+        ctx.frame(&mut target, &mut app);
+
+        // Select the second account and edit its login.
+        app.view.select(1).expect("select the second account");
+        let field = text_input(&ctx, 1);
+        let bounds = field.bounds().expect("the field has bounds");
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+        ctx.input.text.push_str("edited");
+        ctx.frame(&mut target, &mut app);
+        assert!(app.view.is_dirty(), "the typed text must be unsaved");
+
+        // Somebody else edits the file: A's login and B's email.
+        let external = TWO_ACCOUNTS
+            .replace("acme-user", "acme-external")
+            .replace("acme-work", "acme-work-external")
+            .replace("acme@example.net", "acme@external.example.net");
+        std::fs::write(&path, &external).expect("external edit");
+
+        // Save: refused, because the file moved.
+        press(&mut ctx, &mut target, &mut app, "保存");
+        assert!(
+            app.view.status.as_ref().is_some_and(Status::is_conflict),
+            "the save must report a conflict: {:?}",
+            app.view.status
+        );
+
+        // Reload: the way out. It keeps the user's edit.
+        press(&mut ctx, &mut target, &mut app, "重新载入");
+        assert_eq!(
+            app.view.form.login, "acme-workedited",
+            "the reload must keep the user's edit"
+        );
+
+        // Save again: the user's edit goes on disk, the rest stays theirs.
+        press(&mut ctx, &mut target, &mut app, "保存");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            text.contains("acme-workedited"),
+            "the user's edit must be on disk: {text}"
+        );
+        assert!(
+            text.contains("acme-external"),
+            "the other party's login must survive: {text}"
+        );
+        assert!(
+            text.contains("acme@external.example.net"),
+            "the other party's email must survive: {text}"
+        );
+        assert!(
+            !text.contains("acme-work\""),
+            "the other party's login must not be put back: {text}"
         );
     }
 

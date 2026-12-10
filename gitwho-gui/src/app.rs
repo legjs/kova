@@ -227,9 +227,11 @@ mod tests {
         let mut app = GitwhoApp::default();
         ctx.frame(&mut target, &mut app);
 
+        // The app opens on the accounts panel. With no accounts file in
+        // reach, the panel says so rather than drawing an empty form.
         assert_eq!(
-            find(&ctx, Role::Label, "请选择一个账号").value(),
-            Some("请选择一个账号"),
+            find(&ctx, Role::Label, "配置里没有账号").value(),
+            Some("配置里没有账号"),
             "the accounts panel must be the one on screen"
         );
     }

@@ -83,12 +83,29 @@ pub struct AccountsState {
     pub accounts: Vec<AccountRow>,
     /// The account the form is editing.
     pub selected: Option<usize>,
+    /// The row the form was loaded from, as it was then.
+    ///
+    /// This is not the same as [`Self::accounts`][`Self::loaded_row`] once the
+    /// file has been re-read under the panel: `loaded_row` is what the file
+    /// says *now*, and this is what it said when the form was filled in. The
+    /// difference is what says which fields the user changed -- a field that
+    /// still matches this row was left alone, and a save must leave the
+    /// file's own new value alone with it (R8).
+    pub origin: Option<AccountRow>,
 }
 
 impl AccountsState {
     /// The row the form is editing, if there is one.
+    ///
+    /// This is the row the file holds now, which after a rebase is not the
+    /// row the form was filled from.
     pub fn loaded_row(&self) -> Option<&AccountRow> {
         self.selected.and_then(|index| self.accounts.get(index))
+    }
+
+    /// The row the form was loaded from, if there is one.
+    pub fn origin_row(&self) -> Option<&AccountRow> {
+        self.origin.as_ref()
     }
 
     /// Whether the form holds edits that are not on disk.
@@ -104,8 +121,12 @@ impl AccountsState {
     /// had a chance to update the mirror. A view that could read the mirror
     /// would show "no unsaved changes" over an unsaved edit.
     pub fn is_dirty(&self, form: &AccountRow) -> bool {
-        match self.loaded_row() {
-            Some(loaded) => form != loaded,
+        // Against the row the form was *loaded* from, not the row the file
+        // holds now: after a rebase the file has moved on, and comparing
+        // against its new row would report the other party's edits as the
+        // user's own -- or hide the user's, depending on the direction (R8).
+        match self.origin_row() {
+            Some(origin) => form != origin,
             None => false,
         }
     }
@@ -126,6 +147,9 @@ impl AccountsState {
             return Err(format!("no account at index {index}"));
         }
         self.selected = Some(index);
+        // The form is about to be filled from this row, so this row is what
+        // it was loaded from.
+        self.origin = self.accounts.get(index).cloned();
         Ok(())
     }
 
@@ -145,6 +169,9 @@ impl AccountsState {
         }
         let (state, baseline) = load_accounts(path)?;
         *self = state;
+        // The form is about to be refilled from the new row, so the new row
+        // is what it was loaded from.
+        self.origin = self.loaded_row().cloned();
         Ok(baseline)
     }
 
@@ -172,11 +199,23 @@ impl AccountsState {
         selected: Option<usize>,
     ) -> Result<String, String> {
         let (mut state, baseline) = load_accounts(path)?;
-        state.selected = match selected {
-            Some(index) if state.accounts.get(index).is_some() => Some(index),
-            _ => state.selected,
-        };
+        // The selection is kept by NAME, not by index: the file may have
+        // gained or lost an account in front of the selected one, and an
+        // index would then point at a different account -- the edit would
+        // land on the wrong one, and `update_account_fields` looks accounts
+        // up by name, so it could write a second account with the same name.
+        let selected_name = selected
+            .and_then(|index| self.accounts.get(index))
+            .map(|row| row.name.clone());
+        state.selected = selected_name
+            .as_deref()
+            .and_then(|name| state.accounts.iter().position(|row| row.name == name))
+            .or(state.selected);
+        // The rows become the file's new rows; the origin stays where it was,
+        // because it is what says which fields the user changed.
+        let origin = self.origin.take();
         *self = state;
+        self.origin = origin;
         Ok(baseline)
     }
 
@@ -209,7 +248,78 @@ impl AccountsState {
         // The file now holds exactly what the form holds, so the loaded row
         // is the form. The form is clean until the user changes it again.
         self.accounts[selected] = form.clone();
+        self.origin = Some(form.clone());
         Ok(written)
+    }
+
+    /// Merge the form's edits over the account the file now holds.
+    ///
+    /// This is what a save after a rebase has to write. The file has changed
+    /// under the panel -- somebody else edited it -- and the panel offers to
+    /// re-read it and keep the user's own edits. Writing the form wholesale
+    /// would put back every field the user never touched, undoing the other
+    /// party's work without a word (R8).
+    ///
+    /// So the two are merged field by field: where the form differs from the
+    /// row it was loaded from, the user changed it and the form wins; where
+    /// it does not, the user left it alone and the file's new value wins.
+    ///
+    /// `form` is the row the form describes and `loaded` is the row the form
+    /// was loaded from; `current` is the row the file holds now. The list
+    /// fields are compared as lists, not as text, so a list the user did not
+    /// touch keeps the file's new value -- including the difference between
+    /// an absent key and an explicitly empty one.
+    pub fn merge_edits(form: &AccountRow, loaded: &AccountRow, current: &AccountRow) -> AccountRow {
+        AccountRow {
+            name: pick(&form.name, &loaded.name, &current.name),
+            provider: pick(&form.provider, &loaded.provider, &current.provider),
+            login: pick(&form.login, &loaded.login, &current.login),
+            url: pick_opt(&form.url, &loaded.url, &current.url),
+            email: pick(&form.email, &loaded.email, &current.email),
+            ssh_key: pick_opt(&form.ssh_key, &loaded.ssh_key, &current.ssh_key),
+            git_name: pick_opt(&form.git_name, &loaded.git_name, &current.git_name),
+            matches: pick_list(&form.matches, &loaded.matches, &current.matches),
+            paths: pick_list(&form.paths, &loaded.paths, &current.paths),
+        }
+    }
+}
+
+/// The user's value where they changed it, the file's value where they did not.
+fn pick(form: &str, loaded: &str, current: &str) -> String {
+    if form == loaded {
+        current.to_string()
+    } else {
+        form.to_string()
+    }
+}
+
+/// The same, for a field that can be absent.
+fn pick_opt(
+    form: &Option<String>,
+    loaded: &Option<String>,
+    current: &Option<String>,
+) -> Option<String> {
+    if form == loaded {
+        current.clone()
+    } else {
+        form.clone()
+    }
+}
+
+/// The same, for a list that can be absent, empty, or have entries.
+///
+/// The three states are kept apart: a key the file never had stays absent, a
+/// key the file says is empty stays empty, and a key with entries keeps the
+/// file's new entries unless the user changed the list.
+fn pick_list(
+    form: &Option<Vec<String>>,
+    loaded: &Option<Vec<String>>,
+    current: &Option<Vec<String>>,
+) -> Option<Vec<String>> {
+    if form == loaded {
+        current.clone()
+    } else {
+        form.clone()
     }
 }
 
@@ -235,7 +345,13 @@ pub fn load_accounts(path: &Path) -> Result<(AccountsState, String), String> {
         .map(|(index, account)| row_from_account(account, table_at(&doc, index)))
         .collect();
     let selected = if accounts.is_empty() { None } else { Some(0) };
-    Ok((AccountsState { accounts, selected }, text))
+    let state = AccountsState {
+        accounts,
+        selected,
+        origin: None,
+    };
+    let origin = state.loaded_row().cloned();
+    Ok((AccountsState { origin, ..state }, text))
 }
 
 /// The `[[accounts]]` table at `index`, if the document has one.
@@ -784,6 +900,117 @@ mod tests {
 
     use gitwho::sources::{Captured, MapRunner};
 
+    /// A row with the three fields every test here needs.
+    fn row(name: &str, login: &str, email: &str) -> AccountRow {
+        AccountRow {
+            name: name.to_string(),
+            provider: "github".to_string(),
+            url: None,
+            login: login.to_string(),
+            email: email.to_string(),
+            ssh_key: None,
+            git_name: None,
+            matches: None,
+            paths: None,
+        }
+    }
+
+    /// A field the user changed keeps the user's value.
+    #[test]
+    fn a_changed_field_keeps_the_users_value() {
+        let origin = row("Work", "acme-work", "acme@example.net");
+        let form = AccountRow {
+            login: "acme-workedited".to_string(),
+            ..origin.clone()
+        };
+        let current = AccountRow {
+            login: "acme-work-external".to_string(),
+            email: "acme@external.example.net".to_string(),
+            ..origin.clone()
+        };
+        let merged = AccountsState::merge_edits(&form, &origin, &current);
+        assert_eq!(merged.login, "acme-workedited");
+    }
+
+    /// A field the user did not change keeps the file's new value.
+    ///
+    /// This is the whole point of the merge: the other party edited it, and
+    /// putting the form's stale value back would undo their work without a
+    /// word (R8).
+    #[test]
+    fn an_unchanged_field_keeps_the_files_value() {
+        let origin = row("Work", "acme-work", "acme@example.net");
+        let form = origin.clone();
+        let current = AccountRow {
+            login: "acme-work-external".to_string(),
+            email: "acme@external.example.net".to_string(),
+            ..origin.clone()
+        };
+        let merged = AccountsState::merge_edits(&form, &origin, &current);
+        assert_eq!(merged.login, "acme-work-external");
+        assert_eq!(merged.email, "acme@external.example.net");
+    }
+
+    /// A list the user did not change keeps the file's new list.
+    ///
+    /// Including the difference between a key the file never had and a key
+    /// the file says is empty: an external process that added a `match` list
+    /// to an account the user did not touch must keep it.
+    #[test]
+    fn an_unchanged_list_keeps_the_files_list() {
+        let origin = AccountRow {
+            matches: None,
+            ..row("Work", "acme-work", "acme@example.net")
+        };
+        let form = origin.clone();
+        let current = AccountRow {
+            matches: Some(vec!["git.example.com/**".to_string()]),
+            ..origin.clone()
+        };
+        let merged = AccountsState::merge_edits(&form, &origin, &current);
+        assert_eq!(
+            merged.matches,
+            Some(vec!["git.example.com/**".to_string()]),
+            "the file's new list must survive"
+        );
+    }
+
+    /// An absent key stays absent when the user did not touch it.
+    #[test]
+    fn an_absent_key_stays_absent() {
+        let origin = AccountRow {
+            matches: None,
+            ..row("Work", "acme-work", "acme@example.net")
+        };
+        let form = origin.clone();
+        let current = origin.clone();
+        let merged = AccountsState::merge_edits(&form, &origin, &current);
+        assert_eq!(
+            merged.matches, None,
+            "a key that was never there must not appear"
+        );
+    }
+
+    /// A list the user emptied is emptied: the user made that claim.
+    #[test]
+    fn a_list_the_user_emptied_is_emptied() {
+        let origin = AccountRow {
+            matches: Some(vec!["git.example.com/**".to_string()]),
+            ..row("Work", "acme-work", "acme@example.net")
+        };
+        let form = AccountRow {
+            matches: Some(Vec::new()),
+            ..origin.clone()
+        };
+        let current = origin.clone();
+        let merged = AccountsState::merge_edits(&form, &origin, &current);
+        assert_eq!(
+            merged.matches,
+            Some(Vec::new()),
+            "an explicitly empty list is a claim the user made"
+        );
+    }
+
     // ------------------------------------------------------------------------
     // Accounts
     // ------------------------------------------------------------------------
@@ -1249,7 +1476,8 @@ mod tests {
     /// The save must hand back the new baseline.
     ///
     /// The caller keeps the baseline it will compare against at save time. A
-    /// save that replaced the file without handing back the new text would    /// leave the caller comparing against the *old* file, and the *second*
+    /// save that replaced the file without handing back the new text would
+    /// leave the caller comparing against the *old* file, and the *second*
     /// save would report a conflict against a file the caller itself had just
     /// replaced -- a refusal that looks like someone else's edit and is not.
     #[test]
