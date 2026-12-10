@@ -750,10 +750,17 @@ fn render_fields(ui: &mut Ui<'_>, form: &mut Form) {
 /// A complaint -- the write failed, the file moved -- is an alert, because
 /// it is what the user has to act on. It is drawn *here* and nowhere else:
 /// the panel draws one status, so it cannot say two things at once (R8).
+///
+/// The complaint and the dirty badge are **both** drawn, and that is not two
+/// claims about the same thing: "有未保存的修改" says the form holds edits
+/// that are not on disk, "文件在磁盘上已被改动" says the file moved under
+/// the panel. Both are true at once, and a refused save always leaves the
+/// form dirty -- so drawing the badge *instead of* the complaint hid the
+/// complaint exactly when it mattered. A save that is refused must say so
+/// (R8).
 fn render_marker(ui: &mut Ui<'_>, view: &AccountsView, dirty: bool) {
     if dirty {
         ui.badge("有未保存的修改").primary();
-        return;
     }
     match &view.status {
         Some(Status::Error(message)) => {
@@ -844,8 +851,14 @@ fn render_actions(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>,
             };
             let _ = result;
         }
-        ui.spacer();
-        render_marker(ui, view, dirty);
+        // The marker gets the rest of the row, in a column of its own: the
+        // dirty badge is a pill that sits on the button line, and the
+        // complaint is a full-width box under it. Side by side in one row
+        // they would fight for the width and the complaint would be
+        // squeezed into a column too narrow to read.
+        ui.column().w_fill().gap(8).items_end().children(|ui| {
+            render_marker(ui, view, dirty);
+        });
     });
 }
 
@@ -1097,6 +1110,94 @@ mod tests {
         assert!(
             message.chars().any(|c| c > '\u{7f}'),
             "the message must be in Chinese: {message}"
+        );
+    }
+
+    /// The complaint about a refused save is **on screen**.
+    ///
+    /// The old code drew the dirty badge and returned, before it ever looked
+    /// at the status. A conflict can only come from a save attempt, and a
+    /// refused save always leaves the form dirty -- so the complaint existed
+    /// only in the state where the marker refused to draw it. The user
+    /// pressed 保存, the write was refused, and the screen said nothing but
+    /// "有未保存的修改": a refusal that is silent (R8).
+    ///
+    /// This test looks at the *rendered* tree, not at `view.status`: the
+    /// status was already right, and only the drawing was wrong.
+    #[test]
+    fn a_refused_save_says_so_on_screen() {
+        let (_dir, path, mut view) = view_over(SAMPLE);
+        view.form.login = "acme-other".to_string();
+        std::fs::write(&path, SAMPLE.replace("acme-user", "acme-external")).expect("external edit");
+        view.save(Some(&path))
+            .expect_err("the save must be refused");
+        assert!(view.is_dirty(), "the edit was not written, so it is dirty");
+
+        let tree = render_tree(&mut view, Some(&path));
+        let text = tree
+            .iter()
+            .filter_map(|node| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains("在磁盘上已被改动"),
+            "the complaint must be on screen: {text}"
+        );
+        assert!(
+            text.contains("重新载入"),
+            "the complaint must say what to do: {text}"
+        );
+        assert!(
+            text.contains("有未保存的修改"),
+            "the dirty marker must be on screen too: {text}"
+        );
+    }
+
+    /// The refusal of an account switch is on screen as well.
+    ///
+    /// A refused switch is a complaint about the form, and the form is dirty
+    /// exactly when a switch is refused -- so the old early return hid every
+    /// one of them. The user clicked another account and nothing happened
+    /// (R8).
+    #[test]
+    fn a_refused_account_switch_says_so_on_screen() {
+        let (_dir, path, mut view) = view_over(TWO_ACCOUNTS);
+        view.form.login = "acme-edited".to_string();
+        view.select(1).expect_err("the switch must be refused");
+
+        let tree = render_tree(&mut view, Some(&path));
+        let text = tree
+            .iter()
+            .filter_map(|node| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains("再切换账号"),
+            "the refusal must be on screen: {text}"
+        );
+    }
+
+    /// The refusal of a reload is on screen as well.
+    ///
+    /// The same early return hid it: the reload button is greyed out while
+    /// the form is dirty, so this is the complaint that explains why a
+    /// reload is refused rather than letting the button be dead (R8).
+    #[test]
+    fn a_refused_reload_says_so_on_screen() {
+        let (_dir, path, mut view) = view_over(TWO_ACCOUNTS);
+        view.form.login = "acme-edited".to_string();
+        view.reload(Some(&path))
+            .expect_err("the reload must be refused");
+
+        let tree = render_tree(&mut view, Some(&path));
+        let text = tree
+            .iter()
+            .filter_map(|node| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains("再重新载入"),
+            "the refusal must be on screen: {text}"
         );
     }
 
