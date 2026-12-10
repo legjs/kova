@@ -8,35 +8,126 @@
 //! The whole app draws through one function, [`GitwhoApp::ui`], and its state
 //! lives in the struct beside it.
 
-use cpui::{App, Options, Ui};
+use std::path::PathBuf;
+
+use cpui::{App, IconName, Options, Ui};
+
+use crate::accounts_view::{self, AccountsView};
 
 /// The app's state.
 ///
 /// Everything the interface shows is derived from this, so a frame can be
 /// rebuilt from scratch at any time -- which is what the offscreen tests do.
-#[derive(Default)]
 pub struct GitwhoApp {
-    /// How many times the spike's button has been clicked.
-    clicks: u32,
+    /// Which panel is shown.
+    page: Page,
+    /// The accounts panel's state. The other panels have none yet.
+    accounts: AccountsView,
+    /// Where the accounts file is, if there is one.
+    path: Option<PathBuf>,
+}
+
+/// The panels the nav offers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Page {
+    Accounts,
+    Resolve,
+    Doctor,
+}
+
+impl Page {
+    /// The panel's name, in Chinese.
+    pub fn label(self) -> &'static str {
+        match self {
+            Page::Accounts => "账号",
+            Page::Resolve => "解析",
+            Page::Doctor => "诊断",
+        }
+    }
+
+    /// The panel's icon.
+    pub fn icon(self) -> IconName {
+        match self {
+            Page::Accounts => IconName::User,
+            Page::Resolve => IconName::Compass,
+            Page::Doctor => IconName::ShieldCheck,
+        }
+    }
+}
+
+impl Default for GitwhoApp {
+    fn default() -> Self {
+        GitwhoApp {
+            page: Page::Accounts,
+            accounts: AccountsView::new(None),
+            path: None,
+        }
+    }
+}
+
+impl GitwhoApp {
+    /// The app, reading the accounts file at `path`.
+    pub fn with_accounts_path(path: Option<PathBuf>) -> GitwhoApp {
+        GitwhoApp {
+            page: Page::Accounts,
+            accounts: AccountsView::new(path.as_deref()),
+            path,
+        }
+    }
 }
 
 impl App for GitwhoApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        ui.column().w_fill().h_fill().p(24).gap(12).children(|ui| {
-            ui.heading("gitwho");
-            ui.text("账号 / 解析 / 诊断").muted();
-            if ui.button("测试按钮").clicked() {
-                self.clicks += 1;
-            }
-            ui.text(format_args!("已点击 {} 次", self.clicks)).muted();
+        ui.row().w_fill().h_fill().children(|ui| {
+            render_nav(ui, &mut self.page);
+            ui.column()
+                .w_fill()
+                .h_fill()
+                .p(16)
+                .children(|ui| match self.page {
+                    Page::Accounts => {
+                        accounts_view::render(ui, &mut self.accounts, self.path.as_deref());
+                    }
+                    Page::Resolve => {
+                        ui.text("解析面板尚未实现").muted();
+                    }
+                    Page::Doctor => {
+                        ui.text("诊断面板尚未实现").muted();
+                    }
+                });
         });
     }
+}
+
+/// The nav on the left: the app's name and the three panels.
+///
+/// The nav items are the framework's own sidebar items: they set the current
+/// page when they are clicked, which is the whole of what a nav does.
+fn render_nav(ui: &mut Ui<'_>, page: &mut Page) {
+    ui.column().w(140.0).h_fill().p(8).gap(2).children(|ui| {
+        ui.text("gitwho").muted().text_sm();
+        ui.spacer();
+        for candidate in [Page::Accounts, Page::Resolve, Page::Doctor] {
+            ui.sidebar_item(page, candidate, candidate.label())
+                .icon(candidate.icon());
+        }
+    });
 }
 
 /// Opens the app's window and runs until it closes.
 pub fn run() -> Result<(), cpui::Error> {
     let options = Options::new("gitwho").size(1040, 680).centered();
-    cpui::run(options, GitwhoApp::default())
+    cpui::run(options, GitwhoApp::with_accounts_path(accounts_path()))
+}
+
+/// The accounts path, honouring `GITWHO_CONFIG` exactly as the CLI does.
+fn accounts_path() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("GITWHO_CONFIG") {
+        return Some(PathBuf::from(path));
+    }
+    let dir = gitwho::paths::config_dir(&gitwho::paths::from_process, gitwho::paths::Layout::HOST)
+        .ok()?;
+    Some(dir.join("accounts.toml"))
 }
 
 #[cfg(test)]
@@ -68,8 +159,11 @@ mod tests {
     /// The frame paints the interface, not just the window's background.
     ///
     /// `drawn` says a frame reached the renderer; it does not say the app's
-    /// widgets were laid out and painted. The pixels do: the button's own
-    /// background is there, where the accessibility tree says the button is.
+    /// widgets were laid out and painted. The pixels do: the nav's own text is
+    /// there, in the strip of the window the nav occupies. The strip is
+    /// scanned rather than one pixel, because where a glyph's ink lands
+    /// depends on the font, and a test that fails when the font is a pixel
+    /// different is a test about the font.
     #[test]
     fn the_frame_paints_the_interface() {
         let theme = Theme::light();
@@ -82,69 +176,78 @@ mod tests {
         let snapshot = target.snapshot();
         assert_eq!((snapshot.width, snapshot.height), (800, 600));
 
-        let button = find(&ctx, Role::Button, "测试按钮");
-        let bounds = button.bounds().expect("the button has bounds");
-        // Just inside the button's top left corner: its background, not a glyph.
-        let (x, y) = (bounds.x0 as f32 + 2.0, bounds.y0 as f32 + 2.0);
-        let pixel = pixel_at(snapshot, x, y);
-        assert_ne!(
-            pixel,
-            argb(theme.background),
-            "the button painted its background at {x},{y}"
+        let background = argb(theme.background);
+        assert!(
+            (0..140).any(|x| (0..60).any(|y| pixel_at(snapshot, x as f32, y as f32) != background)),
+            "the nav painted nothing in the strip it owns"
         );
     }
 
-    /// A click reaches the app and changes its state.
-    ///
-    /// CPUI asks the widgets for their result where they are declared, so
-    /// "the button was clicked" is a value the frame returns, not a callback
-    /// the app registered. This drives a press and a release offscreen, the
-    /// way the pointer would, and checks that the app's state followed.
+    /// The nav names the three panels, in Chinese.
     #[test]
-    fn a_click_reaches_the_app() {
+    fn the_nav_names_the_three_panels() {
         let mut ctx = Context::new(Theme::light());
         let mut target = Offscreen::new(800.0, 600.0, 1.0).expect("an offscreen target");
         let mut app = GitwhoApp::default();
         ctx.frame(&mut target, &mut app);
 
-        let button = find(&ctx, Role::Button, "测试按钮");
-        let bounds = button.bounds().expect("the button has bounds");
+        for label in ["账号", "解析", "诊断"] {
+            assert!(
+                find(&ctx, Role::Link, label).label() == Some(label),
+                "the nav must offer {label}"
+            );
+        }
+    }
+
+    /// The accounts panel is the one the app opens on.
+    #[test]
+    fn the_app_opens_on_the_accounts_panel() {
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::default();
+        ctx.frame(&mut target, &mut app);
+
+        assert_eq!(
+            find(&ctx, Role::Label, "请选择一个账号").value(),
+            Some("请选择一个账号"),
+            "the accounts panel must be the one on screen"
+        );
+    }
+
+    /// Clicking a nav item changes the panel.
+    ///
+    /// The nav is the app's own widget: it reports the click where it is
+    /// declared, and the app swaps the panel. A nav that only looked like a
+    /// nav would be a wrong-and-quiet answer to "where am I?" (R8).
+    #[test]
+    fn clicking_a_nav_item_changes_the_panel() {
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::default();
+        ctx.frame(&mut target, &mut app);
+
+        // The resolve item.
+        let item = find(&ctx, Role::Link, "解析");
+        let bounds = item.bounds().expect("the item has bounds");
         let at = (
             (bounds.x0 + bounds.x1) as f32 / 2.0,
             (bounds.y0 + bounds.y1) as f32 / 2.0,
         );
-        assert_eq!(app.clicks, 0, "nothing was clicked yet");
-
-        // Press and release take a frame each.
         ctx.input.pointer = Some(at);
         (ctx.input.pressed, ctx.input.down) = (true, true);
         ctx.frame(&mut target, &mut app);
         (ctx.input.released, ctx.input.down) = (true, false);
         ctx.frame(&mut target, &mut app);
 
-        assert_eq!(app.clicks, 1, "the button was clicked once");
-    }
-
-    /// The interface is declared with the Chinese labels the design calls for.
-    ///
-    /// The accessibility tree is what the framework builds from the declared
-    /// interface, so it says what the app really put on screen -- and it is
-    /// how a test finds a widget to click.
-    #[test]
-    fn the_interface_is_declared_in_chinese() {
-        let mut ctx = Context::new(Theme::light());
-        let mut target = Offscreen::new(800.0, 600.0, 1.0).expect("an offscreen target");
-        let mut app = GitwhoApp::default();
-        ctx.frame(&mut target, &mut app);
-
-        assert_eq!(find(&ctx, Role::Heading, "gitwho").label(), Some("gitwho"));
         assert_eq!(
-            find(&ctx, Role::Label, "账号 / 解析 / 诊断").value(),
-            Some("账号 / 解析 / 诊断")
+            app.page,
+            Page::Resolve,
+            "the nav must have changed the page"
         );
         assert_eq!(
-            find(&ctx, Role::Button, "测试按钮").label(),
-            Some("测试按钮")
+            find(&ctx, Role::Label, "解析面板尚未实现").value(),
+            Some("解析面板尚未实现"),
+            "the resolve panel must be the one on screen"
         );
     }
 
