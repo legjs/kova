@@ -53,7 +53,12 @@ pub fn config_error(message: &str) -> String {
         return format!("{place} 里的 `{field}` 已经不再被 gitwho 读取：{advice}");
     }
     if let Some(rest) = message.strip_prefix("cannot read ") {
-        let (path, reason) = match rest.split_once(": ") {
+        // The path is the file name the panel knows, and the reason is what
+        // went wrong. The GUI's own message says "cannot read or write
+        // accounts.toml", which is not a path -- so the split has to be on
+        // the last colon, or the sentence ends up about a file called
+        // "or write accounts.toml" (R8).
+        let (path, reason) = match rest.rsplit_once(": ") {
             Some((path, reason)) => (path, reason),
             None => (rest, ""),
         };
@@ -69,6 +74,9 @@ fn account_problem(problem: &str) -> Option<String> {
     }
     if problem.contains("a gitea account needs `url`") {
         return Some("gitea 账号需要 `url`，即服务器的 https 地址".to_string());
+    }
+    if problem.contains("a gitea `url` must start with https:// or http://") {
+        return Some("gitea 的 `url` 必须以 https:// 或 http:// 开头".to_string());
     }
     if problem.contains("github means github.com, so `url` is not allowed") {
         return Some("github 就是 github.com，所以不能有 `url`".to_string());
@@ -104,9 +112,13 @@ mod tests {
     /// quietly stop covering it (R8).
     #[test]
     fn the_config_errors_are_in_chinese() {
+        // Every message the config's own validation produces, read from
+        // `src/config.rs`. A new one there must fail this test, so the
+        // translation cannot quietly stop covering it (R8).
         let messages = [
             "account Personal: `login` must name the gh or tea login, and it is empty",
             "account Personal: a gitea account needs `url`, the server's https address",
+            "account Personal: a gitea `url` must start with https:// or http://",
             "account Personal: github means github.com, so `url` is not allowed",
             "accounts.toml is not valid: expected `=`",
         ];

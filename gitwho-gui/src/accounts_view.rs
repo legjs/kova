@@ -174,10 +174,12 @@ pub struct Form {
 fn optional_scalar(value: &str, loaded: Option<&str>) -> Option<String> {
     let value = value.trim();
     if value.is_empty() {
-        // The file had the key, and it was empty: the user has not touched
-        // the field, so it stays as it was.
+        // The file had the key, and it was empty (or only whitespace): the
+        // user has not touched the field, so it stays as it was. Without the
+        // whitespace case, a file with `sshKey = "  "` would load as an
+        // edit over a file nobody touched (R8).
         if loaded.is_some_and(|loaded| loaded.trim().is_empty()) {
-            return Some(String::new());
+            return Some(loaded.unwrap_or_default().to_string());
         }
         return None;
     }
@@ -567,17 +569,26 @@ impl AccountsView {
                     // panel (R8).
                     Ok(_) => Status::Error(crate::messages::config_error(&error)),
                 };
+                let message = status.text();
                 self.status = Some(status);
-                Err(error)
+                // The same Chinese message comes back to the caller: a
+                // caller that shows the error to a person must not have to
+                // translate it a second time (R8).
+                Err(message)
             }
         }
     }
 
-    /// Put the form back to what the file holds.
+    /// Put the form back to what it was loaded from.
     ///
     /// The edits are dropped, so this is the user's own undo: the button is
     /// offered only while the form is dirty, and the dirty answer is asked of
     /// the form at the moment it is needed.
+    ///
+    /// The row it goes back to is the one the form was *loaded* from, not the
+    /// one the file holds now. The two differ after the file moved under the
+    /// panel, and the form's own shape -- whether `match` was in the file at
+    /// all -- is the shape of the row it was loaded from (R8).
     pub fn revert(&mut self) {
         // The row the form was loaded from -- not the row the file holds
         // now. The two differ after a rebase, and they differ most when the
@@ -829,9 +840,24 @@ fn render_form(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
                         view.revert();
                     }
                     if ui.button("重新载入").clicked() {
-                        let _ = view.reload(path);
+                        // The rebase, not the plain reload: the plain one
+                        // refuses a dirty form -- and there is nothing to
+                        // save into anyway -- while the rebase keeps the
+                        // user's edit and takes a new baseline. A button
+                        // that does nothing is a wrong-and-quiet failure
+                        // (R8).
+                        if let Err(error) = view.rebase(path) {
+                            view.status = Some(Status::Error(error));
+                        }
                     }
                 });
+                // The refusal of any of these is shown here: the early
+                // return above means the status marker is never reached, and
+                // a swallowed refusal is a button that does nothing.
+                if let Some(status) = &view.status {
+                    let message = status.text();
+                    ui.alert(message).danger();
+                }
                 return;
             }
             ui.text("请选择一个账号").muted();
@@ -1847,9 +1873,16 @@ mod tests {
     /// url, and the library's message is English (R8).
     #[test]
     fn a_refused_save_says_why_in_chinese() {
-        let sample = "# my accounts\n[defaults]\naccount = \"Personal\"\n\n[[accounts]]\nname = \"Personal\"\nprovider = \"gitea\"\nlogin = \"acme-user\"\nemail = \"acme@example.com\"\n";
+        // A file that loads: the github account has no url, which is legal.
+        let sample = "# my accounts\n[defaults]\naccount = \"Personal\"\n\n[[accounts]]\nname = \"Personal\"\nprovider = \"github\"\nlogin = \"acme-user\"\nemail = \"acme@example.com\"\n";
         let (_dir, path, mut view) = view_over(sample);
-        // Switch the provider to gitea, which needs a url it does not have.
+        assert!(
+            view.state.selected.is_some(),
+            "the file must load, or the test would not be about the save"
+        );
+        // Switching to gitea needs a url it does not have: the save is
+        // refused by the config's own validation, and that is the message
+        // the user sees.
         view.form.provider = "gitea".to_string();
         let error = view
             .save(Some(&path))
@@ -1861,6 +1894,10 @@ mod tests {
         assert!(
             !error.contains("gitea account needs"),
             "the library's English must not survive: {error}"
+        );
+        assert!(
+            error.contains("gitea"),
+            "the message must name the provider: {error}"
         );
     }
 
@@ -1917,6 +1954,54 @@ mod tests {
         assert!(
             text.contains("name = \"Personal\""),
             "the file must not have been written: {text}"
+        );
+    }
+
+    /// A file whose default was already dangling stays editable.
+    ///
+    /// The panel has no `[defaults]` editor, so a file that names a
+    /// default account nobody declares must not become uneditable: the user
+    /// would have no way to repair it (R8).
+    #[test]
+    fn a_file_with_an_already_dangling_default_stays_editable() {
+        let sample = "# my accounts\n[defaults]\naccount = \"Ghost\"\n\n[[accounts]]\nname = \"Personal\"\nprovider = \"github\"\nlogin = \"acme-user\"\nemail = \"acme@example.com\"\n";
+        let (_dir, path, mut view) = view_over(sample);
+        view.form.git_name = "Acme".to_string();
+        view.save(Some(&path))
+            .expect("an edit unrelated to the default must be saved");
+    }
+
+    /// A whitespace-only optional field is not an edit either.
+    #[test]
+    fn a_whitespace_only_optional_field_is_not_an_edit() {
+        let sample = "# my accounts\n[defaults]\naccount = \"Personal\"\n\n[[accounts]]\nname = \"Personal\"\nprovider = \"github\"\nlogin = \"acme-user\"\nemail = \"acme@example.com\"\nsshKey = \"  \"\n";
+        let (_dir, _path, view) = view_over(sample);
+        assert!(
+            !view.is_dirty(),
+            "a file nobody touched must not look edited"
+        );
+    }
+
+    /// The way out is on screen, and its refusal is not swallowed.
+    ///
+    /// When the account the user was editing is gone, the panel says what
+    /// happened and offers a way out. A button whose refusal is swallowed is
+    /// a button that does nothing (R8).
+    #[test]
+    fn the_way_out_is_on_screen_when_the_account_is_gone() {
+        let (_dir, path, mut view) = view_over(SAMPLE);
+        view.form.login = "acme-useredited".to_string();
+        std::fs::write(&path, "# my accounts\n[defaults]\naccount = \"Other\"\n\n[[accounts]]\nname = \"Other\"\nprovider = \"github\"\nlogin = \"acme-other\"\nemail = \"acme@example.com\"\n").expect("external edit");
+        let _ = view.rebase(Some(&path));
+
+        let tree = render_tree(&mut view, Some(&path));
+        assert!(
+            tree_has_text(&tree, "正在编辑的账号已不在文件里了"),
+            "the panel must say what happened"
+        );
+        assert!(
+            tree_has_text(&tree, "还原"),
+            "the panel must offer a way out"
         );
     }
 

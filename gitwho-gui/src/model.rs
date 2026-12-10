@@ -444,10 +444,13 @@ pub fn write_account(
     // an account nobody declares parses fine and fails on every resolve. The
     // library catches it when it resolves; the panel catches it here, where
     // the user can still do something about it (R8).
-    if !config
-        .accounts
-        .iter()
-        .any(|account| account.name == config.defaults.account)
+    //
+    // Only an edit that *breaks* the default is refused. A file whose
+    // default was already dangling must stay editable: the panel has no
+    // `[defaults]` editor, so refusing every save would leave the user no
+    // way to repair it at all.
+    if !declares(&config, &config.defaults.account)
+        && baseline_declares(baseline, &config.defaults.account)
     {
         return Err(format!(
             "defaults.account names {}, which is not a declared account",
@@ -458,6 +461,23 @@ pub fn write_account(
     let written = doc.to_string();
     save_document(&doc, path, baseline).map_err(edit_error)?;
     Ok(written)
+}
+
+/// Whether the config declares an account by that name.
+fn declares(config: &Config, name: &str) -> bool {
+    config.accounts.iter().any(|account| account.name == name)
+}
+
+/// Whether the file's own text declared the default account.
+///
+/// The text as it was before this edit: a default that was already
+/// dangling is not this edit's doing, and must not be held against it.
+fn baseline_declares(baseline: &str, name: &str) -> bool {
+    match Config::parse(baseline) {
+        Ok(config) => declares(&config, name),
+        // A baseline that does not parse was refused before it got here.
+        Err(_) => true,
+    }
 }
 
 /// Build a row from the parsed account and the table it came from.
