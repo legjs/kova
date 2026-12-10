@@ -41,13 +41,13 @@ jobs:
       - run: cargo test --locked -p gitwho
 
   # The GUI is a macOS-local tool and is verified on macOS only. Its Linux
-  # dependency graph needs rustc 1.92 (`oo7`) and the windowing libraries
-  # gpui-linux links against, so a Linux job is a separate piece of work --
-  # it is not covered here rather than claimed to work.
+  # The GUI is macOS-only for now: CPUI's Linux backend links against the
+  # windowing and font libraries a Linux machine has to have, and the GUI is
+  # not claimed to work there. So this job runs on macOS only, rather than
+  # pretending a Linux runner could build it.
   #
-  # `runtime_shaders` in gitwho-gui's Cargo.toml compiles the Metal shaders at
-  # run time; without it the build shells out to `xcrun metal`, which a CI
-  # runner without the full Xcode does not have.
+  # CPUI renders on the CPU and needs no Metal toolchain, so this job needs
+  # no Xcode beyond what the runner already has.
   gui:
     name: gui (macos-14)
     runs-on: macos-14
@@ -55,7 +55,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # The GUI's tests are offscreen -- they drive the views through gpui's
+      # The GUI's tests are offscreen -- they drive the views through cpui's
       # test context and open no window -- so this needs no display.
       - run: cargo test --locked -p gitwho-gui
       - run: cargo clippy --locked -p gitwho-gui --all-targets -- -D warnings

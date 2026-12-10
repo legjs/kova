@@ -67,6 +67,18 @@ still *builds* elsewhere.
 
 ## Tooling
 
+### The GUI: `gitwho-gui`
+
+The repo has a second entry point: a CPUI (pure-CPU rendering, no GPU
+context) desktop app in `gitwho-gui/`, with three panels -- accounts,
+resolution, doctor. Its interface is in Chinese; the CLI's is in English, and
+that difference is deliberate.
+
+It is a **local tool**: not published, not in the dist release matrix, and
+verified on macOS only. Its domain logic calls the `gitwho` library rather
+than reimplementing any of it -- the panels' decisions are the library's
+answers, formatted for a screen.
+
 ### Version control: `jj` (colocated on top of git)
 
 This repo is a **colocated** jj repo (`.jj/` and `.git/` side by side), so git
