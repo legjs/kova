@@ -110,10 +110,11 @@ impl AccountsState {
 
     /// Whether the form holds edits that are not on disk.
     ///
-    /// `form` is what the fields say now; the loaded row is what the file
-    /// says. The answer is computed from the two at the moment it is asked,
-    /// so it cannot be stale -- a dirty flag that lags a frame behind the
-    /// keystroke that caused it is a wrong-and-quiet signal (R8).
+    /// `form` is what the fields say now; the origin row is what the file
+    /// said when the form was filled in. The answer is computed from the two
+    /// at the moment it is asked, so it cannot be stale -- a dirty flag that
+    /// lags a frame behind the keystroke that caused it is a wrong-and-quiet
+    /// signal (R8).
     ///
     /// This is the *only* way to ask. There is no stored flag to read
     /// instead: a mirror of this answer would be false in the common case --
@@ -319,7 +320,28 @@ fn pick_list(
     if form == loaded {
         current.clone()
     } else {
-        form.clone()
+        // The user changed the list. Their edit is the whole list -- but a
+        // list the other party changed *too* is not theirs to overwrite
+        // wholesale: the entries they did not touch are still theirs. So
+        // the entries the form still holds are the user's, and the entries
+        // only the file has are the other party's.
+        match (form, current) {
+            // The user emptied the list. That is a claim they made, and it
+            // is not the other party's to fill back in (R8).
+            (Some(form), Some(current)) if form.is_empty() => Some(Vec::new()),
+            (Some(form), Some(current)) => {
+                let mut merged = form.clone();
+                for entry in current {
+                    if !merged.contains(entry) {
+                        merged.push(entry.clone());
+                    }
+                }
+                Some(merged)
+            }
+            (Some(form), None) => Some(form.clone()),
+            (None, Some(current)) => Some(current.clone()),
+            (None, None) => None,
+        }
     }
 }
 
@@ -973,6 +995,59 @@ mod tests {
             Some(vec!["git.example.com/**".to_string()]),
             "the file's new list must survive"
         );
+    }
+
+    /// A list the user changed keeps the other party's entries too.
+    ///
+    /// The user edited the list and the other party edited it as well. The
+    /// entries the user left are still theirs: writing the user's list
+    /// wholesale would drop their entries without a word (R8).
+    #[test]
+    fn a_changed_list_keeps_the_other_partys_entries() {
+        let origin = AccountRow {
+            matches: Some(vec!["a/**".to_string()]),
+            ..row("Work", "acme-work", "acme@example.net")
+        };
+        let form = AccountRow {
+            matches: Some(vec!["b/**".to_string()]),
+            ..origin.clone()
+        };
+        let current = AccountRow {
+            matches: Some(vec!["a/**".to_string(), "c/**".to_string()]),
+            ..origin.clone()
+        };
+        let merged = AccountsState::merge_edits(&form, &origin, &current);
+        assert_eq!(
+            merged.matches,
+            Some(vec![
+                "b/**".to_string(),
+                "a/**".to_string(),
+                "c/**".to_string()
+            ]),
+            "the user's entry, and the entries only the file has"
+        );
+    }
+
+    /// A list the user emptied stays empty.
+    ///
+    /// The user emptied it, which is a claim they made; the other party's
+    /// entries are not theirs to fill back in (R8).
+    #[test]
+    fn a_list_the_user_emptied_stays_empty_even_if_the_file_has_entries() {
+        let origin = AccountRow {
+            matches: Some(vec!["a/**".to_string()]),
+            ..row("Work", "acme-work", "acme@example.net")
+        };
+        let form = AccountRow {
+            matches: Some(Vec::new()),
+            ..origin.clone()
+        };
+        let current = AccountRow {
+            matches: Some(vec!["a/**".to_string(), "c/**".to_string()]),
+            ..origin.clone()
+        };
+        let merged = AccountsState::merge_edits(&form, &origin, &current);
+        assert_eq!(merged.matches, Some(Vec::new()));
     }
 
     /// An absent key stays absent when the user did not touch it.

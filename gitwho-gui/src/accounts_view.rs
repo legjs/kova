@@ -236,15 +236,47 @@ pub fn load(path: Option<&Path>) -> AccountsView {
 
 /// The Chinese message for a file that could not be read.
 ///
-/// The library's own message is in English, and it does not say *which* file
-/// failed in the words the user is reading. The path is in the message, and
-/// the reason is kept: a file that is missing and a file that is malformed
-/// are different problems, and the user has to be able to tell them apart.
+/// The library's own message is in English, so the reason is translated
+/// here: a file that is missing and a file that is malformed are different
+/// problems, and the user has to be able to tell them apart -- in the
+/// language they are reading.
 fn load_error_message(path: &Path, reason: &str) -> String {
-    format!("读不到账号配置文件 {}：{}", path.display(), reason)
+    format!(
+        "读不到账号配置文件 {}：{}",
+        path.display(),
+        load_reason(reason)
+    )
+}
+
+/// The reason a file could not be read, in Chinese.
+fn load_reason(reason: &str) -> String {
+    if reason.contains("No such file or directory") {
+        "文件不存在".to_string()
+    } else if reason.contains("Permission denied") {
+        "没有读取权限".to_string()
+    } else if reason.contains("not valid TOML") || reason.contains("expected") {
+        "文件不是合法的 TOML".to_string()
+    } else {
+        "文件无法读取".to_string()
+    }
 }
 
 impl AccountsView {
+    /// The row the form describes, on the shape of the row it was loaded
+    /// from.
+    ///
+    /// The shape matters: "no `match` key" and "an empty list" are different
+    /// statements, and the form's text can only say one of them in the
+    /// context of the row it was filled from. Every comparison the panel
+    /// makes uses this, so the panel's idea of "dirty" and the model's
+    /// guard are the same question asked the same way (R8).
+    fn form_row(&self) -> model::AccountRow {
+        match self.state.origin_row().or_else(|| self.state.loaded_row()) {
+            Some(basis) => self.form.to_row(basis),
+            None => self.form.to_row(&EMPTY_ROW),
+        }
+    }
+
     /// The panel's state, read from the file at `path`.
     pub fn new(path: Option<&Path>) -> AccountsView {
         load(path)
@@ -253,8 +285,9 @@ impl AccountsView {
     /// Whether the form holds edits that are not on disk.
     ///
     /// Asked of the model, which owns the rule: the form's values are turned
-    /// into a row and compared with the row the file holds. The view keeps no
-    /// second copy of that rule, so the two cannot drift apart (R8).
+    /// into a row and compared with the row the form was loaded from. The view
+    /// keeps no second copy of that rule, so the two cannot drift apart
+    /// (R8).
     pub fn is_dirty(&self) -> bool {
         // The row the form was loaded from, on both sides of the comparison:
         // the form's shape ("no `match` key" versus "an empty list") is
@@ -292,9 +325,7 @@ impl AccountsView {
     /// rule would drift apart, and the one that drifted would be the one
     /// that let an edit be thrown away (R8).
     pub fn select(&mut self, index: usize) -> Result<(), String> {
-        let row = self
-            .form
-            .to_row(self.state.loaded_row().unwrap_or(&EMPTY_ROW));
+        let row = self.form_row();
         if let Err(_error) = self.state.select_account(index, &row) {
             let message = if self.is_dirty() {
                 "有未保存的修改：请先保存或还原，再切换账号".to_string()
@@ -336,9 +367,7 @@ impl AccountsView {
         };
         // The model's own reload does the work: it refuses a dirty form too,
         // and it hands back the file's new text as the next baseline.
-        let row = self
-            .form
-            .to_row(self.state.loaded_row().unwrap_or(&EMPTY_ROW));
+        let row = self.form_row();
         match self.state.reload_accounts(path, &row) {
             Ok(baseline) => {
                 self.form = self
@@ -426,10 +455,18 @@ impl AccountsView {
             self.status = Some(Status::Error(message.clone()));
             return Err(message);
         };
-        // The row the form describes, and the row it was loaded from. The
-        // second one is what says which fields the user changed; the first is
-        // what the form says now.
-        let row = self.form.to_row(&loaded);
+        // The row the form describes, built on the shape of the row the form
+        // was loaded from. The shape matters: "no `match` key" and "an empty
+        // list" are different statements, and the form's text can only say
+        // one of them in the context of the row it was filled from. Building
+        // it on the origin keeps the comparison below -- form against origin
+        // -- on one basis, so a list the user never touched reads as
+        // untouched (R8).
+        let origin = self.state.origin_row().cloned();
+        let row = match &origin {
+            Some(origin) => self.form.to_row(origin),
+            None => self.form.to_row(&loaded),
+        };
         // A field the user left alone must not be written from the form: the
         // file may have moved under the panel since it was loaded, and
         // writing the form wholesale would put back the other party's edit
@@ -437,7 +474,7 @@ impl AccountsView {
         // the file holds now -- field by field, only where they differ.
         // The origin is the row the form was loaded from; it survives a
         // rebase, which is the whole point of it.
-        let row = match self.state.origin_row() {
+        let row = match &origin {
             Some(origin) => model::AccountsState::merge_edits(&row, origin, &loaded),
             None => row,
         };
@@ -464,6 +501,14 @@ impl AccountsView {
         match self.state.save_accounts(path, &self.baseline, &row) {
             Ok(baseline) => {
                 self.baseline = baseline;
+                // The file now holds the merged row, so the form shows it:
+                // the fields the user edited, and the fields they did not,
+                // as the file now has them. Without this the form would keep
+                // the values it had before the merge, and the panel would
+                // call the form unsaved over edits that are already on disk
+                // -- and the next save would take those stale values for the
+                // user's own and put them back (R8).
+                self.form = Form::from_row(&row);
                 self.status = None;
                 // The confirmation is a toast: it is true for a moment, and
                 // then it is not. A badge that stayed on screen would say
@@ -559,8 +604,9 @@ fn pattern_error_message(errors: &[PatternError]) -> String {
 ///
 /// `globset` says what is wrong in English. The kinds are few and known, so
 /// each is named in the language of the interface. A reason that is not one
-/// of them is kept as it is: a message we do not understand is better than
-/// one we mistranslate (R8).
+/// of them says only that the pattern did not parse: half-translating a
+/// message we do not understand would be worse than saying the plain fact
+/// (R8).
 fn glob_reason(reason: &str) -> String {
     // globset's own wording, matched in order. Every kind it has is covered
     // here, so no English reaches the interface: the user typed a pattern
@@ -707,10 +753,10 @@ fn render_form(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
             ui.alert(error).danger();
             if ui.button("重新载入").clicked() {
                 // A load that failed leaves nothing to lose, so a plain
-                // reload is right here -- and it clears the error when it
-                // succeeds.
+                // reload is right here. The error stays until the reload
+                // actually succeeds: a reload that fails must not leave the
+                // panel with no complaint at all (R8).
                 let _ = view.reload(path);
-                view.load_error = None;
             }
             return;
         }
@@ -1529,6 +1575,120 @@ mod tests {
         assert!(
             !text.contains("acme-work\""),
             "the other party's login must not be put back: {text}"
+        );
+    }
+
+    /// After a rebase and a save, the form is clean.
+    ///
+    /// The save wrote the merged row, so the form must show that row: a
+    /// form still holding the values it had before the merge would call
+    /// itself unsaved over edits that are already on disk -- and the next
+    /// save would take those stale values for the user's own and put them
+    /// back (R8).
+    #[test]
+    fn a_save_after_a_rebase_leaves_the_form_clean() {
+        let (_dir, path, view) = view_over(SAMPLE);
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = App {
+            view,
+            path: Some(path.clone()),
+        };
+        ctx.frame(&mut target, &mut app);
+
+        let field = text_input(&ctx, 1);
+        let bounds = field.bounds().expect("the field has bounds");
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+        ctx.input.text.push_str("edited");
+        ctx.frame(&mut target, &mut app);
+        assert!(app.view.is_dirty(), "the typed text must be unsaved");
+
+        // The other party changes a field the user did not touch.
+        std::fs::write(
+            &path,
+            SAMPLE
+                .replace("acme-user", "acme-external")
+                .replace("acme@example.com", "acme@external.example.com"),
+        )
+        .expect("external edit");
+        press(&mut ctx, &mut target, &mut app, "保存");
+        press(&mut ctx, &mut target, &mut app, "重新载入");
+        press(&mut ctx, &mut target, &mut app, "保存");
+
+        assert!(
+            !app.view.is_dirty(),
+            "the save landed, so the form must not call itself unsaved"
+        );
+        assert_eq!(
+            app.view.form.email, "acme@external.example.com",
+            "the form must show what the file holds"
+        );
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            text.contains("acme@external.example.com"),
+            "the other party's email must be on disk: {text}"
+        );
+    }
+
+    /// A list the other party added survives the rebase and the save.
+    ///
+    /// The other party added a `match` key to the account the user was
+    /// editing. The user did not touch the list, so the save must keep the
+    /// key the other party added -- and must not write the empty list the
+    /// form's text would otherwise produce (R8).
+    #[test]
+    fn a_list_the_other_party_added_survives_the_save() {
+        let (_dir, path, view) = view_over(SAMPLE);
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = App {
+            view,
+            path: Some(path.clone()),
+        };
+        ctx.frame(&mut target, &mut app);
+
+        // The user edits the login and nothing else.
+        let field = text_input(&ctx, 1);
+        let bounds = field.bounds().expect("the field has bounds");
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+        ctx.input.text.push_str("edited");
+        ctx.frame(&mut target, &mut app);
+
+        // The other party adds a second pattern to the same account.
+        let external = SAMPLE.replace(
+            r#"match = ["example.com/acme/**"]"#,
+            r#"match = ["example.com/acme/**", "example.com/other/**"]"#,
+        );
+        std::fs::write(&path, &external).expect("external edit");
+
+        press(&mut ctx, &mut target, &mut app, "保存");
+        press(&mut ctx, &mut target, &mut app, "重新载入");
+        press(&mut ctx, &mut target, &mut app, "保存");
+
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            text.contains("example.com/other/**"),
+            "the other party's pattern must survive: {text}"
+        );
+        assert!(
+            text.contains("acme-useredited"),
+            "the user's edit must be on disk: {text}"
         );
     }
 
