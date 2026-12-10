@@ -208,10 +208,14 @@ impl AccountsState {
         let selected_name = selected
             .and_then(|index| self.accounts.get(index))
             .map(|row| row.name.clone());
+        // If the account the form was editing is gone from the file, there
+        // is nothing to edit: the panel must not fall back to the first
+        // account and put the user's edit on it. The selection becomes
+        // none, and the panel says there is nothing selected -- which is the
+        // truth (R8).
         state.selected = selected_name
             .as_deref()
-            .and_then(|name| state.accounts.iter().position(|row| row.name == name))
-            .or(state.selected);
+            .and_then(|name| state.accounts.iter().position(|row| row.name == name));
         // The rows become the file's new rows; the origin stays where it was,
         // because it is what says which fields the user changed.
         let origin = self.origin.take();
@@ -1584,9 +1588,10 @@ mod tests {
             .rebase_accounts(&path, Some(1))
             .expect("a rebase must work");
         assert_eq!(
-            state.selected,
-            Some(0),
-            "the selection must fall back to an account that is there"
+            state.selected, None,
+            "the account the form was editing is gone, so there is nothing to \
+             edit -- falling back to another account would put the user's edit \
+             on it"
         );
     }
 
