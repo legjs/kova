@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use cpui::{App, IconName, Options, Ui};
 
 use crate::accounts_view::{self, AccountsView, ACCENT_STRIPE};
+use crate::doctor_view::{self, DoctorView};
 use crate::resolve_view::{self, ResolveView};
 
 /// The app's state.
@@ -26,6 +27,8 @@ pub struct GitwhoApp {
     accounts: AccountsView,
     /// The resolve panel's state.
     resolve: ResolveView,
+    /// The doctor panel's state.
+    doctor: DoctorView,
     /// Where the accounts file is, if there is one.
     path: Option<PathBuf>,
 }
@@ -68,6 +71,7 @@ impl Default for GitwhoApp {
             page: Page::Accounts,
             accounts: AccountsView::new(None),
             resolve: ResolveView::new(),
+            doctor: DoctorView::new(),
             path: None,
         }
     }
@@ -80,6 +84,7 @@ impl GitwhoApp {
             page: Page::Accounts,
             accounts: AccountsView::new(path.as_deref()),
             resolve: ResolveView::new(),
+            doctor: DoctorView::new(),
             path,
         }
     }
@@ -87,25 +92,43 @@ impl GitwhoApp {
 
 impl App for GitwhoApp {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        ui.row().w_fill().h_fill().children(|ui| {
-            render_nav(ui, &mut self.page);
-            ui.column()
-                .w_fill()
-                .h_fill()
-                .p(16)
-                .children(|ui| match self.page {
-                    Page::Accounts => {
-                        accounts_view::render(ui, &mut self.accounts, self.path.as_deref());
-                    }
-                    Page::Resolve => {
-                        resolve_view::render(ui, &mut self.resolve, self.path.as_deref());
-                    }
-                    Page::Doctor => {
-                        ui.text("诊断面板尚未实现").muted();
-                    }
-                });
+        ui.column().w_fill().h_fill().children(|ui| {
+            render_title_bar(ui);
+            ui.row().w_fill().h_fill().children(|ui| {
+                render_nav(ui, &mut self.page);
+                ui.column()
+                    .w_fill()
+                    .h_fill()
+                    .p(16)
+                    .children(|ui| match self.page {
+                        Page::Accounts => {
+                            accounts_view::render(ui, &mut self.accounts, self.path.as_deref());
+                        }
+                        Page::Resolve => {
+                            resolve_view::render(ui, &mut self.resolve, self.path.as_deref());
+                        }
+                        Page::Doctor => {
+                            doctor_view::render(ui, &mut self.doctor, self.path.as_deref());
+                        }
+                    });
+            });
         });
     }
+}
+
+/// The bar across the top: the app's name, and the state legend.
+///
+/// The three badges are the four states' colours, shown as a key. The
+/// colours are semantic -- they mean the same thing in every panel -- and a
+/// legend says so once instead of every panel repeating it (R8).
+fn render_title_bar(ui: &mut Ui<'_>) {
+    ui.row().w_fill().gap(8).px(12).py(8).children(|ui| {
+        ui.text("gitwho").font_medium();
+        ui.spacer();
+        ui.badge("已匹配").tone(cpui::Tone::Success);
+        ui.badge("未匹配").tone(cpui::Tone::Warning);
+        ui.badge("默认兜底").tone(cpui::Tone::Accent);
+    });
 }
 
 /// The nav on the left: the app's name and the three panels.
@@ -241,6 +264,44 @@ mod tests {
         );
     }
 
+    /// The state legend is on screen.
+    ///
+    /// The four states are told apart by colour, and the colours are
+    /// semantic -- they mean the same thing in every panel. The legend says
+    /// once which colour is which, so no panel has to (R8).
+    #[test]
+    fn the_state_legend_is_on_screen() {
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::default();
+        ctx.frame(&mut target, &mut app);
+
+        for label in ["已匹配", "未匹配", "默认兜底"] {
+            assert!(
+                tree_has_text(&ctx.accessibility().nodes, label),
+                "the legend must name {label}"
+            );
+        }
+    }
+
+    /// Every panel draws.
+    ///
+    /// Each panel is mounted from the start, but only the selected one is
+    /// drawn -- so a panel whose `render` panicked would only show up when
+    /// its page was chosen. This walks all three.
+    #[test]
+    fn every_panel_draws() {
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::default();
+
+        for page in [Page::Accounts, Page::Resolve, Page::Doctor] {
+            app.page = page;
+            let output = ctx.frame(&mut target, &mut app);
+            assert!(output.drawn, "the {page:?} panel must draw");
+        }
+    }
+
     /// Clicking a nav item changes the panel.
     ///
     /// The nav is the app's own widget: it reports the click where it is
@@ -276,6 +337,19 @@ mod tests {
             Some("仓库路径"),
             "the resolve panel must be the one on screen"
         );
+    }
+
+    /// Whether the tree holds a node whose text is `text`.
+    fn tree_has_text(
+        nodes: &[(cpui::accesskit::NodeId, cpui::accesskit::Node)],
+        text: &str,
+    ) -> bool {
+        nodes.iter().any(|(_, node)| {
+            node.value() == Some(text)
+                || node.label() == Some(text)
+                || node.label().is_some_and(|label| label.contains(text))
+                || node.value().is_some_and(|value| value.contains(text))
+        })
     }
 
     /// The node in the accessibility tree with this role and text.
