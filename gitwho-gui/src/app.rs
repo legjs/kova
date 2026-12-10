@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use cpui::{App, IconName, Options, Ui};
 
-use crate::accounts_view::{self, AccountsView};
+use crate::accounts_view::{self, AccountsView, ACCENT_STRIPE};
 
 /// The app's state.
 ///
@@ -46,11 +46,15 @@ impl Page {
     }
 
     /// The panel's icon.
+    ///
+    /// `cpui-icons` has no stethoscope and no pulse. `Heart` is the closest
+    /// to a pulse, and reads as a diagnostic panel; `ShieldCheck` reads as
+    /// "verified", which is a claim the doctor does not make.
     pub fn icon(self) -> IconName {
         match self {
             Page::Accounts => IconName::User,
             Page::Resolve => IconName::Compass,
-            Page::Doctor => IconName::ShieldCheck,
+            Page::Doctor => IconName::Heart,
         }
     }
 }
@@ -103,13 +107,29 @@ impl App for GitwhoApp {
 ///
 /// The nav items are the framework's own sidebar items: they set the current
 /// page when they are clicked, which is the whole of what a nav does.
+///
+/// The current item gets an accent-coloured stripe on its left, the same way
+/// the accounts list marks its selected row. CPUI's `Style::border` is the
+/// same on all four sides, so the stripe is a child column of its own.
 fn render_nav(ui: &mut Ui<'_>, page: &mut Page) {
+    let theme = ui.theme();
     ui.column().w(140.0).h_fill().p(8).gap(2).children(|ui| {
         ui.text("gitwho").muted().text_sm();
         ui.spacer();
         for candidate in [Page::Accounts, Page::Resolve, Page::Doctor] {
-            ui.sidebar_item(page, candidate, candidate.label())
-                .icon(candidate.icon());
+            let selected = *page == candidate;
+            let accent = theme.accent;
+            ui.row().w_fill().gap(0).children(|ui| {
+                if selected {
+                    ui.column()
+                        .w(ACCENT_STRIPE)
+                        .h_fill()
+                        .rounded(ACCENT_STRIPE / 2.0)
+                        .bg(accent);
+                }
+                ui.sidebar_item(page, candidate, candidate.label())
+                    .icon(candidate.icon());
+            });
         }
     });
 }
@@ -280,5 +300,57 @@ mod tests {
             | (channel(color.r) << 16)
             | (channel(color.g) << 8)
             | channel(color.b)
+    }
+
+    /// The doctor panel's icon reads as a diagnostic, not a guarantee.
+    ///
+    /// `cpui-icons` has no stethoscope and no pulse. `Heart` is the closest
+    /// to a pulse; `ShieldCheck` reads as "verified", which is a claim the
+    /// doctor does not make -- it reports findings, good and bad.
+    #[test]
+    fn the_doctor_panel_uses_a_diagnostic_icon() {
+        assert_eq!(
+            Page::Doctor.icon(),
+            IconName::Heart,
+            "the doctor panel must use an icon that reads as a diagnostic"
+        );
+        assert_ne!(
+            Page::Doctor.icon(),
+            IconName::ShieldCheck,
+            "a shield reads as a guarantee, which the doctor does not give"
+        );
+    }
+
+    /// Whether the nav's current item has the accent stripe on its left.
+    ///
+    /// The prototype asks for the current nav item to carry an accent
+    /// stripe, the same way the accounts list marks its selected row.
+    /// CPUI's `Style::border` is the same on all four sides, so the stripe
+    /// is a child column of its own -- and this test looks for the accent
+    /// colour in the pixels of that column.
+    #[test]
+    fn the_current_nav_item_has_an_accent_stripe() {
+        let theme = Theme::light();
+        let mut ctx = Context::new(theme);
+        let mut target = Offscreen::new(800.0, 600.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::default();
+        ctx.frame(&mut target, &mut app);
+
+        let snapshot = target.snapshot();
+        let accent = argb(theme.accent);
+        // The stripe is at the left edge of the nav, in the row of the
+        // current item. The nav's own padding is 8, so the stripe is just
+        // inside it.
+        let stripe = (9..12).any(|x| {
+            (0..600).any(|y| {
+                let pixel = pixel_at(snapshot, x as f32, y as f32);
+                // The accent, allowing for the theme's own shading.
+                pixel == accent
+            })
+        });
+        assert!(
+            stripe,
+            "the current nav item must have an accent stripe on its left"
+        );
     }
 }

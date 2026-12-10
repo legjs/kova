@@ -148,6 +148,38 @@ impl AccountsState {
         Ok(baseline)
     }
 
+    /// Re-read the file, keeping the form's edits, and hand back the new
+    /// baseline.
+    ///
+    /// This is the way out of a conflict: the file moved under the panel, the
+    /// save was refused, and the user still has an edit they want to keep.
+    /// Reading the file again gives a *new baseline* -- the file as it is now
+    /// -- so the next save compares against what is on disk instead of
+    /// against the text the panel loaded an hour ago. The user's edit stays
+    /// in the form, so "reload, then save" is a sequence that works.
+    ///
+    /// The plain [`Self::reload_accounts`] refuses a dirty form, because it
+    /// replaces the form. This one does not replace the form, so there is
+    /// nothing to lose: the dirty guard does not apply.
+    ///
+    /// The selected account is kept where it was if the file still has an
+    /// account there; a file that shrank falls back to its first account,
+    /// because a selection pointing at nothing is not a state the panel can
+    /// draw.
+    pub fn rebase_accounts(
+        &mut self,
+        path: &Path,
+        selected: Option<usize>,
+    ) -> Result<String, String> {
+        let (mut state, baseline) = load_accounts(path)?;
+        state.selected = match selected {
+            Some(index) if state.accounts.get(index).is_some() => Some(index),
+            _ => state.selected,
+        };
+        *self = state;
+        Ok(baseline)
+    }
+
     /// Save the form's account and bring the state back in line with the file.
     ///
     /// Two things happen after a successful write, and both are needed for
@@ -1148,11 +1180,76 @@ mod tests {
         );
     }
 
+    /// A rebase reads the file again for a new baseline, whatever the form
+    /// holds.
+    ///
+    /// The plain reload refuses a dirty form, because it replaces the form.
+    /// A rebase does not replace it, so there is nothing to lose and
+    /// nothing to refuse: this is the way out of a conflict.
+    #[test]
+    fn rebasing_reads_the_file_again_even_with_a_dirty_form() {
+        let (_dir, path) = temp_file(TWO_ACCOUNTS);
+        let (mut state, _baseline) = load_accounts(&path).expect("load");
+        let mut form = state.accounts[0].clone();
+        form.login = "acme-edited".to_string();
+        assert!(state.is_dirty(&form), "the edit starts out unsaved");
+
+        // Someone else edits the file.
+        std::fs::write(&path, TWO_ACCOUNTS.replace("acme-work", "acme-changed")).expect("edit");
+
+        let baseline = state
+            .rebase_accounts(&path, Some(0))
+            .expect("a rebase must work with a dirty form");
+
+        assert_eq!(
+            baseline,
+            std::fs::read_to_string(&path).expect("read"),
+            "the baseline must be the file as it is now"
+        );
+        assert_eq!(
+            state.accounts[1].login, "acme-changed",
+            "the file must have been read again"
+        );
+        assert_eq!(
+            state.selected,
+            Some(0),
+            "the selection must stay where it was"
+        );
+    }
+
+    /// A rebase keeps the selection when the file still has that account, and
+    /// falls back when it does not.
+    #[test]
+    fn rebasing_keeps_the_selection_when_the_account_is_still_there() {
+        let (_dir, path) = temp_file(TWO_ACCOUNTS);
+        let (mut state, _baseline) = load_accounts(&path).expect("load");
+
+        state
+            .rebase_accounts(&path, Some(1))
+            .expect("a rebase must work");
+        assert_eq!(state.selected, Some(1), "the selection must be kept");
+
+        // A file that shrank to one account: the selection cannot point at
+        // an account that is not there.
+        std::fs::write(
+            &path,
+            "# my accounts\n[defaults]\naccount = \"Personal\"\n\n[[accounts]]\nname = \"Personal\"\nprovider = \"github\"\nlogin = \"acme-user\"\nemail = \"acme@example.com\"\n",
+        )
+        .expect("shrink");
+        state
+            .rebase_accounts(&path, Some(1))
+            .expect("a rebase must work");
+        assert_eq!(
+            state.selected,
+            Some(0),
+            "the selection must fall back to an account that is there"
+        );
+    }
+
     /// The save must hand back the new baseline.
     ///
     /// The caller keeps the baseline it will compare against at save time. A
-    /// save that replaced the file without handing back the new text would
-    /// leave the caller comparing against the *old* file, and the *second*
+    /// save that replaced the file without handing back the new text would    /// leave the caller comparing against the *old* file, and the *second*
     /// save would report a conflict against a file the caller itself had just
     /// replaced -- a refusal that looks like someone else's edit and is not.
     #[test]

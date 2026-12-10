@@ -38,11 +38,39 @@ const LIST_WIDTH: f32 = 268.0;
 /// The width of the form's label column, in logical pixels.
 const LABEL_WIDTH: f32 = 104.0;
 
+/// The width of the accent stripe on the selected row, in logical pixels.
+///
+/// The prototype asks for a light background *and* an accent-coloured left
+/// border. CPUI's `Style::border` is uniform on all four sides, so the border
+/// is drawn as a child column of its own: a stripe of the accent colour, to
+/// the left of the row.
+pub const ACCENT_STRIPE: f32 = 3.0;
+
+/// The Chinese label of each field, by the model's field name.
+///
+/// The user never saw the TOML key `match`: they saw a field labelled
+/// "匹配规则". A message that names the key instead of the label is a message
+/// about a thing that is not on screen (R8).
+const FIELD_LABELS: [(&str, &str); 2] = [("match", "匹配规则"), ("paths", "目录前缀")];
+
+/// The Chinese label of a field, by the model's field name.
+fn field_label(field: &str) -> &str {
+    FIELD_LABELS
+        .iter()
+        .find(|(name, _)| *name == field)
+        .map(|(_, label)| *label)
+        .unwrap_or("字段")
+}
+
 /// What the panel says about the last thing that happened.
+///
+/// There is no "saved" state here on purpose: the confirmation that the
+/// file was written is a *toast* (see [`AccountsView::toast`]), which the
+/// framework expires after a few seconds. A stored state would outlive the
+/// edit that followed the save, and would say "已保存" over a form that was
+/// no longer saved (R8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
-    /// The account was written to the file.
-    Saved,
     /// The write was refused or failed. The form keeps the user's edits.
     Error(String),
     /// The file changed on disk since it was loaded: the save was refused.
@@ -55,7 +83,6 @@ impl Status {
     /// The Chinese text the status marker shows.
     pub fn text(&self) -> String {
         match self {
-            Status::Saved => "已保存".to_string(),
             Status::Reloaded => "已重新载入".to_string(),
             Status::Error(message) | Status::Conflict(message) => message.clone(),
         }
@@ -85,6 +112,20 @@ pub struct AccountsView {
     /// The file's text as it was when it was read: the baseline a save
     /// compares against.
     pub baseline: String,
+    /// A message to show as a toast, for a few seconds, and then let go.
+    ///
+    /// The "saved" confirmation is one of these: it is true for a moment and
+    /// then it is not, and a badge that stayed on screen said "saved" over a
+    /// form the user had edited since -- two claims about the same form at
+    /// once (R8). The toast expires on its own, so the claim expires with it.
+    pub toast: Option<String>,
+    /// The file could not be read, said in Chinese.
+    ///
+    /// Kept apart from [`Self::status`], because it must be on screen even
+    /// when there is no account to edit: the form's early return would
+    /// otherwise swallow it, and the user would see "no accounts" with no
+    /// mention of why.
+    pub load_error: Option<String>,
 }
 
 impl Default for AccountsView {
@@ -99,6 +140,8 @@ impl Default for AccountsView {
             status: None,
             glob_errors: Vec::new(),
             baseline: String::new(),
+            toast: None,
+            load_error: None,
         }
     }
 }
@@ -165,6 +208,7 @@ pub fn load(path: Option<&Path>) -> AccountsView {
     let Some(path) = path else {
         return AccountsView {
             status: Some(Status::Error("没有可用的账号配置文件".to_string())),
+            load_error: Some("没有可用的账号配置文件".to_string()),
             ..AccountsView::default()
         };
     };
@@ -177,13 +221,26 @@ pub fn load(path: Option<&Path>) -> AccountsView {
                 status: None,
                 glob_errors: Vec::new(),
                 baseline,
+                toast: None,
+                load_error: None,
             }
         }
         Err(error) => AccountsView {
-            status: Some(Status::Error(error)),
+            status: Some(Status::Error(load_error_message(path, &error))),
+            load_error: Some(load_error_message(path, &error)),
             ..AccountsView::default()
         },
     }
+}
+
+/// The Chinese message for a file that could not be read.
+///
+/// The library's own message is in English, and it does not say *which* file
+/// failed in the words the user is reading. The path is in the message, and
+/// the reason is kept: a file that is missing and a file that is malformed
+/// are different problems, and the user has to be able to tell them apart.
+fn load_error_message(path: &Path, reason: &str) -> String {
+    format!("读不到账号配置文件 {}：{}", path.display(), reason)
 }
 
 impl AccountsView {
@@ -193,11 +250,15 @@ impl AccountsView {
     }
 
     /// Whether the form holds edits that are not on disk.
+    ///
+    /// Asked of the model, which owns the rule: the form's values are turned
+    /// into a row and compared with the row the file holds. The view keeps no
+    /// second copy of that rule, so the two cannot drift apart (R8).
     pub fn is_dirty(&self) -> bool {
-        match self.state.loaded_row() {
-            Some(loaded) => self.form.to_row(loaded) != *loaded,
-            None => false,
-        }
+        let Some(loaded) = self.state.loaded_row() else {
+            return false;
+        };
+        self.state.is_dirty(&self.form.to_row(loaded))
     }
 
     /// The bad glob patterns in the form, checked now.
@@ -217,9 +278,22 @@ impl AccountsView {
     /// Refused while the form is dirty: the switch would throw away what the
     /// user typed, and there is no way to get it back. The refusal is a
     /// message, not a silent no-op (R8).
+    ///
+    /// The *decision* is the model's: the view asks
+    /// [`AccountsState::select_account`] whether the switch may happen and
+    /// only supplies the Chinese wording of the refusal. Two copies of the
+    /// rule would drift apart, and the one that drifted would be the one
+    /// that let an edit be thrown away (R8).
     pub fn select(&mut self, index: usize) -> Result<(), String> {
-        if self.is_dirty() {
-            let message = "有未保存的修改：请先保存或还原，再切换账号".to_string();
+        let row = self
+            .form
+            .to_row(self.state.loaded_row().unwrap_or(&EMPTY_ROW));
+        if let Err(_error) = self.state.select_account(index, &row) {
+            let message = if self.is_dirty() {
+                "有未保存的修改：请先保存或还原，再切换账号".to_string()
+            } else {
+                format!("没有第 {index} 个账号")
+            };
             self.status = Some(Status::Error(message.clone()));
             return Err(message);
         }
@@ -228,7 +302,6 @@ impl AccountsView {
             self.status = Some(Status::Error(message.clone()));
             return Err(message);
         };
-        self.state.selected = Some(index);
         self.form = Form::from_row(&row);
         self.status = None;
         self.glob_errors.clear();
@@ -241,12 +314,11 @@ impl AccountsView {
     /// [`Self::select`]: a reload that silently drops the user's edits is the
     /// worst of the three, because it looks like the file was re-read and the
     /// edits are simply gone.
+    ///
+    /// After a *conflict* the way out is [`Self::rebase`], which keeps the
+    /// edit and takes the new baseline. The plain reload is for the case
+    /// where the form is clean and the user simply wants the file again.
     pub fn reload(&mut self, path: Option<&Path>) -> Result<(), String> {
-        if self.is_dirty() {
-            let message = "有未保存的修改：请先保存或还原，再重新载入".to_string();
-            self.status = Some(Status::Error(message.clone()));
-            return Err(message);
-        }
         let Some(path) = path else {
             let message = "没有可重新载入的账号配置文件".to_string();
             self.status = Some(Status::Error(message.clone()));
@@ -269,9 +341,52 @@ impl AccountsView {
                 self.glob_errors.clear();
                 Ok(())
             }
+            Err(_error) => {
+                // The model refuses a dirty form. The wording is the view's,
+                // because the interface is in Chinese.
+                let message = "有未保存的修改：请先保存或还原，再重新载入".to_string();
+                self.status = Some(Status::Error(message.clone()));
+                Err(message)
+            }
+        }
+    }
+
+    /// Re-read the file for a new baseline, **keeping** the form's edits.
+    ///
+    /// This is the way out of a conflict, and it is the sequence the conflict
+    /// message asks for: "reload, then save". The file is read again, so the
+    /// next save compares against what is on disk -- and the user's edit stays
+    /// in the form, so the save has something of theirs to write.
+    ///
+    /// A plain reload could not do this: it refuses a dirty form, because it
+    /// replaces the form. This one does not replace the form, so there is
+    /// nothing to lose and nothing to refuse.
+    ///
+    /// The form is kept whole -- every field, including the ones the user
+    /// edited. The difference between "the file has no `match` key" and "the
+    /// file says `match = []`" is decided when the form is read back
+    /// ([`model::read_list`]), against the row the *new* file holds, so a
+    /// rebase cannot invent a key the user never wrote and cannot drop one
+    /// they did (R8).
+    pub fn rebase(&mut self, path: Option<&Path>) -> Result<(), String> {
+        let Some(path) = path else {
+            let message = "没有可重新载入的账号配置文件".to_string();
+            self.status = Some(Status::Error(message.clone()));
+            return Err(message);
+        };
+        let selected = self.state.selected;
+        match self.state.rebase_accounts(path, selected) {
+            Ok(baseline) => {
+                self.baseline = baseline;
+                // The form is untouched: the user's edits are the point.
+                self.status = Some(Status::Reloaded);
+                self.glob_errors.clear();
+                Ok(())
+            }
             Err(error) => {
-                self.status = Some(Status::Error(error.clone()));
-                Err(error)
+                let message = load_error_message(path, &error);
+                self.status = Some(Status::Error(message.clone()));
+                Err(message)
             }
         }
     }
@@ -292,7 +407,7 @@ impl AccountsView {
             return Err(message);
         };
         let row = self.form.to_row(&loaded);
-        self.glob_errors = model::check_patterns(&row);
+        self.check_globs();
         if !self.glob_errors.is_empty() {
             // Do not write a file the library cannot resolve against: a bad
             // glob would only fail later, at resolve time, with nothing on
@@ -315,7 +430,11 @@ impl AccountsView {
         match self.state.save_accounts(path, &self.baseline, &row) {
             Ok(baseline) => {
                 self.baseline = baseline;
-                self.status = Some(Status::Saved);
+                self.status = None;
+                // The confirmation is a toast: it is true for a moment, and
+                // then it is not. A badge that stayed on screen would say
+                // "saved" over a form the user had edited since (R8).
+                self.toast = Some("已保存".to_string());
                 Ok(())
             }
             Err(error) => {
@@ -346,6 +465,7 @@ impl AccountsView {
         }
         self.glob_errors.clear();
         self.status = None;
+        self.toast = None;
     }
 }
 
@@ -368,18 +488,60 @@ const EMPTY_ROW: AccountRow = AccountRow {
 /// file in English, and the file's path is already on screen in the panel's
 /// own terms. What the user needs to know is what to do about it, and that is
 /// the same in either language: read the file again, then save.
+///
+/// The sequence it prescribes is one that works: the reload after a conflict
+/// keeps the form and takes the file as the new baseline, so the save that
+/// follows writes the user's own edit over the file that is now on disk.
 fn conflict_message(path: &Path) -> String {
-    format!("{} 在磁盘上已被改动：请先重新载入，再保存", path.display())
+    format!(
+        "{path} 在磁盘上已被改动：请先重新载入，再保存",
+        path = path.display()
+    )
 }
 
 /// The message for the bad patterns in the form.
+///
+/// The field is named by the label the user saw, not by the TOML key, and
+/// the reason is in Chinese: the library's message is in English, and a
+/// message that mixes two languages is a message about two different things.
 fn pattern_error_message(errors: &[PatternError]) -> String {
     let detail = errors
         .iter()
-        .map(|error| format!("{}「{}」：{}", error.field, error.pattern, error.reason))
+        .map(|error| {
+            format!(
+                "{}「{}」：{}",
+                field_label(error.field),
+                error.pattern,
+                glob_reason(&error.reason)
+            )
+        })
         .collect::<Vec<_>>()
         .join("；");
     format!("匹配规则有误：{detail}")
+}
+
+/// The Chinese reason a glob does not parse.
+///
+/// `globset` says what is wrong in English. The kinds are few and known, so
+/// each is named in the language of the interface. A reason that is not one
+/// of them is kept as it is: a message we do not understand is better than
+/// one we mistranslate (R8).
+fn glob_reason(reason: &str) -> String {
+    if reason.contains("unclosed character class") {
+        "方括号没有闭合".to_string()
+    } else if reason.contains("invalid range") {
+        "字符区间的起止顺序反了".to_string()
+    } else if reason.contains("unclosed alternate group") {
+        "花括号没有闭合".to_string()
+    } else if reason.contains("unopened alternate group") {
+        "花括号没有配对".to_string()
+    } else if reason.contains("nested alternate groups") {
+        "花括号不能嵌套".to_string()
+    } else if reason.contains("dangling escape") {
+        "结尾的转义符没有跟着字符".to_string()
+    } else {
+        reason.to_string()
+    }
 }
 
 /// The colour of a provider's dot.
@@ -418,6 +580,9 @@ pub fn render(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
             render_list(ui, view);
             render_form(ui, view, path);
         });
+    // The toast is declared after the panel, so the confirmation is the last
+    // thing on screen: it belongs to what just happened, not to the form.
+    render_toast(ui, view);
 }
 
 /// The account list, on the left.
@@ -438,6 +603,11 @@ fn render_list(ui: &mut Ui<'_>, view: &mut AccountsView) {
             for (index, row) in rows {
                 let is_selected = selected == Some(index);
                 let dot = provider_color(&row.provider, &theme);
+                let accent = theme.accent;
+                // The selected row gets the prototype's light background and
+                // an accent-coloured left border. CPUI's `Style::border` is
+                // the same on all four sides, so the border is a child column
+                // of its own: a stripe to the left of the row's contents.
                 let (_, clicked) = ui
                     .row()
                     .w_fill()
@@ -451,6 +621,13 @@ fn render_list(ui: &mut Ui<'_>, view: &mut AccountsView) {
                         theme.background.alpha(0.0)
                     })
                     .children_with_response(|ui| {
+                        if is_selected {
+                            ui.column()
+                                .w(ACCENT_STRIPE)
+                                .h_fill()
+                                .rounded(ACCENT_STRIPE / 2.0)
+                                .bg(accent);
+                        }
                         // The provider's dot: a filled circle, drawn as a
                         // rounded square with a full radius.
                         ui.canvas(8.0, 8.0).pointer_events_none().paint(|p| {
@@ -479,6 +656,13 @@ fn render_form(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
     let selected = view.state.selected.is_some();
 
     ui.column().w_fill().h_fill().gap(12).children(|ui| {
+        // The file's own state comes first, and it is shown whether or not
+        // there is an account to edit: a file that cannot be read is the
+        // reason there is no account, and a panel that said only "no
+        // accounts" would leave the user with nothing to act on (R8).
+        if let Some(error) = view.load_error.clone() {
+            ui.alert(error).danger();
+        }
         if !selected {
             ui.text("请选择一个账号").muted();
             return;
@@ -496,14 +680,16 @@ fn render_form(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
         view.check_globs();
         let dirty = view.is_dirty();
 
-        if let Some(status) = view.status.clone() {
-            render_status(ui, &status);
-        }
+        // The status is drawn in exactly one place: the marker by the
+        // buttons. Two markers saying the same thing are two claims about
+        // the same form, and they can disagree (R8).
         let danger = ui.theme().danger;
         for error in &view.glob_errors {
             ui.text(format_args!(
                 "{}「{}」无效：{}",
-                error.field, error.pattern, error.reason
+                field_label(error.field),
+                error.pattern,
+                glob_reason(&error.reason)
             ))
             .text_color(danger)
             .text_sm();
@@ -555,48 +741,33 @@ fn render_fields(ui: &mut Ui<'_>, form: &mut Form) {
     });
 }
 
-/// The status marker: the message the panel is showing.
+/// The status marker by the buttons: how the form stands.
 ///
-/// A badge for the states that are not a complaint -- saved, reloaded,
-/// unsaved -- and an alert for the two that are: the write failed, or the
-/// file moved under the panel.
-fn render_status(ui: &mut Ui<'_>, status: &Status) {
-    match status {
-        Status::Saved => {
-            ui.badge("已保存").success();
-        }
-        Status::Reloaded => {
-            ui.badge("已重新载入").success();
-        }
-        Status::Error(message) => {
+/// The dirty state is not a `Status`: it is derived from the form, so it
+/// cannot survive an edit that has not happened. A stored "已保存" would
+/// survive the next keystroke and say the file is saved when it is not (R8).
+///
+/// A complaint -- the write failed, the file moved -- is an alert, because
+/// it is what the user has to act on. It is drawn *here* and nowhere else:
+/// the panel draws one status, so it cannot say two things at once (R8).
+fn render_marker(ui: &mut Ui<'_>, view: &AccountsView, dirty: bool) {
+    if dirty {
+        ui.badge("有未保存的修改").primary();
+        return;
+    }
+    match &view.status {
+        Some(Status::Error(message)) => {
             ui.alert(message).danger();
         }
-        Status::Conflict(message) => {
+        Some(Status::Conflict(message)) => {
             ui.alert(message).warning();
         }
-    }
-}
-
-/// The status marker at the bottom of the form.
-///
-/// The same states as [`render_status`], but quieter: the marker by the
-/// buttons says how the form stands, and a complaint here would say it
-/// twice.
-fn render_marker(ui: &mut Ui<'_>, status: &Status) {
-    let theme = ui.theme();
-    match status {
-        Status::Saved => {
-            ui.badge("已保存").success();
-        }
-        Status::Reloaded => {
+        Some(Status::Reloaded) => {
             ui.badge("已重新载入").success();
         }
-        Status::Error(message) => {
-            ui.text(message).text_color(theme.danger).text_sm();
-        }
-        Status::Conflict(message) => {
-            ui.text(message).text_color(theme.warning).text_sm();
-        }
+        // The save confirmation is a toast, not a badge: it is true for a
+        // moment, and then it is not.
+        None => {}
     }
 }
 
@@ -638,10 +809,15 @@ fn render_provider(ui: &mut Ui<'_>, provider: &mut String) {
 /// The bottom row: save, revert, reload, and the state of the form.
 ///
 /// The reload button is offered only when there is nothing to lose: a
-/// reload discards the form, and the panel refuses one while the form is
-/// dirty. A conflict is the exception -- the file moved under the panel, so
-/// the reload is the way out -- and it is offered even then, because the
-/// user's own edit is kept by the refusal that follows it.
+/// reload that discards the form is refused while the form is dirty. A
+/// conflict is the exception -- the file moved under the panel, so the
+/// reload is the way out -- and there the reload *keeps* the form and takes
+/// the file as the new baseline, so the save that follows writes the user's
+/// own edit over the file that is now on disk.
+///
+/// The two are one button, not two, because the user has one decision to
+/// make: read the file again. What happens to the form differs, and the
+/// conflict message says which: the form is kept.
 fn render_actions(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>, dirty: bool) {
     let conflict = view.status.as_ref().is_some_and(Status::is_conflict);
     ui.row().w_fill().gap(8).items_center().children(|ui| {
@@ -657,15 +833,35 @@ fn render_actions(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>,
             .disabled(dirty && !conflict)
             .clicked()
         {
-            let _ = view.reload(path);
+            // After a conflict the reload keeps the form: the file is read
+            // again for a new baseline, and the user's edit stays where it
+            // is, so "reload, then save" is a sequence that ends with their
+            // edit on disk.
+            let result = if conflict {
+                view.rebase(path)
+            } else {
+                view.reload(path)
+            };
+            let _ = result;
         }
         ui.spacer();
-        if dirty {
-            ui.badge("有未保存的修改").primary();
-        } else if let Some(status) = &view.status {
-            render_marker(ui, status);
-        }
+        render_marker(ui, view, dirty);
     });
+}
+
+/// The transient confirmation, shown as a toast.
+///
+/// The toast is the framework's own: `ui.toast` queues a message at the
+/// edge of the window and lets it expire after a few seconds. That is what
+/// "已保存" is -- true for a moment, and then not. A badge that stayed on
+/// screen would say "saved" over a form the user had edited since (R8).
+fn render_toast(ui: &mut Ui<'_>, view: &mut AccountsView) {
+    let Some(text) = view.toast.take() else {
+        return;
+    };
+    ui.toast(text)
+        .success()
+        .duration(std::time::Duration::from_secs(3));
 }
 
 #[cfg(test)]
@@ -836,7 +1032,11 @@ mod tests {
             !view.is_dirty(),
             "the edit is on disk now, so the form is not dirty any more"
         );
-        assert_eq!(view.status, Some(Status::Saved));
+        assert_eq!(
+            view.toast,
+            Some("已保存".to_string()),
+            "the save must be confirmed"
+        );
     }
 
     /// The save hands back the file's new text as the next baseline: without
@@ -946,9 +1146,7 @@ mod tests {
     /// though the form is dirty.
     ///
     /// A conflict is the one case where a reload is the way out, so the
-    /// button must not be greyed out there. The reload itself is still
-    /// refused -- the user's edit is kept -- but the way out is offered
-    /// (R8).
+    /// button must not be greyed out there.
     #[test]
     fn the_reload_button_is_offered_after_a_conflict() {
         let (_dir, path, mut view) = view_over(SAMPLE);
@@ -963,6 +1161,142 @@ mod tests {
         assert!(
             !reload.is_disabled(),
             "the reload button must be usable after a conflict"
+        );
+    }
+
+    /// A reload after a conflict reads the file again for a new baseline and
+    /// **keeps** the user's edit.
+    ///
+    /// This is the state the conflict message describes: "reload, then save".
+    /// The reload must not be refused (the old code refused it, so the
+    /// sequence the message prescribed was impossible), and it must not throw
+    /// the edit away (the only other exit, 还原, does exactly that, and
+    /// silently).
+    #[test]
+    fn a_reload_after_a_conflict_keeps_the_edit_and_takes_a_new_baseline() {
+        let (_dir, path, mut view) = view_over(SAMPLE);
+        view.form.login = "acme-other".to_string();
+        std::fs::write(&path, SAMPLE.replace("acme-user", "acme-external")).expect("external edit");
+        view.save(Some(&path))
+            .expect_err("the save must be refused");
+        assert!(view.is_dirty(), "the edit is still unsaved");
+
+        view.rebase(Some(&path))
+            .expect("a reload after a conflict must work");
+        assert_eq!(
+            view.form.login, "acme-other",
+            "the reload must keep the user's edit"
+        );
+        assert!(
+            view.is_dirty(),
+            "the edit is still unsaved after the reload"
+        );
+        assert_eq!(
+            view.baseline,
+            std::fs::read_to_string(&path).expect("read"),
+            "the baseline must be the file as it is now"
+        );
+    }
+
+    /// A reload after a conflict keeps the edits to the *list* fields too.
+    ///
+    /// `match` and `paths` are lists, and the difference between "the file
+    /// has no such key" and "the file says it is an empty list" is decided
+    /// when the form is read back, against the row the new file holds. A
+    /// rebase that reset the lists would throw away the user's edits to
+    /// them; a rebase that dropped the key would put a statement into the
+    /// file the user never made (R8).
+    #[test]
+    fn a_reload_after_a_conflict_keeps_the_list_edits() {
+        let (_dir, path, mut view) = view_over(SAMPLE);
+        view.form.matches = "example.com/acme/edited/**".to_string();
+        std::fs::write(&path, SAMPLE.replace("acme-user", "acme-external")).expect("external edit");
+        view.save(Some(&path))
+            .expect_err("the save must be refused");
+
+        view.rebase(Some(&path))
+            .expect("a reload after a conflict must work");
+        assert_eq!(
+            view.form.matches, "example.com/acme/edited/**",
+            "the reload must keep the user's edit to the list field"
+        );
+
+        // And the save that follows writes it.
+        view.save(Some(&path)).expect("the save must succeed now");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            text.contains("example.com/acme/edited/**"),
+            "the edit must be on disk: {text}"
+        );
+    }
+
+    /// The whole conflict round, through the real framework: type, have the
+    /// file change under the panel, save (refused), reload, save again.
+    ///
+    /// The user's edit must survive the whole round and end on disk. This is
+    /// the test the old code could not pass: the reload after a conflict was
+    /// refused, so the second save never happened, and the only way out was
+    /// 还原 -- which threw the edit away.
+    #[test]
+    fn the_conflict_round_ends_with_the_users_edit_on_disk() {
+        let (_dir, path, view) = view_over(SAMPLE);
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = App {
+            view,
+            path: Some(path.clone()),
+        };
+        ctx.frame(&mut target, &mut app);
+
+        // Focus the login field and type into it.
+        let field = text_input(&ctx, 1);
+        let bounds = field.bounds().expect("the field has bounds");
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+        ctx.input.text.push_str("edited");
+        ctx.frame(&mut target, &mut app);
+        assert!(app.view.is_dirty(), "the typed text must be unsaved");
+
+        // Someone else edits the file.
+        std::fs::write(&path, SAMPLE.replace("acme-user", "acme-external")).expect("external edit");
+
+        // Save: refused, and the panel says the file moved.
+        press(&mut ctx, &mut target, &mut app, "保存");
+        assert!(
+            app.view.status.as_ref().is_some_and(Status::is_conflict),
+            "the save must report a conflict: {:?}",
+            app.view.status
+        );
+        assert!(app.view.is_dirty(), "the edit must still be unsaved");
+
+        // Reload: the way out. It must work, and keep the edit.
+        press(&mut ctx, &mut target, &mut app, "重新载入");
+        assert_eq!(
+            app.view.form.login, "acme-useredited",
+            "the reload must keep the user's edit"
+        );
+        assert!(
+            app.view.is_dirty(),
+            "the edit is still unsaved after the reload"
+        );
+
+        // Save again: this one writes the user's edit over the file.
+        press(&mut ctx, &mut target, &mut app, "保存");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            text.contains("acme-useredited"),
+            "the user's edit must be on disk at the end of the round: {text}"
+        );
+        assert!(
+            !app.view.is_dirty(),
+            "the edit is on disk now, so the form is not dirty"
         );
     }
 
@@ -1148,6 +1482,272 @@ mod tests {
         );
     }
 
+    /// The selected account row has the accent stripe on its left.
+    ///
+    /// The prototype asks for a light background *and* an accent-coloured
+    /// left border on the selected row. CPUI's `Style::border` is the same
+    /// on all four sides, so the border is drawn as a child column of its
+    /// own -- and this test looks for the accent colour in the pixels of
+    /// that column.
+    #[test]
+    fn the_selected_account_row_has_an_accent_stripe() {
+        let (_dir, path, view) = view_over(TWO_ACCOUNTS);
+        let theme = Theme::light();
+        let mut ctx = Context::new(theme);
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = App {
+            view,
+            path: Some(path),
+        };
+        ctx.frame(&mut target, &mut app);
+
+        let snapshot = target.snapshot();
+        let accent = argb(theme.accent);
+        // The stripe is at the left edge of the account list, which starts
+        // after the nav and the panel's own padding.
+        // The list's first column starts at the panel's own padding, and the
+        // stripe sits just inside the row's padding, on the left of the
+        // account's name.
+        let name = tree_of(&ctx)
+            .into_iter()
+            .find(|node| node.value() == Some("Personal"))
+            .and_then(|node| node.bounds())
+            .expect("the account's name is on screen");
+        let left = name.x0 as usize;
+        let stripe = (left.saturating_sub(40)..left)
+            .any(|x| (0..700).any(|y| pixel_at(snapshot, x as f32, y as f32) == accent));
+        assert!(
+            stripe,
+            "the selected row must have an accent stripe on its left"
+        );
+    }
+
+    /// The panel shows one status, not two.
+    ///
+    /// There were two markers over the same form: one in the alert area and
+    /// one by the buttons, each matching the same `Status`. After a save the
+    /// screen said "已保存" twice; after an edit it said both "已保存" and
+    /// "有未保存的修改" -- two contradictory claims about the same form
+    /// (R8). One status element cannot contradict itself.
+    ///
+    /// The count is of the *text* the panel puts on screen: a badge says it
+    /// once, a toast says it once (its own node), and the old code said it
+    /// twice.
+    #[test]
+    fn the_panel_shows_one_status() {
+        let (_dir, path, mut view) = view_over(SAMPLE);
+        view.form.login = "acme-other".to_string();
+        view.save(Some(&path)).expect("the save must succeed");
+
+        let tree = render_tree(&mut view, Some(&path));
+        // The confirmation is a toast, not a badge: the toast is the
+        // framework's own transient message, and it is the only thing on
+        // screen that says "已保存".
+        //
+        // A toast puts the text on screen twice -- once as the toast's own
+        // node, once as the text inside it -- so two nodes is one toast. A
+        // badge on top of that would make three.
+        assert_eq!(
+            count_role(&tree, Role::Status, "已保存"),
+            1,
+            "there must be exactly one toast saying it is saved"
+        );
+        assert_eq!(
+            count_text(&tree, "已保存"),
+            2,
+            "the toast must be the only thing saying it is saved: {:?}",
+            tree.iter()
+                .filter_map(|node| node.value())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// The "saved" confirmation does not survive an edit.
+    ///
+    /// A stored "已保存" that outlived the next keystroke said the file was
+    /// saved when it was not. The status is derived from the form, so it
+    /// cannot outlive the edit (R8).
+    #[test]
+    fn the_saved_confirmation_does_not_survive_an_edit() {
+        let (_dir, path, mut view) = view_over(SAMPLE);
+        view.form.login = "acme-other".to_string();
+        view.save(Some(&path)).expect("the save must succeed");
+
+        // The user types again.
+        view.form.login = "acme-third".to_string();
+
+        let tree = render_tree(&mut view, Some(&path));
+        // The toast may still be on screen -- it lasts a few seconds, and
+        // the user typed again within them. What must not be on screen is
+        // the panel's own badge: the panel says what is true, and what is
+        // true now is that there are unsaved changes.
+        //
+        // A badge is a `Label` carrying the text; the toast is a `Status`
+        // carrying it as its label, plus the `Label` of the text inside it.
+        // So the badge is the labels that no toast accounts for.
+        assert_eq!(
+            count_panel_badge(&tree, "已保存"),
+            0,
+            "the panel must not say it is saved when it is not"
+        );
+        assert!(
+            tree_has_text(&tree, "有未保存的修改"),
+            "the panel must say there are unsaved changes"
+        );
+    }
+
+    /// The save confirmation is shown as a toast, through the framework.
+    ///
+    /// The prototype asks for a short-lived "已保存", and CPUI has a toast
+    /// for it: `ui.toast` queues a message that expires after a few
+    /// seconds. The panel uses it, so the confirmation is transient rather
+    /// than a badge that stays for ever.
+    #[test]
+    fn the_save_confirmation_is_a_toast() {
+        let (_dir, path, view) = view_over(SAMPLE);
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = App {
+            view,
+            path: Some(path.clone()),
+        };
+        ctx.frame(&mut target, &mut app);
+
+        // Focus the login field and type into it.
+        let field = text_input(&ctx, 1);
+        let bounds = field.bounds().expect("the field has bounds");
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+        ctx.input.text.push_str("edited");
+        ctx.frame(&mut target, &mut app);
+
+        // Press the save button.
+        press(&mut ctx, &mut target, &mut app, "保存");
+
+        let tree = tree_of(&ctx);
+        assert_eq!(
+            count_role(&tree, Role::Status, "已保存"),
+            1,
+            "the save must be confirmed by a toast: {:?}",
+            tree.iter()
+                .filter_map(|node| node.value())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// A file that cannot be read is on screen, in Chinese, even though
+    /// there is no account to edit.
+    ///
+    /// The form's early return used to swallow the error: the panel said
+    /// "0 个账号 / 配置里没有账号 / 请选择一个账号" and never mentioned that
+    /// the file could not be read at all (R8).
+    #[test]
+    fn a_load_error_is_on_screen_even_without_accounts() {
+        let (_dir, path, _view) = view_over(SAMPLE);
+        // A file that is not valid TOML at all.
+        std::fs::write(&path, "this is not toml [[[").expect("write garbage");
+
+        let mut view = load(Some(&path));
+        assert!(view.state.accounts.is_empty(), "there are no accounts");
+        let tree = render_tree(&mut view, Some(&path));
+        let text = tree
+            .iter()
+            .filter_map(|node| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains("读不到"),
+            "the panel must say the file could not be read: {text}"
+        );
+        assert!(
+            text.contains(&path.display().to_string()),
+            "the message must name the file: {text}"
+        );
+        assert!(
+            text.chars().any(|c| c > '\u{7f}'),
+            "the message must be in Chinese: {text}"
+        );
+    }
+
+    /// A file that is simply not there is on screen, in Chinese.
+    #[test]
+    fn a_missing_file_is_on_screen_in_chinese() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("accounts.toml");
+
+        let mut view = load(Some(&path));
+        let tree = render_tree(&mut view, Some(&path));
+        let text = tree
+            .iter()
+            .filter_map(|node| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains("读不到"),
+            "the panel must say the file could not be read: {text}"
+        );
+    }
+
+    /// The glob error names the field by the label the user saw, and says
+    /// why in Chinese.
+    ///
+    /// The old message interpolated the TOML key `match` -- a key the user
+    /// never saw -- and the library's English reason, so the message mixed
+    /// two languages and talked about a field that was not on screen (R8).
+    #[test]
+    fn the_glob_error_uses_the_chinese_label_and_a_chinese_reason() {
+        let (_dir, _path, mut view) = view_over(SAMPLE);
+        view.form.matches = "example.com/acme/[".to_string();
+        view.check_globs();
+        let message = pattern_error_message(&view.glob_errors);
+
+        assert!(
+            message.contains("匹配规则"),
+            "the message must name the field by its label: {message}"
+        );
+        assert!(
+            !message.contains("match「"),
+            "the message must not name the TOML key: {message}"
+        );
+        assert!(
+            message.contains("方括号没有闭合"),
+            "the reason must be in Chinese: {message}"
+        );
+        assert!(
+            !message.contains("unclosed"),
+            "the reason must not be in English: {message}"
+        );
+    }
+
+    /// The glob error on screen is in Chinese too.
+    #[test]
+    fn the_glob_error_on_screen_is_in_chinese() {
+        let (_dir, path, mut view) = view_over(SAMPLE);
+        view.form.matches = "example.com/acme/[".to_string();
+
+        let tree = render_tree(&mut view, Some(&path));
+        let text = tree
+            .iter()
+            .filter_map(|node| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains("方括号没有闭合"),
+            "the reason on screen must be in Chinese: {text}"
+        );
+        assert!(
+            !text.contains("unclosed character class"),
+            "the reason on screen must not be in English: {text}"
+        );
+    }
+
     /// The status marker says there are unsaved changes when the form is
     /// dirty, and does not when it is clean.
     #[test]
@@ -1282,6 +1882,25 @@ mod tests {
     // Helpers
     // ------------------------------------------------------------------
 
+    /// Press a button, the way the pointer would.
+    ///
+    /// The button's own bounds are looked up in the tree of the last frame,
+    /// the pointer is put on it, and the press and the release are two
+    /// frames -- which is how the framework sees a click.
+    fn press(ctx: &mut Context, target: &mut Offscreen, app: &mut App, label: &str) {
+        let button = find(ctx, Role::Button, label);
+        let bounds = button.bounds().expect("the button has bounds");
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(target, app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(target, app);
+    }
+
     /// The accessibility tree of one frame of the panel.
     ///
     /// The tree is what the framework builds from the declared interface, so
@@ -1359,7 +1978,6 @@ mod tests {
         view: AccountsView,
         path: Option<std::path::PathBuf>,
     }
-
     impl cpui::App for App {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             render(ui, &mut self.view, self.path.as_deref());
@@ -1382,6 +2000,39 @@ mod tests {
             .any(|node| node.role() == Role::Label && node.value() == Some(text))
     }
 
+    /// How many nodes in the tree carry exactly this text.
+    ///
+    /// Counting matters here: the panel drew the same badge twice, and a
+    /// test that only asked "is it there?" would have passed.
+    fn count_text(tree: &[Node], text: &str) -> usize {
+        tree.iter()
+            .filter(|node| node.value() == Some(text) || node.label() == Some(text))
+            .count()
+    }
+
+    /// How many nodes with this role carry exactly this text.
+    fn count_role(tree: &[Node], role: Role, text: &str) -> usize {
+        tree.iter()
+            .filter(|node| {
+                node.role() == role && (node.value() == Some(text) || node.label() == Some(text))
+            })
+            .count()
+    }
+    /// How many badges *of the panel* carry exactly this text.
+    ///
+    /// A badge is the panel's own persistent marker: it stays on screen for
+    /// as long as the panel is open. A toast does not -- it is the
+    /// framework's transient message, and the framework gives it a `Status`
+    /// node of its own, with the text as that node's *label*.
+    ///
+    /// So the labels that a toast accounts for are not the panel's: the
+    /// toast says it, not the panel. A badge is what is left.
+    fn count_panel_badge(tree: &[Node], text: &str) -> usize {
+        let toasts = count_role(tree, Role::Status, text);
+        let labels = count_role(tree, Role::Label, text);
+        labels.saturating_sub(toasts)
+    }
+
     /// Whether the tree holds a button with exactly this text.
     fn tree_has_button(tree: &[Node], text: &str) -> bool {
         tree.iter()
@@ -1394,5 +2045,20 @@ mod tests {
             .find(|node| node.role() == role && node.label() == Some(text))
             .unwrap_or_else(|| panic!("no {role:?} {text}"))
             .clone()
+    }
+
+    /// The pixel at a point in logical pixels, in the snapshot's `0xAARRGGBB`.
+    fn pixel_at(snapshot: &cpui::Snapshot, x: f32, y: f32) -> u32 {
+        let index = y as usize * snapshot.width as usize + x as usize;
+        snapshot.pixels[index]
+    }
+
+    /// The color as the `0xAARRGGBB` the snapshot's pixels hold.
+    fn argb(color: cpui::Color) -> u32 {
+        let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+        (channel(color.a) << 24)
+            | (channel(color.r) << 16)
+            | (channel(color.g) << 8)
+            | channel(color.b)
     }
 }
