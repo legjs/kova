@@ -13,8 +13,10 @@
 /// The library's `ConfigError`, in Chinese.
 ///
 /// The messages the config's own validation produces: an account with no
-/// login, a gitea account with no url, a github account with one, a field
-/// gitwho no longer reads.
+/// login, a gitea account with no url, a gitea url that is not an http
+/// address, a github account with one, a field gitwho no longer reads --
+/// plus the messages the GUI builds for itself (a file it cannot read, a
+/// conflict, an account that is gone).
 pub fn config_error(message: &str) -> String {
     if let Some(rest) = message.strip_prefix("account ") {
         if let Some((account, problem)) = rest.split_once(": ") {
@@ -52,12 +54,33 @@ pub fn config_error(message: &str) -> String {
         };
         return format!("{place} 里的 `{field}` 已经不再被 gitwho 读取：{advice}");
     }
+    // The GUI's own messages -- the ones `model::edit_error` builds -- are a
+    // fixed set, so they are matched exactly rather than parsed. Parsing
+    // "cannot read or write accounts.toml: ..." for a path would produce
+    // "or write accounts.toml", a file that does not exist (R8).
+    for (english, chinese) in [
+        (
+            "cannot read or write accounts.toml",
+            "读不到账号配置文件 accounts.toml",
+        ),
+        (
+            "conflict: accounts.toml changed on disk since it was loaded; reload before saving",
+            "冲突：账号配置文件在载入后被改动过，请先重新载入",
+        ),
+        (
+            "account not found in accounts.toml",
+            "账号配置文件里没有这个账号",
+        ),
+    ] {
+        if let Some(rest) = message.strip_prefix(english) {
+            let reason = rest
+                .strip_prefix(": ")
+                .map(|reason| format!("：{}", read_reason(reason)))
+                .unwrap_or_default();
+            return format!("{chinese}{reason}");
+        }
+    }
     if let Some(rest) = message.strip_prefix("cannot read ") {
-        // The path is the file name the panel knows, and the reason is what
-        // went wrong. The GUI's own message says "cannot read or write
-        // accounts.toml", which is not a path -- so the split has to be on
-        // the last colon, or the sentence ends up about a file called
-        // "or write accounts.toml" (R8).
         let (path, reason) = match rest.rsplit_once(": ") {
             Some((path, reason)) => (path, reason),
             None => (rest, ""),
@@ -148,6 +171,32 @@ mod tests {
             chinese.contains("Personal"),
             "the account's name must be in the message: {chinese}"
         );
+    }
+
+    /// The GUI's own messages are in Chinese too.
+    ///
+    /// They are the ones a user hits when the file cannot be read or has
+    /// moved under the panel -- and the file name in them is not a path the
+    /// panel can parse out of the English (R8).
+    #[test]
+    fn the_guis_own_messages_are_in_chinese() {
+        let messages = [
+            "cannot read or write accounts.toml: Permission denied (os error 13)",
+            "conflict: accounts.toml changed on disk since it was loaded; reload before saving",
+            "account not found in accounts.toml",
+            "accounts.toml is not valid: expected `=`",
+        ];
+        for message in messages {
+            let chinese = config_error(message);
+            assert!(
+                chinese.chars().any(|c| c > '\u{7f}'),
+                "the message must be in Chinese: {chinese}"
+            );
+            assert!(
+                !chinese.contains("or write accounts.toml"),
+                "the file name must not be read as a path: {chinese}"
+            );
+        }
     }
 
     /// A message nobody has translated says only that something was wrong.

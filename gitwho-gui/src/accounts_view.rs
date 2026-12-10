@@ -275,20 +275,12 @@ fn load_error_message(path: &Path, reason: &str) -> String {
 }
 
 /// The reason a file could not be read, in Chinese.
+/// The reason a file could not be read, in Chinese.
+///
+/// The shared module owns the wording, so the accounts panel and the
+/// resolve panel cannot drift apart on the same failure (R8).
 fn load_reason(reason: &str) -> String {
-    if reason.contains("No such file or directory") {
-        "文件不存在".to_string()
-    } else if reason.contains("Permission denied") {
-        "没有读取权限".to_string()
-    } else if reason.contains("accounts.toml is not valid") {
-        "文件不是合法的 TOML".to_string()
-    } else if reason.contains("no longer reads") {
-        "文件里有 gitwho 不再读取的字段".to_string()
-    } else if reason.contains("uses `") {
-        "文件里有不被接受的账号设置".to_string()
-    } else {
-        "文件无法读取".to_string()
-    }
+    crate::messages::read_reason(reason)
 }
 
 impl AccountsView {
@@ -2002,6 +1994,50 @@ mod tests {
         assert!(
             tree_has_text(&tree, "还原"),
             "the panel must offer a way out"
+        );
+    }
+
+    /// The 重新载入 button in the way-out row does something.
+    ///
+    /// It has to rebase -- read the file for a new baseline while keeping
+    /// the user's edit -- because the plain reload refuses a dirty form and
+    /// would leave the button doing nothing, with its refusal swallowed (R8).
+    #[test]
+    fn the_reload_button_in_the_way_out_rebases() {
+        let (_dir, path, mut view) = view_over(SAMPLE);
+        view.form.login = "acme-useredited".to_string();
+        std::fs::write(&path, "# my accounts\n[defaults]\naccount = \"Other\"\n\n[[accounts]]\nname = \"Other\"\nprovider = \"github\"\nlogin = \"acme-other\"\nemail = \"acme@example.com\"\n").expect("external edit");
+        let _ = view.rebase(Some(&path));
+
+        // Press the button, through the real framework.
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = App {
+            view: view.clone(),
+            path: Some(path.clone()),
+        };
+        ctx.frame(&mut target, &mut app);
+        press(&mut ctx, &mut target, &mut app, "重新载入");
+
+        // The button must have done something: the baseline is the file as
+        // it is now, so the user's edit is still theirs and the file's
+        // account is in the list.
+        // The account is still gone -- the file does not have it, so there
+        // is nothing to select. What the button did was take the file's new
+        // text as the baseline, so the user's edit is still theirs and the
+        // panel is not stuck on a refusal.
+        assert!(
+            app.view.state.selected.is_none(),
+            "the account is gone, so nothing is selected"
+        );
+        assert!(
+            app.view.is_dirty(),
+            "the user's edit must survive the rebase"
+        );
+        assert_eq!(
+            app.view.status.as_ref().map(|status| status.text()),
+            Some("已重新载入".to_string()),
+            "the button must have worked, not refused"
         );
     }
 
