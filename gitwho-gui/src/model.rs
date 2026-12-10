@@ -356,7 +356,7 @@ fn pick_list(
                 Some(merged)
             }
             (Some(form), _, None) => Some(form.clone()),
-            (None, Some(_), Some(current)) => Some(current.clone()),
+            // The form has no list at all: the file's is the only one.
             (None, _, Some(current)) => Some(current.clone()),
             (None, _, None) => None,
         }

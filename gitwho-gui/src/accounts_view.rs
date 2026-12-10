@@ -260,8 +260,6 @@ fn load_reason(reason: &str) -> String {
         "文件里有 gitwho 不再读取的字段".to_string()
     } else if reason.contains("uses `") {
         "文件里有不被接受的账号设置".to_string()
-    } else if reason.contains("cannot read") {
-        "文件无法读取".to_string()
     } else {
         "文件无法读取".to_string()
     }
