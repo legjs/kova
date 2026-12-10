@@ -79,7 +79,7 @@ pub fn render(ui: &mut Ui<'_>, view: &mut DoctorView, config_file: Option<&Path>
 
         // The status bar: what the run found, at a glance.
         if let Some(state) = &view.state {
-            render_status_bar(ui, state, &theme);
+            render_status_bar(ui, state);
         }
 
         // The findings, worst news first.
@@ -122,7 +122,7 @@ pub fn render(ui: &mut Ui<'_>, view: &mut DoctorView, config_file: Option<&Path>
 }
 
 /// The bar that says what the run found.
-fn render_status_bar(ui: &mut Ui<'_>, state: &DoctorState, theme: &Theme) {
+fn render_status_bar(ui: &mut Ui<'_>, state: &DoctorState) {
     let problems = state
         .findings
         .iter()
@@ -134,23 +134,20 @@ fn render_status_bar(ui: &mut Ui<'_>, state: &DoctorState, theme: &Theme) {
         .filter(|f| f.level == Level::Warn)
         .count();
 
-    let (text, colour) = if problems > 0 {
-        (format!("{problems} 个问题"), theme.danger)
+    let (text, tone) = if problems > 0 {
+        (format!("{problems} 个问题"), cpui::Tone::Danger)
     } else if warnings > 0 {
-        (format!("{warnings} 个警告"), theme.warning)
+        (format!("{warnings} 个警告"), cpui::Tone::Warning)
     } else {
-        ("全部检查通过".to_string(), theme.success)
+        ("全部检查通过".to_string(), cpui::Tone::Success)
     };
 
-    ui.row()
-        .w_fill()
-        .gap(8)
-        .p(8)
-        .rounded(6.0)
-        .bg(colour)
-        .children(|ui| {
-            ui.text(text).font_weight(cpui::FontWeight::SEMIBOLD);
-        });
+    // The bar is a badge, so the framework tints the severity's colour into
+    // the background and picks a text colour that can be read on it. A bar
+    // painted with the full-strength colour and the ordinary foreground was
+    // measured at 1.95:1 in the dark theme -- below the floor for readable
+    // text, on the one bar a user most needs to read (R8).
+    ui.badge(text).tone(tone);
 }
 
 /// One finding: the check's name, and what it said.

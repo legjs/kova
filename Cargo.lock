@@ -1112,7 +1112,6 @@ name = "gitwho-gui"
 version = "0.1.0"
 dependencies = [
  "cpui",
- "cpui-icons",
  "gitwho",
  "globset",
  "tempfile",

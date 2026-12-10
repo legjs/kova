@@ -165,6 +165,25 @@ pub struct Form {
     pub paths: String,
 }
 
+/// An optional field's value, against what the file had.
+///
+/// An empty field means the key is gone -- except when the file had it as an
+/// empty string, in which case the file said `sshKey = ""` and the form must
+/// keep saying that. Reading it the other way would make a file nobody
+/// touched look edited the moment the panel opened (R8).
+fn optional_scalar(value: &str, loaded: Option<&str>) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        // The file had the key, and it was empty: the user has not touched
+        // the field, so it stays as it was.
+        if loaded.is_some_and(|loaded| loaded.trim().is_empty()) {
+            return Some(String::new());
+        }
+        return None;
+    }
+    Some(value.to_string())
+}
+
 impl Form {
     /// The form for a row: the row's values as text.
     pub fn from_row(row: &AccountRow) -> Form {
@@ -185,15 +204,20 @@ impl Form {
     ///
     /// `loaded` is the row the file holds: it says whether `match` and `paths`
     /// were in the file at all, which the form alone cannot.
+    ///
+    /// The optional scalars are read the same way: an empty field means the
+    /// key is gone, unless the file had it as an empty string -- in which
+    /// case the file said `sshKey = ""`, and saying "the key is gone" about
+    /// it would make a file nobody touched look edited (R8).
     pub fn to_row(&self, loaded: &AccountRow) -> AccountRow {
         AccountRow {
             name: self.name.clone(),
             provider: self.provider.clone(),
             login: self.login.clone(),
-            url: model::non_empty(&self.url),
+            url: optional_scalar(&self.url, loaded.url.as_deref()),
             email: self.email.clone(),
-            ssh_key: model::non_empty(&self.ssh_key),
-            git_name: model::non_empty(&self.git_name),
+            ssh_key: optional_scalar(&self.ssh_key, loaded.ssh_key.as_deref()),
+            git_name: optional_scalar(&self.git_name, loaded.git_name.as_deref()),
             matches: model::read_list(loaded.matches.as_deref(), &self.matches),
             paths: model::read_list(loaded.paths.as_deref(), &self.paths),
         }
@@ -537,7 +561,11 @@ impl AccountsView {
                     Err(_) => {
                         Status::Error(format!("读不到 {}：文件可能已被移动或删除", path.display()))
                     }
-                    Ok(_) => Status::Error(error.clone()),
+                    // The library's message, in Chinese: the most likely
+                    // error a user hits here is a gitea account with no
+                    // url, and it must not arrive in English in a Chinese
+                    // panel (R8).
+                    Ok(_) => Status::Error(crate::messages::config_error(&error)),
                 };
                 self.status = Some(status);
                 Err(error)
@@ -551,9 +579,15 @@ impl AccountsView {
     /// offered only while the form is dirty, and the dirty answer is asked of
     /// the form at the moment it is needed.
     pub fn revert(&mut self) {
-        if let Some(loaded) = self.state.loaded_row() {
-            self.form = Form::from_row(loaded);
-            self.state.origin = Some(loaded.clone());
+        // The row the form was loaded from -- not the row the file holds
+        // now. The two differ after a rebase, and they differ most when the
+        // account the form was editing is gone from the file: there is no
+        // loaded row then, and a revert that did nothing while looking like
+        // it had worked would leave the user's edit in place with nothing
+        // to show for it (R8).
+        if let Some(origin) = self.state.origin_row().cloned() {
+            self.form = Form::from_row(&origin);
+            self.state.origin = Some(origin);
         }
         self.glob_errors.clear();
         self.status = None;
@@ -781,6 +815,25 @@ fn render_form(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
             return;
         }
         if !selected {
+            // Nothing is selected -- but the form may still hold the user's
+            // edit, from an account the file no longer has. Then the panel
+            // must still offer a way out: the reload button, and the revert
+            // button, which puts the form back to what it was loaded from.
+            // A panel that says "select an account" and shows no button
+            // leaves the user's typing with nowhere to go (R8).
+            if view.is_dirty() {
+                ui.alert("正在编辑的账号已不在文件里了：请还原修改，或重新载入文件".to_string())
+                    .danger();
+                ui.row().w_fill().gap(8).children(|ui| {
+                    if ui.button("还原").clicked() {
+                        view.revert();
+                    }
+                    if ui.button("重新载入").clicked() {
+                        let _ = view.reload(path);
+                    }
+                });
+                return;
+            }
             ui.text("请选择一个账号").muted();
             return;
         }
@@ -1761,6 +1814,109 @@ mod tests {
         assert!(
             error.contains("读不到账号配置文件"),
             "the message must say what happened: {error}"
+        );
+    }
+
+    /// A file whose optional field is an empty string is not an edit.
+    ///
+    /// `sshKey = ""` is a legal file. The form shows it as an empty field,
+    /// and reading the form back must not turn that into "the key is gone"
+    /// -- otherwise the panel opens saying the form is dirty over a file
+    /// nobody touched, and refuses every account switch (R8).
+    #[test]
+    fn an_empty_optional_field_is_not_an_edit() {
+        let sample = "# my accounts\n[defaults]\naccount = \"Personal\"\n\n[[accounts]]\nname = \"Personal\"\nprovider = \"github\"\nlogin = \"acme-user\"\nemail = \"acme@example.com\"\nsshKey = \"\"\ngitName = \"\"\n";
+        let (_dir, _path, view) = view_over(sample);
+        assert!(
+            !view.is_dirty(),
+            "a file nobody touched must not look edited"
+        );
+    }
+
+    /// The panel's own account list stays usable on such a file.
+    #[test]
+    fn an_account_can_still_be_selected_on_an_empty_optional_field() {
+        let sample = "# my accounts\n[defaults]\naccount = \"Personal\"\n\n[[accounts]]\nname = \"Personal\"\nprovider = \"github\"\nlogin = \"acme-user\"\nemail = \"acme@example.com\"\nsshKey = \"\"\n";
+        let (_dir, _path, mut view) = view_over(sample);
+        view.select(0).expect("the account must be selectable");
+    }
+
+    /// A save refused by the config's own validation says so in Chinese.
+    ///
+    /// The most likely error a user hits here is a gitea account with no
+    /// url, and the library's message is English (R8).
+    #[test]
+    fn a_refused_save_says_why_in_chinese() {
+        let sample = "# my accounts\n[defaults]\naccount = \"Personal\"\n\n[[accounts]]\nname = \"Personal\"\nprovider = \"gitea\"\nlogin = \"acme-user\"\nemail = \"acme@example.com\"\n";
+        let (_dir, path, mut view) = view_over(sample);
+        // Switch the provider to gitea, which needs a url it does not have.
+        view.form.provider = "gitea".to_string();
+        let error = view
+            .save(Some(&path))
+            .expect_err("the save must be refused");
+        assert!(
+            error.chars().any(|c| c > '\u{7f}'),
+            "the message must be in Chinese: {error}"
+        );
+        assert!(
+            !error.contains("gitea account needs"),
+            "the library's English must not survive: {error}"
+        );
+    }
+
+    /// The panel offers a way out when the edited account is gone.
+    ///
+    /// The account the user was editing can be deleted by somebody else
+    /// while the panel is open. Then there is nothing to save into, and a
+    /// panel that says "select an account" and shows no button leaves the
+    /// user's typing with nowhere to go (R8).
+    #[test]
+    fn the_panel_offers_a_way_out_when_the_edited_account_is_gone() {
+        let (_dir, path, mut view) = view_over(SAMPLE);
+        // The user types something.
+        view.form.login = "acme-useredited".to_string();
+        assert!(view.is_dirty(), "the typed text must be unsaved");
+
+        // Somebody else deletes the account outright.
+        std::fs::write(&path, "# my accounts\n[defaults]\naccount = \"Other\"\n\n[[accounts]]\nname = \"Other\"\nprovider = \"github\"\nlogin = \"acme-other\"\nemail = \"acme@example.com\"\n").expect("external edit");
+
+        // The panel notices and says so.
+        let _ = view.rebase(Some(&path));
+        assert!(
+            view.state.selected.is_none(),
+            "the account is gone, so nothing is selected"
+        );
+        assert!(view.is_dirty(), "the user's edit must still be there");
+
+        // And the revert button puts the form back.
+        view.revert();
+        assert!(
+            !view.is_dirty(),
+            "the revert must clear the edit, even with nothing selected"
+        );
+    }
+
+    /// Renaming the account the defaults point at is refused.
+    ///
+    /// The file would parse, but every resolve would then fail: the default
+    /// account names an account nobody declares. The panel catches it where
+    /// the user can still do something about it (R8).
+    #[test]
+    fn renaming_the_default_account_is_refused() {
+        let (_dir, path, mut view) = view_over(SAMPLE);
+        view.form.name = "Renamed".to_string();
+        let error = view
+            .save(Some(&path))
+            .expect_err("the save must be refused");
+        assert!(
+            error.contains("Renamed") || error.contains("Personal"),
+            "the message must name the account: {error}"
+        );
+        // And the file is untouched.
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            text.contains("name = \"Personal\""),
+            "the file must not have been written: {text}"
         );
     }
 

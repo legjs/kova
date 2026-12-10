@@ -19,7 +19,6 @@ rust-version = "1.89"
 # megabytes of binary. Pinned exactly: 0.2.0 is the version this GUI was
 # written against, and the API is not yet stable across releases.
 cpui = "=0.2.0"
-cpui-icons = "=0.2.0"
 gitwho = { path = ".." }
 toml_edit = "0.22"
 globset = "0.4"

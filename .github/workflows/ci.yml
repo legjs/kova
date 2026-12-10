@@ -69,7 +69,10 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo fmt --check
+      # `--all`, because the root package is also the workspace root: without
+      # it cargo formats that package alone and the GUI's files are never
+      # checked.
+      - run: cargo fmt --all --check
 
   # Cargo.toml claims a minimum Rust version, and nothing else checks it.
   # A wrong claim here does not fail the build -- it fails `cargo install` for

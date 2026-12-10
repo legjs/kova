@@ -438,7 +438,22 @@ pub fn write_account(
     // Validate before writing. A bad provider/url combination or empty login
     // must surface as an error, not be written and left to fail on the next run
     // (R8).
-    Config::parse(&doc.to_string()).map_err(|error| error.to_string())?;
+    let text = doc.to_string();
+    let config = Config::parse(&text).map_err(|error| error.to_string())?;
+    // The config parses, but it may not *work*: a default account that names
+    // an account nobody declares parses fine and fails on every resolve. The
+    // library catches it when it resolves; the panel catches it here, where
+    // the user can still do something about it (R8).
+    if !config
+        .accounts
+        .iter()
+        .any(|account| account.name == config.defaults.account)
+    {
+        return Err(format!(
+            "defaults.account names {}, which is not a declared account",
+            config.defaults.account
+        ));
+    }
 
     let written = doc.to_string();
     save_document(&doc, path, baseline).map_err(edit_error)?;

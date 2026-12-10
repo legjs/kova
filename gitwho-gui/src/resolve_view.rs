@@ -278,12 +278,13 @@ fn error_message(message: &str) -> String {
             Some((path, reason)) => (path, reason),
             None => (rest, ""),
         };
-        return format!("读不到 {path}：{}", read_reason(reason));
+        return format!("读不到 {path}：{}", crate::messages::read_reason(reason));
     }
-    if let Some(rest) = message.strip_prefix("defaults.account names ") {
-        if let Some(name) = rest.strip_suffix(", which is not a declared account") {
-            return format!("默认账号 {name} 不是一个已声明的账号");
-        }
+    // The config's own errors are translated in the shared module, so the
+    // two panels say the same thing about the same file (R8).
+    let translated = crate::messages::config_error(message);
+    if translated != message {
+        return translated;
     }
     if message.contains("matches ") && message.contains(" accounts equally well") {
         // The message names the url, the accounts and the fix; the fix is the
@@ -318,53 +319,7 @@ fn error_message(message: &str) -> String {
         }
         return format!("匹配规则无法解析：{pattern}{reason}，账号 {account}");
     }
-    if message.contains("accounts.toml is not valid") {
-        return "账号配置文件不是合法的 TOML".to_string();
-    }
-    if message.contains("which gitwho no longer reads") {
-        // The message names the field that was removed and what to do about
-        // it. The advice is the actionable part, so it is translated too --
-        // an English tail in the middle of a Chinese sentence is a sentence
-        // the user cannot act on (R8).
-        let (place, field) = match message.split_once(" uses `") {
-            Some((place, rest)) => match rest.split_once('`') {
-                Some((field, _)) => (place, field),
-                None => return message.to_string(),
-            },
-            None => return message.to_string(),
-        };
-        let advice = if field == "secretBackend" {
-            "gitwho 已经不再保存密钥：请删掉这个字段，并清理钥匙串里 service 为 `gitwho` 的条目"
-        } else if field == "env" {
-            "现在由 provider 决定使用哪些环境变量：请删掉这个字段，并写明 `login`（gitea 还要写 `url`）"
-        } else {
-            "请删掉这个字段"
-        };
-        return format!("{place} 里的 `{field}` 已经不再被 gitwho 读取：{advice}");
-    }
-    if let Some(rest) = message.strip_prefix("account ") {
-        if let Some((account, problem)) = rest.split_once(": ") {
-            return format!("账号 {account}：{problem}");
-        }
-    }
     message.to_string()
-}
-
-/// The reason a file could not be read, in Chinese.
-///
-/// The same reasons the accounts panel names: a missing file and a file
-/// without permission are different problems, and the user has to be able
-/// to tell them apart -- in the language they are reading.
-fn read_reason(reason: &str) -> String {
-    if reason.contains("No such file or directory") {
-        "文件不存在".to_string()
-    } else if reason.contains("Permission denied") {
-        "没有读取权限".to_string()
-    } else if reason.is_empty() {
-        "文件无法读取".to_string()
-    } else {
-        reason.to_string()
-    }
 }
 
 /// The panel, drawn into `ui`.
