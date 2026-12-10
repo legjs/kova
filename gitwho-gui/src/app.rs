@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use cpui::{App, IconName, Options, Ui};
 
 use crate::accounts_view::{self, AccountsView, ACCENT_STRIPE};
+use crate::resolve_view::{self, ResolveView};
 
 /// The app's state.
 ///
@@ -21,8 +22,10 @@ use crate::accounts_view::{self, AccountsView, ACCENT_STRIPE};
 pub struct GitwhoApp {
     /// Which panel is shown.
     page: Page,
-    /// The accounts panel's state. The other panels have none yet.
+    /// The accounts panel's state.
     accounts: AccountsView,
+    /// The resolve panel's state.
+    resolve: ResolveView,
     /// Where the accounts file is, if there is one.
     path: Option<PathBuf>,
 }
@@ -64,6 +67,7 @@ impl Default for GitwhoApp {
         GitwhoApp {
             page: Page::Accounts,
             accounts: AccountsView::new(None),
+            resolve: ResolveView::default(),
             path: None,
         }
     }
@@ -75,6 +79,7 @@ impl GitwhoApp {
         GitwhoApp {
             page: Page::Accounts,
             accounts: AccountsView::new(path.as_deref()),
+            resolve: ResolveView::new(),
             path,
         }
     }
@@ -93,7 +98,7 @@ impl App for GitwhoApp {
                         accounts_view::render(ui, &mut self.accounts, self.path.as_deref());
                     }
                     Page::Resolve => {
-                        ui.text("解析面板尚未实现").muted();
+                        resolve_view::render(ui, &mut self.resolve, self.path.as_deref());
                     }
                     Page::Doctor => {
                         ui.text("诊断面板尚未实现").muted();
@@ -267,8 +272,8 @@ mod tests {
             "the nav must have changed the page"
         );
         assert_eq!(
-            find(&ctx, Role::Label, "解析面板尚未实现").value(),
-            Some("解析面板尚未实现"),
+            find(&ctx, Role::Label, "仓库路径").value(),
+            Some("仓库路径"),
             "the resolve panel must be the one on screen"
         );
     }

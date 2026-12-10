@@ -14,3 +14,4 @@ pub mod accounts_view;
 pub mod app;
 pub mod config_edit;
 pub mod model;
+pub mod resolve_view;
