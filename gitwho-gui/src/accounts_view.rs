@@ -43,8 +43,6 @@ const LABEL_WIDTH: f32 = 104.0;
 pub enum Status {
     /// The account was written to the file.
     Saved,
-    /// The form holds edits that are not on disk.
-    Unsaved,
     /// The write was refused or failed. The form keeps the user's edits.
     Error(String),
     /// The file changed on disk since it was loaded: the save was refused.
@@ -58,7 +56,6 @@ impl Status {
     pub fn text(&self) -> String {
         match self {
             Status::Saved => "已保存".to_string(),
-            Status::Unsaved => "有未保存的修改".to_string(),
             Status::Reloaded => "已重新载入".to_string(),
             Status::Error(message) | Status::Conflict(message) => message.clone(),
         }
@@ -304,6 +301,17 @@ impl AccountsView {
             self.status = Some(Status::Error(message.clone()));
             return Err(message);
         }
+        // Whether the file moved under the panel is decided here, by reading
+        // the file and comparing it with the baseline -- not by looking for a
+        // word in the library's message. The comparison is what a conflict
+        // *is*, and it does not depend on how the library words it.
+        //
+        // The three cases are distinct, and each is its own answer: the file
+        // is there and it is not what was loaded (it moved); the file is
+        // there and it is what was loaded (the write failed for another
+        // reason, and the library's message says why); the file is gone (there
+        // is nothing to write to, which is not a conflict).
+        let on_disk = std::fs::read_to_string(path);
         match self.state.save_accounts(path, &self.baseline, &row) {
             Ok(baseline) => {
                 self.baseline = baseline;
@@ -314,10 +322,12 @@ impl AccountsView {
                 // Do not clear the form: the user's edits are still there to
                 // retry or copy out, and the message says what went wrong
                 // (R8).
-                let status = if error.to_lowercase().contains("conflict") {
-                    Status::Conflict(error.clone())
-                } else {
-                    Status::Error(error.clone())
+                let status = match &on_disk {
+                    Ok(text) if text != &self.baseline => Status::Conflict(conflict_message(path)),
+                    Err(_) => {
+                        Status::Error(format!("读不到 {}：文件可能已被移动或删除", path.display()))
+                    }
+                    Ok(_) => Status::Error(error.clone()),
                 };
                 self.status = Some(status);
                 Err(error)
@@ -351,6 +361,16 @@ const EMPTY_ROW: AccountRow = AccountRow {
     matches: None,
     paths: None,
 };
+
+/// The message for a file that moved under the panel.
+///
+/// In Chinese, because the interface is: the library's own message names the
+/// file in English, and the file's path is already on screen in the panel's
+/// own terms. What the user needs to know is what to do about it, and that is
+/// the same in either language: read the file again, then save.
+fn conflict_message(path: &Path) -> String {
+    format!("{} 在磁盘上已被改动：请先重新载入，再保存", path.display())
+}
 
 /// The message for the bad patterns in the form.
 fn pattern_error_message(errors: &[PatternError]) -> String {
@@ -542,9 +562,6 @@ fn render_status(ui: &mut Ui<'_>, status: &Status) {
         Status::Reloaded => {
             ui.badge("已重新载入").success();
         }
-        Status::Unsaved => {
-            ui.badge("有未保存的修改").primary();
-        }
         Status::Error(message) => {
             ui.alert(message).danger();
         }
@@ -567,9 +584,6 @@ fn render_marker(ui: &mut Ui<'_>, status: &Status) {
         }
         Status::Reloaded => {
             ui.badge("已重新载入").success();
-        }
-        Status::Unsaved => {
-            ui.badge("有未保存的修改").primary();
         }
         Status::Error(message) => {
             ui.text(message).text_color(theme.danger).text_sm();
@@ -858,6 +872,48 @@ mod tests {
             "the edit was not written, so it is still unsaved"
         );
         assert_eq!(view.form.login, "acme-other", "the form must keep the edit");
+    }
+
+    /// The conflict's message is in Chinese, and says what to do.
+    #[test]
+    fn the_conflict_message_is_in_chinese_and_says_what_to_do() {
+        let (_dir, path, mut view) = view_over(SAMPLE);
+        view.form.login = "acme-other".to_string();
+        std::fs::write(&path, SAMPLE.replace("acme-user", "acme-external")).expect("external edit");
+        view.save(Some(&path))
+            .expect_err("the save must be refused");
+
+        let message = view.status.expect("a status").text();
+        assert!(
+            message.contains("重新载入"),
+            "the message must say what to do: {message}"
+        );
+        assert!(
+            message.chars().any(|c| c > '\u{7f}'),
+            "the message must be in Chinese: {message}"
+        );
+    }
+
+    /// A save that fails for another reason is an error, not a conflict.
+    ///
+    /// The two are different: a conflict says the file moved under the panel,
+    /// and the way out is to read the file again. An error says the write
+    /// failed, and reading the file again would not help. Calling a failed
+    /// write a conflict would send the user to do the wrong thing (R8).
+    #[test]
+    fn a_failed_save_is_not_a_conflict() {
+        let (_dir, path, mut view) = view_over(SAMPLE);
+        // The file is not there at all: the write cannot succeed, and there
+        // is no file that could have moved.
+        std::fs::remove_file(&path).expect("remove the file");
+        view.form.login = "acme-other".to_string();
+
+        view.save(Some(&path)).expect_err("the save must fail");
+        assert!(
+            !view.status.as_ref().is_some_and(Status::is_conflict),
+            "a missing file is not a conflict: {:?}",
+            view.status
+        );
     }
 
     /// A reload is refused while the form is dirty: it would drop the edit.
