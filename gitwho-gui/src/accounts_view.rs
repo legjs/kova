@@ -254,8 +254,14 @@ fn load_reason(reason: &str) -> String {
         "文件不存在".to_string()
     } else if reason.contains("Permission denied") {
         "没有读取权限".to_string()
-    } else if reason.contains("not valid TOML") || reason.contains("expected") {
+    } else if reason.contains("accounts.toml is not valid") {
         "文件不是合法的 TOML".to_string()
+    } else if reason.contains("no longer reads") {
+        "文件里有 gitwho 不再读取的字段".to_string()
+    } else if reason.contains("uses `") {
+        "文件里有不被接受的账号设置".to_string()
+    } else if reason.contains("cannot read") {
+        "文件无法读取".to_string()
     } else {
         "文件无法读取".to_string()
     }
@@ -395,6 +401,14 @@ impl AccountsView {
                     load_error_message(path, &error)
                 };
                 self.status = Some(Status::Error(message.clone()));
+                // A file that cannot be read is a complaint about the file,
+                // not about the form, so it belongs in the load error -- which
+                // the panel draws even when there is no account to edit.
+                // Without this the reload would fail and the panel would say
+                // nothing about it (R8).
+                if !self.is_dirty() {
+                    self.load_error = Some(message.clone());
+                }
                 Err(message)
             }
         }
@@ -756,7 +770,15 @@ fn render_form(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
                 // reload is right here. The error stays until the reload
                 // actually succeeds: a reload that fails must not leave the
                 // panel with no complaint at all (R8).
-                let _ = view.reload(path);
+                if view.reload(path).is_err() {
+                    // The reload's own reason replaces the stale one: the
+                    // file may exist now and be malformed, and saying
+                    // "文件不存在" about that sends the user after the wrong
+                    // thing.
+                    if let Some(status) = &view.status {
+                        view.load_error = Some(status.text());
+                    }
+                }
             }
             return;
         }
@@ -1689,6 +1711,58 @@ mod tests {
         assert!(
             text.contains("acme-useredited"),
             "the user's edit must be on disk: {text}"
+        );
+    }
+
+    /// A reload that fails keeps the complaint on screen.
+    ///
+    /// The error must not be cleared by a reload that failed: the panel
+    /// would then say nothing at all about a file it could not read (R8).
+    #[test]
+    fn a_failed_reload_keeps_the_complaint() {
+        let (_dir, path, view) = view_over(SAMPLE);
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = App {
+            view,
+            path: Some(path.clone()),
+        };
+        ctx.frame(&mut target, &mut app);
+
+        // Break the file, then reload: the reload fails.
+        std::fs::write(&path, "this is not toml = = =").expect("break the file");
+        press(&mut ctx, &mut target, &mut app, "重新载入");
+
+        assert!(
+            app.view.load_error.is_some(),
+            "a failed reload must leave the complaint on screen"
+        );
+        assert!(
+            app.view
+                .load_error
+                .as_ref()
+                .is_some_and(|error| !error.contains("expected")),
+            "the reason must be in Chinese, not the library's English: {:?}",
+            app.view.load_error
+        );
+    }
+
+    /// A load error is translated, not passed through.
+    #[test]
+    fn a_load_error_is_in_chinese() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("accounts.toml");
+        std::fs::write(&path, "this is not toml = = =").expect("write a broken file");
+
+        let view = load(Some(&path));
+        let error = view.load_error.expect("the load must have failed");
+        assert!(
+            !error.contains("expected") && !error.contains("invalid"),
+            "the library's English must not reach the interface: {error}"
+        );
+        assert!(
+            error.contains("读不到账号配置文件"),
+            "the message must say what happened: {error}"
         );
     }
 

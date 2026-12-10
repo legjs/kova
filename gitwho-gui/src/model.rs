@@ -320,16 +320,33 @@ fn pick_list(
     if form == loaded {
         current.clone()
     } else {
-        // The user changed the list. Their edit is the whole list -- but a
-        // list the other party changed *too* is not theirs to overwrite
-        // wholesale: the entries they did not touch are still theirs. So
-        // the entries the form still holds are the user's, and the entries
-        // only the file has are the other party's.
-        match (form, current) {
+        // The user changed the list. Three things can have happened at once:
+        // the user added entries, the user removed entries, and the other
+        // party added entries of their own. A union cannot tell the first
+        // from the second -- an entry the user deleted looks exactly like
+        // one they never had -- and a union would put their deletion back.
+        //
+        // So the other party's *additions* are found by difference: what the
+        // file has now that it did not have when the form was filled in.
+        // Those are added to the user's list. Everything else is the user's
+        // own doing: what they kept, and what they took out (R8).
+        match (form, loaded, current) {
             // The user emptied the list. That is a claim they made, and it
             // is not the other party's to fill back in (R8).
-            (Some(form), Some(current)) if form.is_empty() => Some(Vec::new()),
-            (Some(form), Some(current)) => {
+            (Some(form), _, _) if form.is_empty() => Some(Vec::new()),
+            (Some(form), Some(loaded), Some(current)) => {
+                let mut merged = form.clone();
+                for entry in current {
+                    let theirs_too = !loaded.contains(entry);
+                    if theirs_too && !merged.contains(entry) {
+                        merged.push(entry.clone());
+                    }
+                }
+                Some(merged)
+            }
+            (Some(form), None, Some(current)) => {
+                // The file had no list when the form was filled in, so
+                // everything in it now is the other party's.
                 let mut merged = form.clone();
                 for entry in current {
                     if !merged.contains(entry) {
@@ -338,9 +355,10 @@ fn pick_list(
                 }
                 Some(merged)
             }
-            (Some(form), None) => Some(form.clone()),
-            (None, Some(current)) => Some(current.clone()),
-            (None, None) => None,
+            (Some(form), _, None) => Some(form.clone()),
+            (None, Some(_), Some(current)) => Some(current.clone()),
+            (None, _, Some(current)) => Some(current.clone()),
+            (None, _, None) => None,
         }
     }
 }
@@ -997,13 +1015,13 @@ mod tests {
         );
     }
 
-    /// A list the user changed keeps the other party's entries too.
+    /// A list the user changed keeps the other party's *additions*.
     ///
-    /// The user edited the list and the other party edited it as well. The
-    /// entries the user left are still theirs: writing the user's list
-    /// wholesale would drop their entries without a word (R8).
+    /// The user edited the list and the other party added an entry of their
+    /// own. The other party's entry is still theirs: writing the user's list
+    /// wholesale would drop it without a word (R8).
     #[test]
-    fn a_changed_list_keeps_the_other_partys_entries() {
+    fn a_changed_list_keeps_the_other_partys_additions() {
         let origin = AccountRow {
             matches: Some(vec!["a/**".to_string()]),
             ..row("Work", "acme-work", "acme@example.net")
@@ -1012,6 +1030,8 @@ mod tests {
             matches: Some(vec!["b/**".to_string()]),
             ..origin.clone()
         };
+        // The file had "a/**" and now has "a/**" and "c/**": the other party
+        // added "c/**".
         let current = AccountRow {
             matches: Some(vec!["a/**".to_string(), "c/**".to_string()]),
             ..origin.clone()
@@ -1019,12 +1039,34 @@ mod tests {
         let merged = AccountsState::merge_edits(&form, &origin, &current);
         assert_eq!(
             merged.matches,
-            Some(vec![
-                "b/**".to_string(),
-                "a/**".to_string(),
-                "c/**".to_string()
-            ]),
-            "the user's entry, and the entries only the file has"
+            Some(vec!["b/**".to_string(), "c/**".to_string()]),
+            "the user's entry, plus the entry only the file has"
+        );
+    }
+
+    /// An entry the user deleted stays deleted.
+    ///
+    /// This is the case a union cannot get right: the entry the user took
+    /// out looks exactly like one they never had, so a union puts it back
+    /// and the panel shows the deletion as if it never happened (R8).
+    #[test]
+    fn an_entry_the_user_deleted_stays_deleted() {
+        let origin = AccountRow {
+            matches: Some(vec!["a/**".to_string(), "b/**".to_string()]),
+            ..row("Work", "acme-work", "acme@example.net")
+        };
+        // The user took "b/**" out.
+        let form = AccountRow {
+            matches: Some(vec!["a/**".to_string()]),
+            ..origin.clone()
+        };
+        // Nothing changed on disk.
+        let current = origin.clone();
+        let merged = AccountsState::merge_edits(&form, &origin, &current);
+        assert_eq!(
+            merged.matches,
+            Some(vec!["a/**".to_string()]),
+            "the user's deletion must not be undone"
         );
     }
 
