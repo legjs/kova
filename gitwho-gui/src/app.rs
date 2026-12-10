@@ -67,7 +67,7 @@ impl Default for GitwhoApp {
         GitwhoApp {
             page: Page::Accounts,
             accounts: AccountsView::new(None),
-            resolve: ResolveView::default(),
+            resolve: ResolveView::new(),
             path: None,
         }
     }

@@ -619,7 +619,7 @@ fn pattern_error_message(errors: &[PatternError]) -> String {
 /// of them says only that the pattern did not parse: half-translating a
 /// message we do not understand would be worse than saying the plain fact
 /// (R8).
-fn glob_reason(reason: &str) -> String {
+pub fn glob_reason(reason: &str) -> String {
     // globset's own wording, matched in order. Every kind it has is covered
     // here, so no English reaches the interface: the user typed a pattern
     // and the panel owes them a Chinese sentence about it.

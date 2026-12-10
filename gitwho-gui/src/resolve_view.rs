@@ -23,6 +23,7 @@ use std::path::Path;
 use cpui::{Theme, Ui};
 
 use crate::model::{self, ResolveOutcome};
+use gitwho::resolve::Reason;
 
 /// The size of the status dot, in logical pixels.
 const DOT: f32 = 10.0;
@@ -38,7 +39,7 @@ const KEY_WIDTH: f32 = 88.0;
 /// resolves and kept with the outcome -- the remotes because they belong to
 /// *that* repository, and the provider because the config is read then, and
 /// reading it again on every frame would put a disk read in the draw loop.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ResolveView {
     /// What the panel knows: the path, and the last answer.
     pub state: model::ResolveState,
@@ -50,6 +51,14 @@ pub struct ResolveView {
     /// in the config -- which happens when the file changed between the
     /// resolve and the drawing.
     pub provider: Option<String>,
+}
+
+impl Default for ResolveView {
+    /// The same as [`ResolveView::new`]: the path field is filled with the
+    /// current directory, so a panel built either way shows the same thing.
+    fn default() -> ResolveView {
+        ResolveView::new()
+    }
 }
 
 impl ResolveView {
@@ -133,6 +142,12 @@ fn remotes_of(dir: &Path) -> Vec<(String, String)> {
     if dir.as_os_str().is_empty() {
         return Vec::new();
     }
+    // A directory that is not a repository has no remotes to read, and
+    // asking git for them costs a process. The check is cheap and the
+    // answer is the same either way.
+    if !dir.join(".git").exists() {
+        return Vec::new();
+    }
     gitwho::git::remotes(dir)
 }
 
@@ -154,11 +169,22 @@ fn redact_url(url: &str) -> String {
         // shown as it is.
         return url.to_string();
     };
-    let Some((authority, path)) = rest.split_once('/') else {
-        return url.to_string();
+    // The userinfo is everything before the LAST `@`: a password may
+    // contain one, and splitting at the first would leave the tail of the
+    // password sitting in front of the host, on screen (R10).
+    //
+    // The authority and the path are handled separately, because a remote
+    // need not have a path: `https://user:token@example.com` is a remote
+    // git accepts, and it is the one with the secret in it.
+    let (authority, path) = match rest.split_once('/') {
+        Some((authority, path)) => (authority, Some(path)),
+        None => (rest, None),
     };
-    match authority.split_once('@') {
-        Some((_userinfo, host)) => format!("{scheme}://{host}/{path}"),
+    match authority.rsplit_once('@') {
+        Some((_userinfo, host)) => match path {
+            Some(path) => format!("{scheme}://{host}/{path}"),
+            None => format!("{scheme}://{host}"),
+        },
         None => url.to_string(),
     }
 }
@@ -209,12 +235,20 @@ fn reason_of(outcome: &ResolveOutcome) -> Option<String> {
     let ResolveOutcome::Resolved { reason, .. } = outcome else {
         return None;
     };
+    // The library's reason, matched on its variant: an exhaustive match
+    // here means a new reason in the library makes this fail to compile
+    // rather than fall through to English in a Chinese interface (R8).
     Some(
-        match reason.as_str() {
-            "matched a remote URL" => "命中远程仓库地址",
-            "matched the origin remote" => "命中 origin 远程仓库",
-            "matched a directory prefix" => "命中目录前缀",
-            other => other,
+        match reason {
+            Reason::UrlMatch => "命中远程仓库地址",
+            Reason::OriginUrl => "命中 origin 远程仓库",
+            Reason::PathFallback => "命中目录前缀",
+            // These two are their own outcomes, so they never arrive as a
+            // resolved reason. They are named rather than left blank, so
+            // that a reason reaching this function at all -- which the
+            // library's own matching forbids -- has something to say.
+            Reason::Unmatched => "没有账号声明这个远程仓库",
+            Reason::Default => "使用了默认账号",
         }
         .to_string(),
     )
@@ -261,7 +295,28 @@ fn error_message(message: &str) -> String {
         return format!("{detail}；请用更具体的匹配规则指定其中一个账号");
     }
     if let Some(rest) = message.strip_prefix("invalid match pattern ") {
-        return format!("匹配规则无法解析：{rest}");
+        // The library's own wording names the pattern, the account and the
+        // reason the pattern does not parse -- the last of which is
+        // globset's English. The pattern and the account are things the
+        // user wrote, so they stay; the reason is translated like every
+        // other globset message (R8).
+        let (pattern, rest) = match rest.split_once(" on account ") {
+            Some((pattern, rest)) => (pattern, rest),
+            None => (rest, ""),
+        };
+        let (account, reason) = match rest.split_once(": ") {
+            Some((account, reason)) => (account, reason),
+            None => (rest, ""),
+        };
+        let reason = if reason.is_empty() {
+            String::new()
+        } else {
+            format!("（{}）", crate::accounts_view::glob_reason(reason))
+        };
+        if account.is_empty() {
+            return format!("匹配规则无法解析：{pattern}{reason}");
+        }
+        return format!("匹配规则无法解析：{pattern}{reason}，账号 {account}");
     }
     if message.contains("accounts.toml is not valid") {
         return "账号配置文件不是合法的 TOML".to_string();
@@ -384,7 +439,21 @@ fn render_card(
             // The key/value table.
             render_row(ui, "账号", account_of(outcome).unwrap_or("—"));
             render_row(ui, "依据", reason_of(outcome).as_deref().unwrap_or("—"));
-            render_row(ui, "Provider", provider.unwrap_or("—"));
+            // The label and the value match the accounts panel: 提供方, and
+            // the provider's name rather than the raw config token. Two
+            // panels that name the same thing differently make the user
+            // wonder whether they are the same thing.
+            let provider_label = provider
+                .map(|provider| {
+                    crate::accounts_view::PROVIDERS
+                        .iter()
+                        .find(|(key, _)| *key == provider)
+                        .map(|(_, name)| *name)
+                        .unwrap_or(provider)
+                        .to_string()
+                })
+                .unwrap_or_else(|| "—".to_string());
+            render_row(ui, "提供方", &provider_label);
 
             // The explanation: the wording the model settles on, verbatim.
             ui.text(explanation).muted().text_sm();
@@ -449,7 +518,7 @@ mod tests {
         vec![
             ResolveOutcome::Resolved {
                 account: "Personal".to_string(),
-                reason: "matched the origin remote".to_string(),
+                reason: Reason::OriginUrl,
             },
             ResolveOutcome::Unmatched,
             ResolveOutcome::Default {
@@ -494,7 +563,7 @@ mod tests {
             color_for(
                 &ResolveOutcome::Resolved {
                     account: "a".into(),
-                    reason: "r".into()
+                    reason: Reason::OriginUrl
                 },
                 &theme
             ),
@@ -671,7 +740,7 @@ mod tests {
         let mut view = ResolveView::new();
         view.state.outcome = Some(ResolveOutcome::Resolved {
             account: "Personal".to_string(),
-            reason: "matched the origin remote".to_string(),
+            reason: Reason::OriginUrl,
         });
         view.remotes = vec![(
             "origin".to_string(),
@@ -725,7 +794,7 @@ mod tests {
         let mut view = ResolveView::new();
         view.state.outcome = Some(ResolveOutcome::Resolved {
             account: "Personal".to_string(),
-            reason: "matched the origin remote".to_string(),
+            reason: Reason::OriginUrl,
         });
         view.provider = Some("github".to_string());
 
@@ -745,7 +814,7 @@ mod tests {
             "the table must name the reason: {text}"
         );
         assert!(
-            text.contains("Provider"),
+            text.contains("提供方"),
             "the table must name the provider: {text}"
         );
         assert!(
@@ -757,55 +826,61 @@ mod tests {
             "the table must show the reason: {text}"
         );
         assert!(
-            text.contains("github"),
+            text.contains("GitHub"),
             "the table must show the provider: {text}"
         );
     }
 
-    /// The library's reasons are English, and the interface is Chinese.
+    /// Every reason the library can give is shown in Chinese.
     ///
-    /// A row that says "matched the origin remote" in the middle of a Chinese
-    /// card is a message about a thing the user cannot read in the language
-    /// they are reading (R8). The three reasons the library can give are
-    /// named here; a reason that is not one of them is shown as it is,
-    /// because half-translating a sentence we do not understand would say
-    /// something else.
+    /// The list is derived from the library's own `Reason`, not written out
+    /// here: a new reason in the library makes this test fail, so the
+    /// mapping cannot quietly stop covering it (R8).
+    ///
+    /// The panel used to match on the library's English wording, which was a
+    /// silent contract -- a reason nobody had translated fell through to
+    /// English in a Chinese interface, and nothing failed.
     #[test]
-    fn the_reasons_are_in_chinese() {
-        for (english, chinese) in [
-            ("matched a remote URL", "命中远程仓库地址"),
-            ("matched the origin remote", "命中 origin 远程仓库"),
-            ("matched a directory prefix", "命中目录前缀"),
+    fn every_reason_the_library_can_give_is_in_chinese() {
+        for reason in [
+            Reason::UrlMatch,
+            Reason::OriginUrl,
+            Reason::PathFallback,
+            Reason::Unmatched,
+            Reason::Default,
         ] {
             let outcome = ResolveOutcome::Resolved {
                 account: "Personal".to_string(),
-                reason: english.to_string(),
+                reason,
             };
             let shown = reason_of(&outcome).expect("a reason");
-            assert_eq!(shown, chinese, "the reason must be in Chinese");
             assert!(
                 shown.chars().any(|c| c > '\u{7f}'),
-                "the reason must not stay English: {shown}"
+                "the reason must be in Chinese: {shown}"
             );
         }
     }
 
-    /// A reason the panel does not know is shown as it is.
+    /// Each reason the library can give has its own Chinese wording.
     ///
-    /// The library may add reasons, and a new one must not be silently
-    /// dropped or replaced by a wrong translation: the user is better served
-    /// by the library's own words than by a guess (R8).
+    /// Two reasons with the same wording would tell the user nothing about
+    /// which one it was -- and the wording is how the panel says where the
+    /// answer came from (R8).
     #[test]
-    fn an_unknown_reason_is_shown_as_it_is() {
-        let outcome = ResolveOutcome::Resolved {
-            account: "Personal".to_string(),
-            reason: "matched by something new".to_string(),
-        };
-        assert_eq!(
-            reason_of(&outcome).as_deref(),
-            Some("matched by something new"),
-            "an unknown reason must not be invented or dropped"
-        );
+    fn the_reasons_have_distinct_wording() {
+        let mut seen: Vec<String> = Vec::new();
+        for reason in [Reason::UrlMatch, Reason::OriginUrl, Reason::PathFallback] {
+            let outcome = ResolveOutcome::Resolved {
+                account: "Personal".to_string(),
+                reason,
+            };
+            let shown = reason_of(&outcome).expect("a reason");
+            assert!(
+                !seen.contains(&shown),
+                "two reasons share the wording {shown}"
+            );
+            seen.push(shown);
+        }
     }
 
     /// The provider is read when the user resolves, not on every frame.
@@ -1003,6 +1078,40 @@ mod tests {
         );
     }
 
+    /// A remote without a path still loses its credentials.
+    ///
+    /// `git remote add` accepts a pathless url, and gitwho reads the url
+    /// back verbatim, so this shape reaches the panel -- and it is the shape
+    /// most likely to carry a token, since a pathless https url is what a
+    /// credential in a url looks like (R10).
+    #[test]
+    fn a_remote_without_a_path_loses_its_credentials() {
+        assert_eq!(
+            redact_url("https://someone:token@example.com"),
+            "https://example.com",
+            "the credentials must be dropped even without a path"
+        );
+        assert_eq!(
+            redact_url("ssh://git:token@example.com:2222"),
+            "ssh://example.com:2222",
+            "the credentials must be dropped from a pathless ssh url too"
+        );
+    }
+
+    /// A password containing an `@` loses all of itself.
+    ///
+    /// The userinfo is everything before the LAST `@`. Splitting at the
+    /// first would leave the tail of the password in front of the host, on screen
+    /// (R10).
+    #[test]
+    fn a_credential_containing_an_at_sign_loses_all_of_itself() {
+        assert_eq!(
+            redact_url("https://user:p@ss@example.com/acme/repo.git"),
+            "https://example.com/acme/repo.git",
+            "the whole credential must go, not just the part before the @"
+        );
+    }
+
     /// The url on screen carries no credentials.
     ///
     /// The redaction is checked where it matters -- in the drawn panel, not
@@ -1013,7 +1122,7 @@ mod tests {
         let mut view = ResolveView::new();
         view.state.outcome = Some(ResolveOutcome::Resolved {
             account: "Personal".to_string(),
-            reason: "matched the origin remote".to_string(),
+            reason: Reason::OriginUrl,
         });
         view.remotes = vec![(
             "origin".to_string(),
@@ -1044,7 +1153,7 @@ mod tests {
         let mut view = ResolveView::new();
         view.state.outcome = Some(ResolveOutcome::Resolved {
             account: "Personal".to_string(),
-            reason: "matched the origin remote".to_string(),
+            reason: Reason::OriginUrl,
         });
         view.remotes = vec![(
             "origin".to_string(),

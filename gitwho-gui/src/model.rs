@@ -661,9 +661,22 @@ pub struct ResolveState {
 /// whether a forgotten pattern was the cause (R8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolveOutcome {
-    Resolved { account: String, reason: String },
+    /// The library's reason, carried as the variant rather than as its
+    /// English text.
+    ///
+    /// The view has to say what the answer was based on, in Chinese. It used
+    /// to match on the library's wording, which is a silent contract: a new
+    /// reason would fall through to English in a Chinese interface, and
+    /// nothing would fail. Carrying the variant makes the mapping
+    /// exhaustive, and the compiler the one that notices (R8).
+    Resolved {
+        account: String,
+        reason: Reason,
+    },
     Unmatched,
-    Default { account: String },
+    Default {
+        account: String,
+    },
     Error(String),
 }
 
@@ -703,7 +716,7 @@ pub fn resolve_dir(config: &Config, dir: &Path) -> ResolveOutcome {
             Reason::UrlMatch | Reason::OriginUrl | Reason::PathFallback => {
                 ResolveOutcome::Resolved {
                     account: resolved.account.name.clone(),
-                    reason: resolved.reason.describe().to_string(),
+                    reason: resolved.reason,
                 }
             }
         },
@@ -1816,7 +1829,7 @@ match = ["example.com/acme/**"]
             resolve_dir(&config, dir.path()),
             ResolveOutcome::Resolved {
                 account: "Personal".to_string(),
-                reason: Reason::OriginUrl.describe().to_string(),
+                reason: Reason::OriginUrl,
             }
         );
     }
@@ -1909,7 +1922,7 @@ match = ["example.com/acme/**"]
     fn the_four_states_have_distinct_labels_and_explanations() {
         let resolved = resolve_status_label(&ResolveOutcome::Resolved {
             account: "a".into(),
-            reason: "r".into(),
+            reason: Reason::OriginUrl,
         });
         let unmatched = resolve_status_label(&ResolveOutcome::Unmatched);
         let default = resolve_status_label(&ResolveOutcome::Default {
@@ -2025,7 +2038,7 @@ match = ["example.com/acme/**"]
         assert_eq!(
             resolve_status_label(&ResolveOutcome::Resolved {
                 account: "a".into(),
-                reason: "r".into()
+                reason: Reason::OriginUrl
             })
             .0,
             "已匹配"
