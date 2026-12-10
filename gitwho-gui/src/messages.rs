@@ -80,6 +80,18 @@ pub fn config_error(message: &str) -> String {
             return format!("{chinese}{reason}");
         }
     }
+    if let Some(rest) = message.strip_prefix("no account at index ") {
+        // The number and the path are the user's own: the index is a
+        // position in the file and the path is the file.
+        let (index, path) = match rest.split_once(" in ") {
+            Some((index, path)) => (index, path),
+            None => (rest, ""),
+        };
+        if path.is_empty() {
+            return format!("账号配置文件里没有第 {index} 个账号");
+        }
+        return format!("账号配置文件 {path} 里没有第 {index} 个账号");
+    }
     if let Some(rest) = message.strip_prefix("cannot read ") {
         let (path, reason) = match rest.rsplit_once(": ") {
             Some((path, reason)) => (path, reason),
@@ -197,6 +209,22 @@ mod tests {
                 "the file name must not be read as a path: {chinese}"
             );
         }
+    }
+
+    /// The GUI's own "no such account" message is in Chinese.
+    ///
+    /// It names the index and the file, which are the user's own (R8).
+    #[test]
+    fn the_no_such_account_message_is_in_chinese() {
+        let chinese = config_error("no account at index 9 in /tmp/accounts.toml");
+        assert!(
+            chinese.chars().any(|c| c > '\u{7f}'),
+            "the message must be in Chinese: {chinese}"
+        );
+        assert!(
+            chinese.contains('9') && chinese.contains("/tmp/accounts.toml"),
+            "the index and the file must be in the message: {chinese}"
+        );
     }
 
     /// A message nobody has translated says only that something was wrong.

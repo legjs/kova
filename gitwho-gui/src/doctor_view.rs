@@ -154,7 +154,11 @@ fn render_status_bar(ui: &mut Ui<'_>, state: &DoctorState) {
 fn render_finding(ui: &mut Ui<'_>, finding: &model::DoctorFinding, theme: &Theme) {
     ui.column().w_fill().gap(2).py(6).children(|ui| {
         ui.text(finding.check.clone()).muted().text_sm();
-        ui.text(finding.message.clone());
+        // The library's messages are English and the interface is Chinese.
+        // The doctor has its own wording for most of what it reports, but a
+        // config it could not read is the library's -- and it must not reach
+        // the screen in English (R8).
+        ui.text(crate::messages::config_error(&finding.message));
     });
     let _ = theme;
 }

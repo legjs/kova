@@ -275,7 +275,6 @@ fn load_error_message(path: &Path, reason: &str) -> String {
 }
 
 /// The reason a file could not be read, in Chinese.
-/// The reason a file could not be read, in Chinese.
 ///
 /// The shared module owns the wording, so the accounts panel and the
 /// resolve panel cannot drift apart on the same failure (R8).
@@ -2017,6 +2016,9 @@ mod tests {
             path: Some(path.clone()),
         };
         ctx.frame(&mut target, &mut app);
+        // The rebase above left a status of its own. Clearing it means the
+        // assertion below can only be about what the press did (R8).
+        app.view.status = None;
         press(&mut ctx, &mut target, &mut app, "重新载入");
 
         // The button must have done something: the baseline is the file as
