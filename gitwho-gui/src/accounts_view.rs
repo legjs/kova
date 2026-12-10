@@ -522,13 +522,19 @@ fn render_fields(ui: &mut Ui<'_>, form: &mut Form) {
         ui.text_input(value).w_fill();
     });
     // A github account means github.com, and the config refuses a `url` on
-    // one, so the field is not offered where it cannot be used.
+    // one, so the field is not offered where it cannot be used -- and the
+    // value is dropped, not just hidden. A hidden field with a value in it
+    // would write that value back: `Config::parse` rejects a github account
+    // with a `url`, so the save would fail with a message about a field the
+    // user cannot even see (R8).
     if form.provider == "gitea" {
         render_field(ui, "服务器地址", &mut form.url, |ui, value| {
             ui.text_input(value)
                 .placeholder("https://git.example.com")
                 .w_fill();
         });
+    } else {
+        form.url.clear();
     }
     render_field(ui, "邮箱", &mut form.email, |ui, value| {
         ui.text_input(value).w_fill();
@@ -1026,6 +1032,39 @@ mod tests {
         );
     }
 
+    /// Switching a gitea account to github drops its URL.
+    ///
+    /// The URL field disappears when the provider is github -- but the value
+    /// it held must go with it. A hidden field with a value in it writes that
+    /// value back, and `Config::parse` refuses a github account with a
+    /// `url`: the save would fail with a complaint about a field the user
+    /// cannot even see (R8).
+    #[test]
+    fn switching_to_github_drops_the_url() {
+        let (_dir, path, mut view) = view_over(TWO_ACCOUNTS);
+        view.select(1).expect("switch to the gitea account");
+        assert_eq!(view.form.url, "https://git.example.com");
+
+        // Change the provider to github, as the dropdown would.
+        view.form.provider = "github".to_string();
+        // Draw the panel: the fields are drawn, and what they hold is read
+        // back.
+        render_frame(&mut view, Some(&path));
+
+        assert_eq!(
+            view.form.url, "",
+            "a github account must not carry a url: {:?}",
+            view.form
+        );
+        assert_eq!(
+            view.form
+                .to_row(view.state.loaded_row().expect("a row"))
+                .url,
+            None,
+            "the url must not be written back"
+        );
+    }
+
     // ------------------------------------------------------------------
     // Rendering
     // ------------------------------------------------------------------
@@ -1258,6 +1297,23 @@ mod tests {
             },
         );
         tree_of(&ctx)
+    }
+
+    /// Draw one frame of the panel, into the panel's own state.
+    ///
+    /// Unlike [`render_tree`], this renders the panel itself rather than a
+    /// clone of it, so the test can ask afterwards what the drawing changed.
+    /// The state is moved in and out for the frame, because CPUI's `App` is
+    /// `'static` and cannot hold a borrow.
+    fn render_frame(view: &mut AccountsView, path: Option<&Path>) {
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = App {
+            view: std::mem::take(view),
+            path: path.map(|path| path.to_path_buf()),
+        };
+        ctx.frame(&mut target, &mut app);
+        *view = std::mem::take(&mut app.view);
     }
 
     /// The nodes of the accessibility tree.
