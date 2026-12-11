@@ -178,7 +178,10 @@ fn counts(state: &ReposState) -> (usize, usize, usize) {
 
 /// The account column: one card per account, the selected one marked.
 fn render_accounts(ui: &mut Ui<'_>, view: &mut ReposView, theme: &Theme) {
-    ui.column()
+    // The account column scrolls: an account a user cannot reach is an
+    // account they cannot pick, and a column that overflows hides exactly
+    // that (R8).
+    ui.scroll()
         .w(ACCOUNTS_WIDTH)
         .h_fill()
         .gap(8)
@@ -303,7 +306,10 @@ fn render_repositories(
 
     let mut opened = None;
 
-    ui.column().w_fill().h_fill().gap(10).children(|ui| {
+    // The repository column scrolls too, for the same reason as the
+    // account column: a card below the fold is a repository the user cannot
+    // open the history of.
+    ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
         ui.row().w_fill().gap(8).items_center().children(|ui| {
             widgets::dot(ui, widgets::provider_color(&group.provider, theme));
             ui.text(group.account.clone()).font_semibold();
@@ -467,5 +473,122 @@ fn run_listing(
             })
         }
         None => Ok(model::list_repos_with_local(&config, &runner, &found)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpui::{App, Context, Offscreen, Theme};
+
+    /// A host that draws only the panel, the way the app's own offscreen
+    /// tests do.
+    struct Host {
+        view: ReposView,
+    }
+
+    impl App for Host {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let _ = render(ui, &mut self.view, None);
+        }
+    }
+
+    /// A listing of `count` repositories under one account, none of them
+    /// local: enough cards to overflow any panel.
+    fn many_repos(count: usize) -> ReposView {
+        let repos = (0..count)
+            .map(|i| model::RepoRow {
+                full_name: format!("zulezhe/repo-{i}"),
+                private: false,
+                clone_url: format!("https://github.com/zulezhe/repo-{i}.git"),
+                ssh_url: String::new(),
+                html_url: String::new(),
+                updated_at: "2026-12-11T10:00:00Z".to_string(),
+                description: String::new(),
+                fork: false,
+                archived: false,
+                local_path: None,
+            })
+            .collect();
+        let mut view = ReposView::new();
+        view.state = model::ReposState {
+            listed: true,
+            failures: Vec::new(),
+            groups: vec![model::RepoGroup {
+                account: "Personal".to_string(),
+                provider: "github".to_string(),
+                repos,
+            }],
+        };
+        view
+    }
+
+    /// The top of the first node whose text contains `text`, in logical
+    /// pixels from the window's top.
+    fn text_top(ctx: &Context, text: &str) -> f64 {
+        let tree = ctx.accessibility();
+        tree.nodes
+            .iter()
+            .map(|(_, node)| node)
+            .find(|node| {
+                node.label().is_some_and(|label| label.contains(text))
+                    || node.value().is_some_and(|value| value.contains(text))
+            })
+            .and_then(|node| node.bounds())
+            .map(|bounds| bounds.y0)
+            .unwrap_or_else(|| panic!("no node holding {text}"))
+    }
+
+    /// The wheel scrolls the repository column: a card below the fold is a
+    /// repository the user cannot reach, least of all open the history of
+    /// (R8).
+    #[test]
+    fn the_repository_column_scrolls() {
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = Host {
+            view: many_repos(40),
+        };
+        ctx.frame(&mut target, &mut app);
+
+        let before = text_top(&ctx, "repo-30");
+        // The pointer sits over the repository column, where the wheel turns.
+        ctx.input.pointer = Some((620.0, 350.0));
+        ctx.input.scroll = 400.0;
+        ctx.frame(&mut target, &mut app);
+        let after = text_top(&ctx, "repo-30");
+
+        assert!(
+            after < before - 100.0,
+            "the wheel must scroll the repository column: {before} -> {after}"
+        );
+    }
+
+    /// The account column scrolls for the same reason.
+    #[test]
+    fn the_account_column_scrolls() {
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut view = many_repos(3);
+        for i in 0..30 {
+            view.state.groups.push(model::RepoGroup {
+                account: format!("account-{i}"),
+                provider: "github".to_string(),
+                repos: Vec::new(),
+            });
+        }
+        let mut app = Host { view };
+        ctx.frame(&mut target, &mut app);
+
+        let before = text_top(&ctx, "account-20");
+        ctx.input.pointer = Some((120.0, 350.0));
+        ctx.input.scroll = 400.0;
+        ctx.frame(&mut target, &mut app);
+        let after = text_top(&ctx, "account-20");
+
+        assert!(
+            after < before - 100.0,
+            "the wheel must scroll the account column: {before} -> {after}"
+        );
     }
 }
