@@ -256,7 +256,7 @@ came from `gh`, from `tea`, or — through 0.2 — from gitwho's own store.
 
 ## Architecture
 
-Four entry points into one resolver. Nothing shares mutable global state.
+Five entry points into one resolver. Nothing shares mutable global state.
 
 ```
                     ┌──────────────────────────┐
@@ -268,16 +268,17 @@ Four entry points into one resolver. Nothing shares mutable global state.
                      │      resolver       │  URL → account, else cwd-repo → account
                      └──────────┬──────────┘
                                 │
-   ┌───────────────┬────────────┼─────────────┬──────────────────┐
-   │               │            │             │                  │
-┌──▼───────────┐ ┌─▼────────┐ ┌─▼─────────┐ ┌─▼──────────┐  ┌────▼────────┐
-│ credential   │ │  exec    │ │   sync    │ │  doctor    │  │  mcp sync   │
-│ get/store/   │ │ (CLIs,   │ │ generate  │ │ read-only  │  │  rewrite    │
-│ erase        │ │  via     │ │ gitconfig │ │ report,    │  │ .mcp.json   │
-│              │ │  shims)  │ │           │ │ fingerpr.  │  │             │
-└──────┬───────┘ └────┬─────┘ └───────────┘ └────────────┘  └─────────────┘
-       │              │
-       └──────┬───────┘
+   ┌───────────────┬────────────┼─────────────┬──────────────────┬──────────────┐
+   │               │            │             │                  │              │
+┌──▼───────────┐ ┌─▼────────┐ ┌─▼─────────┐ ┌─▼──────────┐  ┌────▼────────┐ ┌─▼─────────┐
+│ credential   │ │  exec    │ │   sync    │ │  doctor    │  │  mcp sync   │ │   repos   │
+│ get/store/   │ │ (CLIs,   │ │ generate  │ │ read-only  │  │  rewrite    │ │  list    │
+│ erase        │ │  via     │ │ gitconfig │ │ report,    │  │ .mcp.json   │ │  them    │
+│              │ │  shims)  │ │           │ │ fingerpr.  │  │             │ │          │
+└──────┬───────┘ └────┬─────┘ └───────────┘ └────────────┘  └─────────────┘ └────┬─────┘
+       │              │                                                          │
+       └──────┬───────┴──────────────────────────────────────────────────────────┘
+              │
          ┌────▼─────────────────┐
          │   gh / tea (CLI)     │  the token source, asked on demand
          └──────────────────────┘
@@ -342,6 +343,46 @@ So a repo that matched nothing resolves to the default, where `gh` will work
 and say that nothing claimed the remote, while the credential helper
 **refuses**. That asymmetry is deliberate. A wrong account served quietly is
 the failure this tool was built to prevent.
+
+---
+
+## Listing the repositories
+
+`gitwho repos` lists the repositories each account can reach. It is the
+browsing half of the tool, and it is the one place where several accounts are
+used at once -- so it is where the per-invocation rule is easiest to get
+wrong.
+
+**One process per account.** Each account's repositories are listed by
+asking its provider's CLI with that account's token, in a process of its
+own. Nothing global is changed: no `gh auth switch`, no rewritten
+`hosts.yml`. Two terminals listing at the same time cannot interfere, and a
+token lives only as long as the listing that needed it (R9). This is the same
+shape as `exec`, which is what makes it ordinary rather than a special case.
+
+**The token comes from the CLI that holds it.** As everywhere else in gitwho,
+the token is read from `gh` or `tea` per invocation and handed straight
+back, so there is no second copy that could disagree with the one the CLI
+holds (R10). gitwho stores none.
+
+**A refusal is an error, not an empty list.** An account with no
+repositories and an account whose provider refused are different facts, and
+conflating them would be wrong-and-quiet (R8). The exit code says which:
+non-zero when an account could not be reached. The repositories that *were*
+listed are still shown, because one broken login does not make the others'
+repositories unavailable.
+
+**The listing is what the account can reach, not what it owns.** The GitHub
+side asks for `/user/repos`, which includes the organisations the account
+belongs to; `gh repo list` would list only the repositories it owns.
+Measured with gh 2.97.0 against the author's own accounts: 63 owned against
+82 reachable, the difference being three organisations. The Gitea side asks
+`tea repos list`, which lists what the login can reach.
+
+**A provider's complaint may quote the token it was given.** `gh` has been
+seen to answer "token gho_... rejected", and an error message is the place a
+token is most likely to be copied into a terminal, a log or a bug report. The
+token gitwho injected is removed from the message before it is shown (R10).
 
 ---
 

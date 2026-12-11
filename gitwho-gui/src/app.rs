@@ -14,6 +14,7 @@ use cpui::{App, IconName, Options, Ui};
 
 use crate::accounts_view::{self, AccountsView, ACCENT_STRIPE};
 use crate::doctor_view::{self, DoctorView};
+use crate::repos_view::{self, ReposView};
 use crate::resolve_view::{self, ResolveView};
 
 /// The app's state.
@@ -29,6 +30,8 @@ pub struct GitwhoApp {
     resolve: ResolveView,
     /// The doctor panel's state.
     doctor: DoctorView,
+    /// The repos panel's state.
+    repos: ReposView,
     /// Where the accounts file is, if there is one.
     path: Option<PathBuf>,
 }
@@ -38,6 +41,7 @@ pub struct GitwhoApp {
 pub enum Page {
     Accounts,
     Resolve,
+    Repos,
     Doctor,
 }
 
@@ -47,6 +51,7 @@ impl Page {
         match self {
             Page::Accounts => "账号",
             Page::Resolve => "解析",
+            Page::Repos => "仓库",
             Page::Doctor => "诊断",
         }
     }
@@ -60,6 +65,7 @@ impl Page {
         match self {
             Page::Accounts => IconName::User,
             Page::Resolve => IconName::Compass,
+            Page::Repos => IconName::Folder,
             Page::Doctor => IconName::Heart,
         }
     }
@@ -71,6 +77,7 @@ impl Default for GitwhoApp {
             page: Page::Accounts,
             accounts: AccountsView::new(None),
             resolve: ResolveView::new(),
+            repos: ReposView::new(),
             doctor: DoctorView::new(),
             path: None,
         }
@@ -84,6 +91,7 @@ impl GitwhoApp {
             page: Page::Accounts,
             accounts: AccountsView::new(path.as_deref()),
             resolve: ResolveView::new(),
+            repos: ReposView::new(),
             doctor: DoctorView::new(),
             path,
         }
@@ -106,6 +114,9 @@ impl App for GitwhoApp {
                         }
                         Page::Resolve => {
                             resolve_view::render(ui, &mut self.resolve, self.path.as_deref());
+                        }
+                        Page::Repos => {
+                            repos_view::render(ui, &mut self.repos, self.path.as_deref());
                         }
                         Page::Doctor => {
                             doctor_view::render(ui, &mut self.doctor, self.path.as_deref());
@@ -131,7 +142,7 @@ fn render_title_bar(ui: &mut Ui<'_>) {
     });
 }
 
-/// The nav on the left: the app's name and the three panels.
+/// The nav on the left: the app's name and the four panels.
 ///
 /// The nav items are the framework's own sidebar items: they set the current
 /// page when they are clicked, which is the whole of what a nav does.
@@ -144,7 +155,7 @@ fn render_nav(ui: &mut Ui<'_>, page: &mut Page) {
     ui.column().w(140.0).h_fill().p(8).gap(2).children(|ui| {
         ui.text("gitwho").muted().text_sm();
         ui.spacer();
-        for candidate in [Page::Accounts, Page::Resolve, Page::Doctor] {
+        for candidate in [Page::Accounts, Page::Resolve, Page::Repos, Page::Doctor] {
             let selected = *page == candidate;
             let accent = theme.accent;
             ui.row().w_fill().gap(0).children(|ui| {
@@ -231,15 +242,15 @@ mod tests {
         );
     }
 
-    /// The nav names the three panels, in Chinese.
+    /// The nav names the four panels, in Chinese.
     #[test]
-    fn the_nav_names_the_three_panels() {
+    fn the_nav_names_the_four_panels() {
         let mut ctx = Context::new(Theme::light());
         let mut target = Offscreen::new(800.0, 600.0, 1.0).expect("an offscreen target");
         let mut app = GitwhoApp::default();
         ctx.frame(&mut target, &mut app);
 
-        for label in ["账号", "解析", "诊断"] {
+        for label in ["账号", "解析", "仓库", "诊断"] {
             assert!(
                 find(&ctx, Role::Link, label).label() == Some(label),
                 "the nav must offer {label}"

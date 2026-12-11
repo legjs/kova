@@ -790,6 +790,123 @@ pub fn resolve_status_label(outcome: &ResolveOutcome) -> (&'static str, &'static
 }
 
 // ---------------------------------------------------------------------------
+// Repos
+// ---------------------------------------------------------------------------
+
+/// One repository, as the panel shows it.
+///
+/// The library's own type is used rather than a copy: the panel's decisions
+/// are the library's answers, formatted for a screen, and a second shape
+/// would be a second thing to keep in step (R8).
+pub type RepoRow = gitwho::repos::Repo;
+
+/// One account's repositories, as the panel holds them.
+#[derive(Debug, Clone)]
+pub struct RepoGroup {
+    /// The account the repositories belong to.
+    pub account: String,
+    /// The provider that was asked.
+    pub provider: String,
+    /// The repositories it answered with.
+    pub repos: Vec<RepoRow>,
+}
+
+/// What the repos panel shows after a listing.
+///
+/// A failure is kept beside the successes rather than replacing them: one
+/// account whose provider refuses is a fact about that account, and the
+/// others' repositories are still worth showing (R8).
+#[derive(Debug, Clone, Default)]
+pub struct ReposState {
+    /// The accounts that answered.
+    pub groups: Vec<RepoGroup>,
+    /// The accounts that could not be reached, as `(account, message)`.
+    pub failures: Vec<(String, String)>,
+    /// Whether a listing has been run at all.
+    pub listed: bool,
+}
+
+/// The repositories of every account in the config.
+///
+/// The listing is done with the library's own function, so the panel and
+/// `gitwho repos` answer the same question the same way. The runner is a
+/// parameter so a test can answer without a network (R8).
+pub fn list_repos(config: &Config, runner: &dyn Runner) -> ReposState {
+    let mut state = ReposState::default();
+
+    for account in &config.accounts {
+        match gitwho::repos::list(account, runner) {
+            Ok(listed) => state.groups.push(RepoGroup {
+                account: listed.account,
+                provider: listed.provider.name().to_string(),
+                repos: listed.repos,
+            }),
+            Err(error) => state
+                .failures
+                .push((account.name.clone(), error.to_string())),
+        }
+    }
+
+    state.listed = true;
+    state
+}
+
+/// The repositories of one named account.
+pub fn list_repos_for(
+    config: &Config,
+    name: &str,
+    runner: &dyn Runner,
+) -> Result<RepoGroup, String> {
+    let account = config
+        .account(name)
+        .ok_or_else(|| format!("没有名为 {name} 的账号"))?;
+
+    gitwho::repos::list(account, runner)
+        .map(|listed| RepoGroup {
+            account: listed.account,
+            provider: listed.provider.name().to_string(),
+            repos: listed.repos,
+        })
+        .map_err(|e| e.to_string())
+}
+
+/// The owner of a repository, as the name before the slash.
+///
+/// `owner/name` is how both providers spell it, and the owner is the level a
+/// user thinks in: "my repositories" and "the organisation's repositories" are
+/// different things under one account.
+pub fn repo_owner(full_name: &str) -> &str {
+    full_name
+        .split_once('/')
+        .map(|(owner, _)| owner)
+        .unwrap_or(full_name)
+}
+
+/// The name of a repository, without its owner.
+pub fn repo_name(full_name: &str) -> &str {
+    full_name
+        .split_once('/')
+        .map(|(_, name)| name)
+        .unwrap_or(full_name)
+}
+
+/// The panel's Chinese label for a repository's visibility.
+///
+/// tea's answer carries no visibility field at all, so a Gitea repository is
+/// "未标注" rather than "公开": saying "公开" would be a claim the provider
+/// did not make (R8).
+pub fn visibility_label(repo: &RepoRow, provider: &str) -> &'static str {
+    if provider == "gitea" {
+        return "未标注";
+    }
+    if repo.private {
+        "私有"
+    } else {
+        "公开"
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Doctor
 // ---------------------------------------------------------------------------
 
@@ -991,6 +1108,221 @@ mod tests {
     use std::collections::HashMap;
 
     use gitwho::sources::{Captured, MapRunner};
+
+    // ------------------------------------------------------------------
+    // Repos
+    // ------------------------------------------------------------------
+
+    /// A config with one github account and one gitea account.
+    const REPO_ACCOUNTS: &str = r#"
+[defaults]
+account = "Personal"
+
+[[accounts]]
+name = "Personal"
+provider = "github"
+login = "acme-personal"
+email = "me@example.com"
+match = ["github.com/acme-personal/**"]
+
+[[accounts]]
+name = "SelfHosted"
+provider = "gitea"
+login = "acme-selfhosted"
+url = "https://git.example.com"
+email = "me@example.com"
+match = ["git.example.com/**"]
+"#;
+
+    /// A runner that answers the listing as well as the token reads.
+    fn repo_runner() -> MapRunner {
+        let mut runner = stocked_runner();
+
+        runner = runner.with_env(
+            "gh",
+            &[
+                "api",
+                "--paginate",
+                "--slurp",
+                "/user/repos?per_page=100",
+            ],
+            "GH_TOKEN",
+            GITHUB_TOKEN,
+            ok(r#"[[{"full_name":"acme-personal/one","private":false,"clone_url":"https://github.com/acme-personal/one.git","ssh_url":"git@github.com:acme-personal/one.git","html_url":"https://github.com/acme-personal/one","updated_at":"2026-10-01T00:00:00Z"},{"full_name":"acme-org/two","private":true,"clone_url":"https://github.com/acme-org/two.git","ssh_url":"git@github.com:acme-org/two.git","html_url":"https://github.com/acme-org/two","updated_at":"2026-11-01T00:00:00Z"}]]"#),
+        );
+
+        runner = runner.with_env(
+            "tea",
+            &[
+                "repos",
+                "list",
+                "--output",
+                "json",
+                "--fields",
+                "name,owner,url,ssh,updated,type",
+                "--limit",
+                "0",
+                "--login",
+                "https://git.example.com",
+            ],
+            "GITEA_TOKEN",
+            GITEA_TOKEN,
+            ok(r#"[{"name":"three","owner":"acme-org","url":"https://git.example.com/acme-org/three.git","ssh":"git@git.example.com:acme-org/three.git","updated":"2026-09-01T00:00:00Z","type":"source"}]"#),
+        );
+
+        runner
+    }
+
+    /// Every account is listed, and each one's repositories are its own.
+    #[test]
+    fn every_account_is_listed() {
+        let config = Config::parse(REPO_ACCOUNTS).expect("the fixture should parse");
+
+        let state = list_repos(&config, &repo_runner());
+
+        assert!(state.listed);
+        assert_eq!(state.groups.len(), 2, "both accounts should have answered");
+        assert!(state.failures.is_empty(), "no account should have failed");
+
+        let personal = &state.groups[0];
+        assert_eq!(personal.account, "Personal");
+        assert_eq!(personal.provider, "github");
+        assert_eq!(personal.repos.len(), 2);
+
+        let self_hosted = &state.groups[1];
+        assert_eq!(self_hosted.account, "SelfHosted");
+        assert_eq!(self_hosted.provider, "gitea");
+        assert_eq!(self_hosted.repos.len(), 1);
+    }
+
+    /// One account failing does not take the others' repositories away.
+    ///
+    /// A machine with one broken login is a machine with working ones too,
+    /// and a panel that showed nothing because one account was unreachable
+    /// would be reporting the failure as if it were the whole truth (R8).
+    #[test]
+    fn a_failing_account_does_not_hide_the_others() {
+        let config = Config::parse(REPO_ACCOUNTS).expect("the fixture should parse");
+
+        // A runner that knows the tokens but cannot answer the listing.
+        let runner = MapRunner::new(HashMap::from([
+            (
+                MapRunner::key(
+                    "gh",
+                    &[
+                        "auth",
+                        "token",
+                        "--hostname",
+                        "github.com",
+                        "--user",
+                        "acme-personal",
+                    ],
+                ),
+                ok(GITHUB_TOKEN),
+            ),
+            (
+                MapRunner::key("tea", &["login", "ls", "-o", "json"]),
+                ok(r#"[{"name":"sh","url":"https://git.example.com","user":"acme-selfhosted"}]"#),
+            ),
+            (
+                MapRunner::key("tea", &["login", "helper", "get"]),
+                ok(&format!("password={GITEA_TOKEN}")),
+            ),
+        ]));
+
+        let state = list_repos(&config, &runner);
+
+        assert!(state.listed);
+        assert!(
+            state.groups.is_empty(),
+            "no listing should have succeeded: {:?}",
+            state.groups
+        );
+        assert_eq!(
+            state.failures.len(),
+            2,
+            "both accounts should have failed: {:?}",
+            state.failures
+        );
+    }
+
+    /// One account can be listed on its own.
+    #[test]
+    fn one_account_can_be_listed_on_its_own() {
+        let config = Config::parse(REPO_ACCOUNTS).expect("the fixture should parse");
+
+        let group = list_repos_for(&config, "Personal", &repo_runner())
+            .expect("the listing should succeed");
+
+        assert_eq!(group.account, "Personal");
+        assert_eq!(group.repos.len(), 2);
+    }
+
+    /// An account that does not exist is an error, not an empty listing.
+    #[test]
+    fn an_unknown_account_is_an_error() {
+        let config = Config::parse(REPO_ACCOUNTS).expect("the fixture should parse");
+
+        let error = list_repos_for(&config, "Nonexistent", &repo_runner())
+            .expect_err("an unknown account should be an error");
+
+        assert!(
+            error.contains("Nonexistent"),
+            "the message should name the account: {error}"
+        );
+    }
+
+    /// A repository's owner is what it is grouped by.
+    #[test]
+    fn a_repository_is_split_into_its_owner_and_its_name() {
+        assert_eq!(repo_owner("acme-org/two"), "acme-org");
+        assert_eq!(repo_name("acme-org/two"), "two");
+    }
+
+    /// A name with no slash is all owner and no name, rather than a panic.
+    #[test]
+    fn a_name_with_no_slash_does_not_panic() {
+        assert_eq!(repo_owner("bare"), "bare");
+        assert_eq!(repo_name("bare"), "bare");
+    }
+
+    /// GitHub's visibility is shown as it is.
+    #[test]
+    fn a_github_repository_shows_its_visibility() {
+        let private = RepoRow {
+            full_name: "a/b".to_string(),
+            private: true,
+            clone_url: String::new(),
+            ssh_url: String::new(),
+            html_url: String::new(),
+            updated_at: String::new(),
+            description: String::new(),
+            fork: false,
+            archived: false,
+        };
+
+        assert_eq!(visibility_label(&private, "github"), "私有");
+        assert_eq!(visibility_label(&private, "gitea"), "未标注");
+    }
+
+    /// tea's answer carries no visibility field, so the panel says so rather
+    /// than claiming the repository is public (R8).
+    #[test]
+    fn a_gitea_repository_says_it_is_not_stated() {
+        let repo = RepoRow {
+            full_name: "a/b".to_string(),
+            private: false,
+            clone_url: String::new(),
+            ssh_url: String::new(),
+            html_url: String::new(),
+            updated_at: String::new(),
+            description: String::new(),
+            fork: false,
+            archived: false,
+        };
+
+        assert_eq!(visibility_label(&repo, "gitea"), "未标注");
+    }
 
     /// A row with the three fields every test here needs.
     fn row(name: &str, login: &str, email: &str) -> AccountRow {

@@ -70,9 +70,9 @@ still *builds* elsewhere.
 ### The GUI: `gitwho-gui`
 
 The repo has a second entry point: a CPUI (pure-CPU rendering, no GPU
-context) desktop app in `gitwho-gui/`, with three panels -- accounts,
-resolution, doctor. Its interface is in Chinese; the CLI's is in English, and
-that difference is deliberate.
+context) desktop app in `gitwho-gui/`, with four panels -- accounts,
+resolution, repositories, doctor. Its interface is in Chinese; the CLI's is
+in English, and that difference is deliberate.
 
 It is a **local tool**: not published, not in the dist release matrix, and
 verified on macOS only. Its domain logic calls the `gitwho` library rather
@@ -219,7 +219,7 @@ Choices worth not re-litigating:
 ## Checks before calling anything done
 
 ```sh
-cargo test                              # 280 pass, 0 ignored
+cargo test                              # 295 pass, 0 ignored
 cargo clippy --all-targets -- -D warnings
 gitwho doctor                           # read-only; exits non-zero on problems
 ```
