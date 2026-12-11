@@ -1,6 +1,7 @@
 //! The read-only history panel: virtual graph rows and a selected commit.
 
-// The private panel is wired into the app in Task 5 of the history plan.
+// `loaded()` and `open_error()` exist for the app's tests, so a non-test
+// build sees them as dead code.
 #![allow(dead_code)]
 
 use std::path::{Path as RepoPath, PathBuf};

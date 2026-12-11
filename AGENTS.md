@@ -32,7 +32,7 @@ gitwho doctor                               # 只读集成检查，问题则非�
 - 启动：`cargo run -p gitwho-gui`。四个面板 账号 / 解析 / 仓库 / 诊断，**界面是中文**（与 CLI 的英文输出不同，这是刻意的）。诊断面板只读（R12）。
 - **框架是 CPUI 0.2.0**（`cpui` + `cpui-icons`，版本精确 pin）：纯 CPU 渲染、无 GPU context、**不需要 Xcode Metal toolchain**。immediate-mode —— `App::ui` 每帧重建界面，控件**返回结果**（`.clicked()`）而不是回调，别照 GPUI 的 `on_click` 写法套。
 - **只做 macOS**。CPUI 本身支持 Windows/Linux，但本项目不承诺、不验证、CI 也不测（Linux 侧要 wayland/x11 系统库）。
-- 测试全部离屏：`Context::new(Theme)` + `Offscreen::new(w,h,scale)` + `ctx.frame(&mut target, &mut app)`，不开窗口；`cargo test -p gitwho-gui`（188 个）。面板不是 `App`，测试要用一个小 wrapper 宿主它（照 `accounts_view.rs` 的 `App` 结构）。
+- 测试全部离屏：`Context::new(Theme)` + `Offscreen::new(w,h,scale)` + `ctx.frame(&mut target, &mut app)`，不开窗口；`cargo test -p gitwho-gui`。面板不是 `App`，测试要用一个小 wrapper 宿主它（照 `accounts_view.rs` 的 `App` 结构）。
 - 体积：release 约 7.9MB（GPUI 版是 12MB）。
 - **改 accounts.toml 必须走 `toml_edit` 且保留 decor**：`Table::insert` 会删掉字段上方的注释和行内注释（decor 是注释的载体）。正确做法是原地改 `Item::Value` 并把旧 decor 搬过去。写测试要断言**字段级**注释还在，只断言块注释会给假信心。
 - **区分"键不存在"和"键为空数组"**：lib 的 `Account.match_patterns`/`paths` 是 `Vec<String> + serde(default)`，解析后两者无法区分——GUI 自己的行类型要用 `Option<Vec<String>>`，否则保存会给从未有过 `match` 的账号凭空写入 `match = []`。

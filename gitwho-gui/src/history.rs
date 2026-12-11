@@ -455,6 +455,89 @@ mod tests {
         assert_eq!(history.commits[0].subject, "signed fixture");
     }
 
+    /// A signed commit's verifier must not reach the diff pane: the same
+    /// configuration that `load` ignores reaches `git show` too, and its
+    /// diagnostics go to stdout, where the pane would read them as diff
+    /// lines (R8). The fixture is the one the load test uses: git itself as
+    /// a failing verifier, so no GnuPG is needed.
+    #[test]
+    fn show_detail_ignores_signature_display_configuration() {
+        let dir = repository();
+        std::fs::write(dir.path().join("f.txt"), "signed content\n").expect("write file");
+        let blob = git(dir.path(), &["hash-object", "-w", "f.txt"]);
+        let tree = {
+            use std::io::Write;
+            use std::process::{Command, Stdio};
+            let mut child = Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(["mktree"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("git mktree runs");
+            child
+                .stdin
+                .as_mut()
+                .expect("mktree takes stdin")
+                .write_all(format!("100644 blob {blob}\tf.txt\n").as_bytes())
+                .expect("write the tree entry");
+            let out = child.wait_with_output().expect("mktree finishes");
+            assert!(out.status.success(), "mktree failed");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let object = dir.path().join(".git/signed-commit");
+        std::fs::write(
+            &object,
+            format!(
+                "tree {tree}\nauthor acme-author <acme-author@example.com> 1730000000 +0000\n\
+                 committer acme-author <acme-author@example.com> 1730000000 +0000\n\
+                 gpgsig -----BEGIN PGP SIGNATURE-----\n invalid\n -----END PGP SIGNATURE-----\n\n\
+                 signed fixture\n"
+            ),
+        )
+        .expect("write signed commit fixture");
+        let hash = git(
+            dir.path(),
+            &[
+                "hash-object",
+                "-t",
+                "commit",
+                "-w",
+                object.to_str().unwrap(),
+            ],
+        );
+        git(dir.path(), &["update-ref", "refs/heads/main", &hash]);
+        git(dir.path(), &["config", "log.showSignature", "true"]);
+        git(dir.path(), &["config", "gpg.format", "openpgp"]);
+        // 用已有的 git 充当失败的验证器，产生验证诊断而无需安装 GnuPG。
+        git(dir.path(), &["config", "gpg.openpgp.program", "git"]);
+
+        let commit = Commit {
+            hash: hash.clone(),
+            parents: Vec::new(),
+            author: "acme-author".to_string(),
+            date: "2025-10-27T00:00:00Z".to_string(),
+            subject: "signed fixture".to_string(),
+            refs: Vec::new(),
+        };
+        let detail = show_detail(dir.path(), &commit);
+
+        assert!(!detail.merge);
+        assert!(
+            detail.diff.iter().any(|line| line.kind == DiffKind::Add),
+            "the fixture's own diff must still be there"
+        );
+        assert!(
+            !detail
+                .diff
+                .iter()
+                .any(|line| line.text.to_lowercase().contains("gpg")),
+            "no verifier output may reach the diff pane: {:?}",
+            detail.diff
+        );
+    }
+
     #[test]
     fn load_a_non_repository_says_so() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -609,7 +692,18 @@ pub fn show_detail(repo: &Path, commit: &Commit) -> CommitDetail {
             .diff
             .push(detail_error("读取改动文件失败；请确认 Git 和仓库仍然可用")),
     }
-    match detail_output(repo, &["show", "--pretty=format:", &commit.hash]) {
+    // `log.showSignature` reaches `git show` too, and a verifier's
+    // diagnostics go to stdout -- pasted into the diff they would read as
+    // context lines, a wrong-and-quiet pane (R8).
+    match detail_output(
+        repo,
+        &[
+            "show",
+            "--no-show-signature",
+            "--pretty=format:",
+            &commit.hash,
+        ],
+    ) {
         Ok(patch) => detail.diff.extend(patch.lines().map(|text| {
             let kind = if text.starts_with("Binary files") {
                 DiffKind::Meta
