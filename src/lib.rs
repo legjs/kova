@@ -9,6 +9,7 @@ pub mod mcp;
 pub mod paths;
 pub mod provider;
 pub mod publish;
+pub mod repos;
 pub mod resolve;
 pub mod shim;
 pub mod sources;

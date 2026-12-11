@@ -43,6 +43,19 @@ pub trait Runner {
         args: &[&str],
         input: &str,
     ) -> std::io::Result<Option<Captured>>;
+
+    /// Run with `env` set and every managed variable cleared.
+    ///
+    /// This is how a command is given exactly one account's credentials: the
+    /// variables the account's provider reads are set, and every other one
+    /// gitwho manages is removed first, so a token the shell exported cannot
+    /// stand in for the login that was asked for (R11).
+    fn run_with_env(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &std::collections::BTreeMap<String, String>,
+    ) -> std::io::Result<Option<Captured>>;
 }
 
 /// Set in the environment of every command [`ProcessRunner`] starts.
@@ -172,7 +185,7 @@ fn is_executable(path: &std::path::Path) -> bool {
 
 impl Runner for ProcessRunner {
     fn run(&self, program: &str, args: &[&str]) -> std::io::Result<Option<Captured>> {
-        self.spawn(program, args, None)
+        self.spawn(program, args, None, None)
     }
 
     fn run_input(
@@ -181,7 +194,16 @@ impl Runner for ProcessRunner {
         args: &[&str],
         input: &str,
     ) -> std::io::Result<Option<Captured>> {
-        self.spawn(program, args, Some(input))
+        self.spawn(program, args, Some(input), None)
+    }
+
+    fn run_with_env(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &std::collections::BTreeMap<String, String>,
+    ) -> std::io::Result<Option<Captured>> {
+        self.spawn(program, args, None, Some(env))
     }
 }
 
@@ -191,6 +213,7 @@ impl ProcessRunner {
         program: &str,
         args: &[&str],
         input: Option<&str>,
+        env: Option<&std::collections::BTreeMap<String, String>>,
     ) -> std::io::Result<Option<Captured>> {
         use std::io::Write;
         use std::process::Stdio;
@@ -202,6 +225,14 @@ impl ProcessRunner {
         let mut command = std::process::Command::new(&resolved);
         for name in &self.clearing {
             command.env_remove(name);
+        }
+        // The account's own variables are set after the clearing, so a
+        // variable the account declares survives the removal of every other
+        // provider's.
+        if let Some(env) = env {
+            for (name, value) in env {
+                command.env(name, value);
+            }
         }
         command.env(FETCHING_TOKEN, "1");
         command
@@ -243,11 +274,32 @@ impl ProcessRunner {
 /// the real tool installed and logged in. Shipped alongside the real runner
 /// rather than confined to `tests/`: a fake that lives in the library is one
 /// the library's own contract is tested against.
+/// One invocation, with the environment it was given.
+///
+/// The environment is kept whole rather than only the variable that
+/// mattered, so a test can assert that another provider's variable is
+/// *absent* -- which is the point of clearing them (R11).
+pub type CallWithEnv = (
+    String,
+    Option<String>,
+    std::collections::BTreeMap<String, String>,
+);
+
 pub struct MapRunner {
     replies: std::collections::HashMap<String, Captured>,
+    /// Answers keyed by the command *and* the value of one environment
+    /// variable.
+    ///
+    /// Needed because two accounts of the same provider run the same command
+    /// with the same arguments: `gh api /user/repos` is one command line
+    /// whatever account is asking. The token is what tells them apart, so an
+    /// answer may be keyed by it.
+    env_replies: std::collections::HashMap<String, Captured>,
     /// Programs to report as absent from `PATH`.
     missing: std::collections::HashSet<String>,
     calls: std::cell::RefCell<Vec<(String, Option<String>)>>,
+    /// Every invocation, with the environment it was given.
+    calls_with_env: std::cell::RefCell<Vec<CallWithEnv>>,
 }
 
 impl MapRunner {
@@ -255,9 +307,29 @@ impl MapRunner {
     pub fn new(replies: std::collections::HashMap<String, Captured>) -> Self {
         Self {
             replies,
+            env_replies: Default::default(),
             missing: std::collections::HashSet::new(),
             calls: Default::default(),
+            calls_with_env: Default::default(),
         }
+    }
+
+    /// Answer a command by the value of one environment variable.
+    ///
+    /// The key is the command, the variable's name and its value. Used where
+    /// the same command line means different things depending on which
+    /// account's token it carries.
+    pub fn with_env(
+        mut self,
+        program: &str,
+        args: &[&str],
+        variable: &str,
+        value: &str,
+        reply: Captured,
+    ) -> Self {
+        self.env_replies
+            .insert(Self::env_key(program, args, variable, value), reply);
+        self
     }
 
     /// Report `program` as not installed.
@@ -276,9 +348,20 @@ impl MapRunner {
         key
     }
 
+    /// The key an answer is filed under when it depends on an environment
+    /// variable's value.
+    pub fn env_key(program: &str, args: &[&str], variable: &str, value: &str) -> String {
+        format!("{} | {variable}={value}", Self::key(program, args))
+    }
+
     /// Every invocation so far, as its key and what it was given on stdin.
     pub fn calls(&self) -> Vec<(String, Option<String>)> {
         self.calls.borrow().clone()
+    }
+
+    /// Every invocation so far, with the environment it was given.
+    pub fn calls_with_env(&self) -> Vec<CallWithEnv> {
+        self.calls_with_env.borrow().clone()
     }
 
     fn answer(
@@ -286,13 +369,35 @@ impl MapRunner {
         program: &str,
         args: &[&str],
         input: Option<&str>,
+        env: Option<&std::collections::BTreeMap<String, String>>,
     ) -> std::io::Result<Option<Captured>> {
         self.calls
             .borrow_mut()
             .push((Self::key(program, args), input.map(String::from)));
+        self.calls_with_env.borrow_mut().push((
+            Self::key(program, args),
+            input.map(String::from),
+            env.cloned().unwrap_or_default(),
+        ));
 
         if self.missing.contains(program) {
             return Ok(None);
+        }
+
+        // An answer that depends on the environment is looked up first: the
+        // same command line means different things depending on which
+        // account's token it carries.
+        if let Some(env) = env {
+            for (name, value) in env {
+                let key = Self::env_key(program, args, name, value);
+                if let Some(reply) = self.env_replies.get(&key) {
+                    return Ok(Some(Captured {
+                        success: reply.success,
+                        stdout: reply.stdout.clone(),
+                        stderr: reply.stderr.clone(),
+                    }));
+                }
+            }
         }
 
         // An unlisted command is a failure rather than a default success: a
@@ -315,7 +420,7 @@ impl MapRunner {
 
 impl Runner for MapRunner {
     fn run(&self, program: &str, args: &[&str]) -> std::io::Result<Option<Captured>> {
-        self.answer(program, args, None)
+        self.answer(program, args, None, None)
     }
 
     fn run_input(
@@ -324,7 +429,16 @@ impl Runner for MapRunner {
         args: &[&str],
         input: &str,
     ) -> std::io::Result<Option<Captured>> {
-        self.answer(program, args, Some(input))
+        self.answer(program, args, Some(input), None)
+    }
+
+    fn run_with_env(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &std::collections::BTreeMap<String, String>,
+    ) -> std::io::Result<Option<Captured>> {
+        self.answer(program, args, None, Some(env))
     }
 }
 

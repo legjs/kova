@@ -11,6 +11,7 @@ use gitwho::config::Config;
 use gitwho::credential::{respond, Request};
 use gitwho::exec::{plan_cleared, plan_env};
 use gitwho::publish::Transport;
+use gitwho::repos::{self, Listed};
 use gitwho::resolve::{resolve_repo, Reason};
 use gitwho::sources::ProcessRunner;
 
@@ -167,6 +168,20 @@ enum Command {
         quiet: bool,
     },
 
+    /// List the repositories each account can reach.
+    ///
+    /// Each account is asked with its own token, one process at a time, so
+    /// nothing global is changed and no token outlives its own listing.
+    Repos {
+        /// List only this account's repositories. `gitwho accounts` lists the
+        /// names.
+        #[arg(long)]
+        account: Option<String>,
+        /// Print the repositories as JSON, for a script to read.
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Work with accounts.toml.
     Config {
         #[command(subcommand)]
@@ -283,6 +298,13 @@ fn main() -> ExitCode {
         },
         Command::Accounts { quiet } => match accounts(quiet) {
             Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("gitwho: {message}");
+                ExitCode::FAILURE
+            }
+        },
+        Command::Repos { account, json } => match repos(account.as_deref(), json) {
+            Ok(code) => code,
             Err(message) => {
                 eprintln!("gitwho: {message}");
                 ExitCode::FAILURE
@@ -823,6 +845,185 @@ fn accounts(quiet: bool) -> Result<(), String> {
         println!("{}", line(row, account.name == config.defaults.account));
     }
     Ok(())
+}
+
+/// List the repositories each account can reach.
+///
+/// Each account is asked with its own token, in its own process, so nothing
+/// global is changed and no token outlives its own listing (R9). One account
+/// failing does not stop the others: the failure is reported and the rest are
+/// still listed, because a machine with one broken login is a machine with
+/// working ones too.
+fn repos(account_name: Option<&str>, json: bool) -> Result<ExitCode, String> {
+    let path = config_path()?;
+    let config = Config::load(&path).map_err(|e| e.to_string())?;
+
+    let wanted: Vec<&gitwho::config::Account> = match account_name {
+        Some(name) => vec![config
+            .account(name)
+            .ok_or_else(|| format!("no account named {name:?}; `gitwho accounts` lists them"))?],
+        None => config.accounts.iter().collect(),
+    };
+
+    if wanted.is_empty() {
+        eprintln!("gitwho: no accounts in {}", path.display());
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let runner = runner();
+    let mut listed: Vec<Listed> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+
+    for account in wanted {
+        match repos::list(account, &runner) {
+            Ok(result) => listed.push(result),
+            Err(e) => failures.push(e.to_string()),
+        }
+    }
+
+    if json {
+        print_repos_json(&listed);
+    } else {
+        print_repos_table(&listed);
+    }
+
+    // A failure is reported after the listing, so the repositories that were
+    // listed are still shown. The exit code says one account could not be
+    // reached, which a script needs to know.
+    for failure in &failures {
+        eprintln!("gitwho: {failure}");
+    }
+
+    Ok(if failures.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+/// The repositories, as JSON.
+///
+/// One array of objects, each carrying the account it belongs to -- a
+/// repository belongs to an account here, and a script that reads this has to
+/// know which.
+fn print_repos_json(listed: &[Listed]) {
+    let mut out = String::from("[\n");
+    let mut first = true;
+
+    for group in listed {
+        for repo in &group.repos {
+            if !first {
+                out.push_str(",\n");
+            }
+            first = false;
+
+            out.push_str("  {");
+            out.push_str(&format!("\"account\": {}, ", json_string(&group.account)));
+            out.push_str(&format!("\"name\": {}, ", json_string(&repo.full_name)));
+            out.push_str(&format!("\"private\": {}, ", repo.private));
+            out.push_str(&format!(
+                "\"clone_url\": {}, ",
+                json_string(&repo.clone_url)
+            ));
+            out.push_str(&format!("\"ssh_url\": {}, ", json_string(&repo.ssh_url)));
+            out.push_str(&format!("\"html_url\": {}, ", json_string(&repo.html_url)));
+            out.push_str(&format!(
+                "\"updated_at\": {}, ",
+                json_string(&repo.updated_at)
+            ));
+            out.push_str(&format!(
+                "\"description\": {}, ",
+                json_string(&repo.description)
+            ));
+            out.push_str(&format!("\"fork\": {}, ", repo.fork));
+            out.push_str(&format!("\"archived\": {}", repo.archived));
+            out.push('}');
+        }
+    }
+
+    if !first {
+        out.push('\n');
+    }
+    out.push_str("]\n");
+    println!("{}", out.trim_end());
+}
+
+/// A JSON string, quoted and escaped.
+///
+/// Hand-written rather than through `serde_json`, because the value is
+/// already a string and a hand-rolled quote is four lines where the
+/// dependency is a crate.
+fn json_string(value: &str) -> String {
+    let mut out = String::from("\"");
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The repositories, as a table.
+///
+/// One row per repository, the account it belongs to first -- the account is
+/// the thing a multi-account user is looking for, and a repository named
+/// "api" under two accounts is two different repositories.
+fn print_repos_table(listed: &[Listed]) {
+    if listed.is_empty() {
+        return;
+    }
+
+    let mut rows: Vec<[&str; 5]> = Vec::new();
+    for group in listed {
+        for repo in &group.repos {
+            rows.push([
+                &group.account,
+                &repo.full_name,
+                if repo.private { "private" } else { "public" },
+                &repo.updated_at,
+                &repo.clone_url,
+            ]);
+        }
+    }
+
+    if rows.is_empty() {
+        // Nothing was listed, and saying so is better than printing a header
+        // over no rows.
+        let names: Vec<&str> = listed.iter().map(|g| g.account.as_str()).collect();
+        println!("no repositories for {}", names.join(", "));
+        return;
+    }
+
+    let header = ["ACCOUNT", "REPOSITORY", "VISIBILITY", "UPDATED", "CLONE"];
+    let widths: Vec<usize> = (0..header.len())
+        .map(|col| {
+            std::iter::once(&header)
+                .chain(&rows)
+                .map(|row| row[col].chars().count())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+
+    let line = |row: &[&str; 5]| {
+        let mut out = String::new();
+        for (cell, width) in row.iter().zip(&widths) {
+            out.push_str(&format!("{cell:<width$}  "));
+        }
+        out.trim_end().to_string()
+    };
+
+    println!("{}", line(&header));
+    for row in &rows {
+        println!("{}", line(row));
+    }
 }
 
 fn config_edit() -> Result<ExitCode, String> {
