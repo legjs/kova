@@ -125,20 +125,101 @@ fn a_name_that_already_has_an_extension_is_looked_up_as_given() {
 /// Another characterisation guard, and the one worth keeping: skipping the shim
 /// directory is what stops a generated shim from finding itself and recursing
 /// forever.
+#[cfg(unix)]
 #[test]
 fn find_real_binary_still_ignores_the_shim_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
     let dir = tempfile::tempdir().unwrap();
     let shim_dir = dir.path().join("shims");
     std::fs::create_dir(&shim_dir).unwrap();
-    std::fs::write(shim_dir.join("gh"), b"#!/bin/sh\n").unwrap();
     let real_dir = dir.path().join("real");
     std::fs::create_dir(&real_dir).unwrap();
-    std::fs::write(real_dir.join("gh"), b"#!/bin/sh\n").unwrap();
+
+    // Both are executable, so the only thing that can decide between them
+    // is the shim directory being skipped -- which is what this test is
+    // about. The executable bit is checked by the tests above.
+    for dir in [&shim_dir, &real_dir] {
+        let file = dir.join("gh");
+        std::fs::write(&file, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
 
     let path_var = format!("{}:{}", shim_dir.display(), real_dir.display());
     let found = find_real_binary("gh", &shim_dir, &path_var, ShimTarget::Posix);
 
     assert_eq!(found.as_deref(), Some(real_dir.join("gh").as_path()));
+}
+
+/// A file that is not executable is not a binary to wrap.
+///
+/// The `PATH` lookup a shell does checks the executable bit, and a file
+/// without it is skipped -- the shell moves on to the next directory. gitwho
+/// used to check only that the path was a file, so it would pick a
+/// non-executable file, bake it into the shim, and every command through
+/// that shim would fail with "Permission denied" (R8).
+///
+/// This was found on a machine where `~/.local/bin/env` is not executable
+/// and sits early on `PATH`: the test suite failed there and passed
+/// everywhere else, because the file was the machine's own doing.
+#[cfg(unix)]
+#[test]
+fn a_file_that_is_not_executable_is_not_found() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let real_dir = dir.path().join("bin");
+    std::fs::create_dir_all(&real_dir).unwrap();
+
+    let real = real_dir.join("gh");
+    std::fs::write(&real, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let shim_dir = dir.path().join("shims");
+    std::fs::create_dir_all(&shim_dir).unwrap();
+
+    let path_var = real_dir.display().to_string();
+
+    assert!(
+        find_real_binary("gh", &shim_dir, &path_var, ShimTarget::Posix).is_none(),
+        "a file without the executable bit must not be found"
+    );
+}
+
+/// The first *executable* file is found, and one that is not is skipped.
+///
+/// The order matters: a shell tries each directory in turn and skips what it
+/// cannot run, so the first runnable file is the one a command resolves to.
+#[cfg(unix)]
+#[test]
+fn an_unexecutable_file_is_skipped_for_the_next_one() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+
+    let first_dir = dir.path().join("first");
+    let second_dir = dir.path().join("second");
+    std::fs::create_dir_all(&first_dir).unwrap();
+    std::fs::create_dir_all(&second_dir).unwrap();
+
+    let blocked = first_dir.join("gh");
+    std::fs::write(&blocked, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let runnable = second_dir.join("gh");
+    std::fs::write(&runnable, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&runnable, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let shim_dir = dir.path().join("shims");
+    std::fs::create_dir_all(&shim_dir).unwrap();
+
+    let path_var = format!("{}:{}", first_dir.display(), second_dir.display());
+
+    assert_eq!(
+        find_real_binary("gh", &shim_dir, &path_var, ShimTarget::Posix).as_deref(),
+        Some(runnable.as_path()),
+        "the executable one must be found"
+    );
 }
 
 /// A re-run that reports "wrote" for a file it did not change makes the report

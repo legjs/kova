@@ -185,6 +185,12 @@ pub fn shim_script(name: &str, gitwho: &str, real: &str, target: ShimTarget) -> 
 ///
 /// Skipping the shim directory is what stops a generated shim from finding
 /// itself and recursing forever.
+///
+/// A file that cannot be executed is skipped, the way a shell skips it: the
+/// executable bit is checked, not merely that the path is a file. A file
+/// without it would otherwise be baked into the shim, and every command
+/// through that shim would fail with "Permission denied" -- a working shim
+/// that cannot run anything (R8).
 pub fn find_real_binary(
     name: &str,
     shim_dir: &Path,
@@ -205,7 +211,40 @@ pub fn find_real_binary(
                 .map(|candidate| dir.join(candidate))
                 .collect::<Vec<_>>()
         })
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| is_executable(candidate, target))
+}
+
+/// Whether a path is a file that can be run.
+///
+/// The answer depends on the **target**, not on the host: a `gh.exe` on
+/// windows is runnable whatever its mode bits say, and there are no mode
+/// bits to say. Checking the host's rules would make the windows lookup
+/// unreachable from a test run on unix -- and a rule nothing can reach is a
+/// rule that gets documented as working while nothing checks it (R8).
+fn is_executable(path: &Path, target: ShimTarget) -> bool {
+    match target {
+        // Windows decides by the extension, and the caller has already
+        // looked for the names windows would try. The file being there is
+        // as much as can be checked.
+        ShimTarget::Windows => path.is_file(),
+        ShimTarget::Posix => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+
+                std::fs::metadata(path)
+                    .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                    .unwrap_or(false)
+            }
+            // Without mode bits to consult, being a file is as much as can be
+            // checked here. This branch has never run -- see the note on
+            // Windows in CLAUDE.md.
+            #[cfg(not(unix))]
+            {
+                path.is_file()
+            }
+        }
+    }
 }
 
 /// The file names a bare command could be on this target, in the order the
