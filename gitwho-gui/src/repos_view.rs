@@ -27,9 +27,6 @@ use cpui::{IconName, Theme, Ui};
 use crate::model::{self, RepoGroup, ReposState};
 use crate::widgets;
 
-/// The width of the account column, in logical pixels.
-const ACCOUNTS_WIDTH: f32 = 236.0;
-
 /// The repos panel's state.
 ///
 /// The listing is not held here: it is fetched when the user asks for it and
@@ -91,14 +88,21 @@ pub fn render(
     ui.column().w_fill().h_fill().gap(14).children(|ui| {
         render_toolbar(ui, view, config_file);
 
-        // The two columns. The account column is fixed, so the repository
-        // column keeps its shape while the accounts are being picked over.
-        ui.row().w_fill().h_fill().gap(14).children(|ui| {
-            render_accounts(ui, view, &theme);
-            if let Some(path) = render_repositories(ui, view, &theme) {
-                opened = Some(path);
-            }
-        });
+        // The accounts that could not be listed are said above the list.
+        // A panel that showed only the ones that worked would look like the
+        // others do not exist, and a silent account is the failure this
+        // project exists to prevent (R8).
+        for (account, message) in &view.state.failures {
+            ui.alert(format!(
+                "{account}：{}",
+                crate::messages::repos_error(message)
+            ))
+            .danger();
+        }
+
+        if let Some(path) = render_repositories(ui, view, &theme) {
+            opened = Some(path);
+        }
     });
 
     opened
@@ -118,6 +122,27 @@ fn render_toolbar(ui: &mut Ui<'_>, view: &mut ReposView, config_file: Option<&Pa
             if view.show_local {
                 ui.badge(format!("{cloned} 个已 clone"))
                     .tone(cpui::Tone::Success);
+            }
+
+            // The account whose repositories are listed, picked here
+            // rather than in a second sidebar: a sidebar inside the nav's
+            // sidebar is a second place to look for the same choice.
+            if !view.state.groups.is_empty() {
+                let options: Vec<(String, String)> = view
+                    .state
+                    .groups
+                    .iter()
+                    .map(|g| (g.account.clone(), g.account.clone()))
+                    .collect();
+                let mut chosen = view
+                    .selected
+                    .clone()
+                    .or_else(|| options.first().map(|(value, _)| value.clone()))
+                    .unwrap_or_default();
+                let picked = ui.combobox(&mut chosen, &options).w(200.0);
+                if picked.changed() && options.iter().any(|(value, _)| *value == chosen) {
+                    view.selected = Some(chosen);
+                }
             }
         }
 
@@ -174,98 +199,6 @@ fn counts(state: &ReposState) -> (usize, usize, usize) {
         .filter(|r| r.local_path.is_some())
         .count();
     (accounts, repos, cloned)
-}
-
-/// The account column: one card per account, the selected one marked.
-fn render_accounts(ui: &mut Ui<'_>, view: &mut ReposView, theme: &Theme) {
-    // The account column scrolls: an account a user cannot reach is an
-    // account they cannot pick, and a column that overflows hides exactly
-    // that (R8).
-    ui.scroll()
-        .w(ACCOUNTS_WIDTH)
-        .h_fill()
-        .gap(8)
-        .children(|ui| {
-            ui.text("账号").font_medium();
-            ui.text("选择要浏览的账号").muted().text_sm();
-
-            if !view.state.listed {
-                ui.text("还没有列出仓库").muted().text_sm();
-                return;
-            }
-
-            // The accounts that could not be listed are shown too. A column that
-            // showed only the ones that worked would look like the others do not
-            // exist, and a silent account is the failure this project exists to
-            // prevent (R8).
-            for (account, message) in &view.state.failures {
-                ui.column()
-                    .w_fill()
-                    .gap(2)
-                    .px(10)
-                    .py(8)
-                    .rounded(theme.radius)
-                    .bg(theme.background.alpha(0.0))
-                    .border(1.0, theme.danger)
-                    .children(|ui| {
-                        ui.row().w_fill().gap(6).items_center().children(|ui| {
-                            widgets::square(ui, theme.danger);
-                            ui.text(account.clone()).font_medium();
-                        });
-                        ui.text(crate::messages::repos_error(message))
-                            .muted()
-                            .text_sm();
-                    });
-            }
-
-            for group in &view.state.groups {
-                let selected = view.selected.as_deref() == Some(group.account.as_str())
-                    || (view.selected.is_none() && view.state.groups.len() == 1);
-
-                let colour = crate::theme::account_color(&group.account);
-                let cloned = group
-                    .repos
-                    .iter()
-                    .filter(|r| r.local_path.is_some())
-                    .count();
-                let count = group.repos.len();
-                let name = group.account.clone();
-
-                let (_, clicked) = ui
-                    .row()
-                    .w_fill()
-                    .gap(8)
-                    .px(10)
-                    .py(8)
-                    .rounded(theme.radius)
-                    .bg(if selected {
-                        theme.surface
-                    } else {
-                        theme.background.alpha(0.0)
-                    })
-                    .border(1.0, if selected { colour } else { theme.border })
-                    .children_with_response(|ui| {
-                        widgets::dot(ui, colour);
-                        ui.column().w_fill().gap(1).children(|ui| {
-                            ui.text(name.clone()).font_medium();
-                            ui.text(format!(
-                                "{count} 个仓库{}",
-                                if cloned > 0 {
-                                    format!(" · {cloned} 个已 clone")
-                                } else {
-                                    String::new()
-                                }
-                            ))
-                            .muted()
-                            .text_sm();
-                        });
-                    });
-
-                if clicked.clicked() {
-                    view.selected = Some(name);
-                }
-            }
-        });
 }
 
 /// The repository column: the selected account's repositories, by owner.
@@ -377,6 +310,7 @@ fn render_repo(
         .bg(theme.surface)
         .border(1.0, theme.border)
         .rounded(theme.radius)
+        .hover(|s| s.bg(theme.muted))
         .children(|ui| {
             ui.row().w_fill().gap(8).items_center().children(|ui| {
                 ui.icon(IconName::FileGit);
@@ -561,34 +495,6 @@ mod tests {
         assert!(
             after < before - 100.0,
             "the wheel must scroll the repository column: {before} -> {after}"
-        );
-    }
-
-    /// The account column scrolls for the same reason.
-    #[test]
-    fn the_account_column_scrolls() {
-        let mut ctx = Context::new(Theme::light());
-        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
-        let mut view = many_repos(3);
-        for i in 0..30 {
-            view.state.groups.push(model::RepoGroup {
-                account: format!("account-{i}"),
-                provider: "github".to_string(),
-                repos: Vec::new(),
-            });
-        }
-        let mut app = Host { view };
-        ctx.frame(&mut target, &mut app);
-
-        let before = text_top(&ctx, "account-20");
-        ctx.input.pointer = Some((120.0, 350.0));
-        ctx.input.scroll = 400.0;
-        ctx.frame(&mut target, &mut app);
-        let after = text_top(&ctx, "account-20");
-
-        assert!(
-            after < before - 100.0,
-            "the wheel must scroll the account column: {before} -> {after}"
         );
     }
 }

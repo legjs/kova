@@ -6,7 +6,7 @@
 
 use std::path::{Path as RepoPath, PathBuf};
 
-use cpui::{Color, FillRule, LineCap, Path, StrokeStyle, Ui};
+use cpui::{Color, FillRule, Key, LineCap, Path, StrokeStyle, Ui};
 
 use crate::history::{self, CommitDetail, DiffKind, History, MAX_COMMITS};
 
@@ -48,6 +48,26 @@ impl HistoryView {
     /// no history and shows the message instead.
     pub fn open_error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    /// Moves the selection by `step` rows, wrapping at the ends, and asks
+    /// the list to scroll it into view. The detail pane follows the
+    /// selection, so the keyboard walks the whole view.
+    pub fn move_selection(&mut self, step: isize) {
+        let Some(history) = &self.history else {
+            return;
+        };
+        let count = history.commits.len();
+        if count == 0 {
+            return;
+        }
+        let next = match self.selected {
+            Some(row) => (row as isize + step).rem_euclid(count as isize) as usize,
+            None if step > 0 => 0,
+            None => count - 1,
+        };
+        self.selected = Some(next);
+        self.jump = Some(next);
     }
 
     /// A panel with no repository open.
@@ -128,11 +148,13 @@ pub fn render(ui: &mut Ui<'_>, view: &mut HistoryView) -> HistorySignal {
                             .text_color(theme.warning);
                     }
                 }
-                let submitted = ui
+                let search = ui
                     .text_input(&mut view.query)
                     .placeholder("搜索提交、作者或哈希，回车跳到下一个")
                     .w_fill()
-                    .submitted();
+                    .response();
+                let search_focused = search.focused();
+                let submitted = search.submitted();
                 if submitted {
                     if let Some(row) = view.history.as_ref().and_then(|history| {
                         find_next(&view.query, view.selected.map_or(0, |row| row + 1), history)
@@ -140,6 +162,17 @@ pub fn render(ui: &mut Ui<'_>, view: &mut HistoryView) -> HistorySignal {
                         view.selected = Some(row);
                         view.jump = Some(row);
                     }
+                }
+
+                // The keys a macOS hand reaches for on a list: the arrows
+                // walk it, and Escape leaves by the same door it entered.
+                // The arrows yield to the search field -- a caret that jumps
+                // rows while someone is typing is a caret that lies.
+                if ui.key_pressed(Key::Escape) {
+                    signal = HistorySignal::Back;
+                } else if !search_focused && (ui.key_pressed(Key::Up) || ui.key_pressed(Key::Down))
+                {
+                    view.move_selection(if ui.key_pressed(Key::Down) { 1 } else { -1 });
                 }
             });
 
@@ -178,6 +211,13 @@ pub fn render(ui: &mut Ui<'_>, view: &mut HistoryView) -> HistorySignal {
                             theme.selection
                         } else {
                             Color::hex(0).alpha(0.0)
+                        })
+                        .hover(|s| {
+                            if view.selected != Some(row) {
+                                s.bg(theme.muted)
+                            } else {
+                                s
+                            }
                         })
                         .children_with_response(|ui| {
                             let width = history.lanes.min(MAX_LANES) as f32 * LANE_W + 12.0;
@@ -410,6 +450,35 @@ mod tests {
         assert_eq!(find_next("bcdef", 0, &history), None);
         assert_eq!(find_next("无匹配", 1, &history), None);
         assert_eq!(find_next("提交", 0, &history::layout(vec![])), None);
+    }
+
+    /// The arrows walk the list end to end and wrap; from nothing, Down
+    /// enters at the top and Up at the bottom. The jump is consumed by the
+    /// next frame, so the selection stays where it landed.
+    #[test]
+    fn move_selection_walks_and_wraps() {
+        let mut view = HistoryView::new();
+        view.history = Some(history::layout(vec![
+            commit("1", &[], "之一"),
+            commit("2", &[], "之二"),
+            commit("3", &[], "之三"),
+        ]));
+
+        view.move_selection(1);
+        assert_eq!(view.selected, Some(0), "Down enters at the top");
+        view.move_selection(1);
+        view.move_selection(1);
+        assert_eq!(view.selected, Some(2));
+
+        view.move_selection(1);
+        assert_eq!(view.selected, Some(0), "Down wraps past the end");
+
+        view.move_selection(-1);
+        assert_eq!(view.selected, Some(2), "Up wraps back to the end");
+
+        view.move_selection(-4);
+        view.move_selection(-1);
+        assert_eq!(view.selected, Some(0), "Up wraps past the top");
     }
 
     #[test]

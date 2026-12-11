@@ -119,9 +119,13 @@ impl App for GitwhoApp {
             render_title_bar(ui);
             ui.row().w_fill().h_fill().children(|ui| {
                 render_nav(ui, &mut self.page);
+                // Every panel sits in from the window's edges by the same
+                // margin: a panel that has to remember its own padding is a
+                // panel that eventually forgets it (R8).
                 ui.column()
                     .w_fill()
                     .h_fill()
+                    .p(16.0)
                     .children(|ui| match self.page {
                         Page::Accounts => {
                             accounts_view::render(ui, &mut self.accounts, self.path.as_deref());
