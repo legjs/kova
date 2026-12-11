@@ -76,4 +76,4 @@ gitwho doctor                               # 只读集成检查，问题则非�
 
 - 任务追踪用 `dex`/`dex-plan` skill，默认创建，无需被要求；`.dex/` 已 gitignore。
 - 多步改动前建议 `qgis_create_checkpoint` 不适用（那是别的工具）——此处等价物是 git/jj 本身，直接用。
-- CI 只跑 ubuntu + macos-14，`site/`（gitwho.cc 网站）变更被 paths-ignore 排除，不触发 Rust 矩阵。
+- CI 只跑 ubuntu + macos-14，另有 macos-14 的 GUI job（`gitwho-gui`）。

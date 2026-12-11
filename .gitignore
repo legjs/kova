@@ -1,3 +1,8 @@
+# macOS keeps a directory listing in every folder it visits. The Finder's
+# view settings live in it, and it changes on its own -- nothing in it
+# belongs in a repository.
+.DS_Store
+
 # Rust
 /target/
 # Not a typo: macOS excludes `*.noindex` from Spotlight, so a second build
@@ -13,6 +18,10 @@
 
 # Claude Code local (per-machine permissions, not shared)
 .claude/settings.local.json
+
+# The gitwho.cc website was removed from this repository. The path stays
+# ignored so a stale checkout -- or a stray `npm` run -- cannot put it back.
+/site/
 
 # Never commit resolved credentials or a real accounts file with values.
 # accounts.toml names variables only (R10) -- but a stray export dump must not
