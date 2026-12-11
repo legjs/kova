@@ -82,10 +82,13 @@ pub fn render(ui: &mut Ui<'_>, view: &mut ReposView, config_file: Option<&Path>)
             render_summary(ui, &view.state);
 
             for failure in &view.state.failures {
+                // The account is named once, here. The library's message
+                // carries its own name, and putting both on screen would say
+                // two different account names for one failure (R8).
                 ui.alert(format!(
                     "账号 {}：{}",
                     failure.0,
-                    crate::messages::config_error(&failure.1)
+                    crate::messages::repos_error(&failure.1)
                 ))
                 .danger();
             }

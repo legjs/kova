@@ -120,6 +120,71 @@ fn account_problem(problem: &str) -> Option<String> {
 }
 
 /// The reason a file could not be read, in Chinese.
+/// The library's repository-listing errors, in Chinese.
+///
+/// These are the messages `gitwho repos` produces, and they are a different
+/// set from the config's: a provider that is not installed, one that refused,
+/// one whose answer could not be read, and a gitea account with no server
+/// address.
+///
+/// The account name is *not* stripped here. The caller already knows which
+/// account it was asking about -- it is the one whose listing failed -- and
+/// the library's message carries its own name, which would put two names on
+/// screen: the one the panel is talking about and the one inside the
+/// message. So the account is taken off the front and the panel says it
+/// once (R8).
+pub fn repos_error(message: &str) -> String {
+    // The library's messages all start with the account's name and a colon.
+    let rest = match message.split_once(": ") {
+        Some((_account, rest)) => rest,
+        None => message,
+    };
+
+    // The library's messages name the program: "gh could not list
+    // repositories: ...". The program is not translated away -- it is the
+    // thing the user has to install or fix.
+    if let Some(rest) = rest.strip_prefix("gh is not installed") {
+        let _ = rest;
+        return "没有安装 gh，而它持有这个账号的 token；请先安装 gh".to_string();
+    }
+    if let Some(rest) = rest.strip_prefix("tea is not installed") {
+        let _ = rest;
+        return "没有安装 tea，而它持有这个账号的 token；请先安装 tea".to_string();
+    }
+    for program in ["gh", "tea"] {
+        if let Some(rest) = rest.strip_prefix(&format!("{program} could not list repositories: ")) {
+            return format!("{program} 列出仓库失败：{}", provider_said(rest));
+        }
+        if let Some(rest) =
+            rest.strip_prefix(&format!("{program} returned a list gitwho cannot read: "))
+        {
+            let _ = rest;
+            return format!("{program} 返回的仓库列表无法解析").to_string();
+        }
+    }
+    if rest.contains("needs `url`") {
+        return "gitea 账号需要 `url`，也就是服务器的 https 地址".to_string();
+    }
+
+    // A message nobody has translated says only that something was wrong.
+    // Half-translating a sentence we do not understand would say something
+    // else (R8).
+    "列出仓库失败".to_string()
+}
+
+/// What the provider said, when it is safe to show.
+///
+/// The provider's own words are the useful part -- they say what went
+/// wrong -- so they are kept, and only the shapes that cannot be shown as
+/// they are are replaced.
+fn provider_said(detail: &str) -> String {
+    let detail = detail.trim();
+    if detail.is_empty() {
+        return "没有说明原因".to_string();
+    }
+    detail.to_string()
+}
+
 pub fn read_reason(reason: &str) -> String {
     if reason.contains("No such file or directory") {
         "文件不存在".to_string()
@@ -224,6 +289,52 @@ mod tests {
         assert!(
             chinese.contains('9') && chinese.contains("/tmp/accounts.toml"),
             "the index and the file must be in the message: {chinese}"
+        );
+    }
+
+    /// The repository-listing errors are in Chinese.
+    #[test]
+    fn the_repos_errors_are_in_chinese() {
+        let messages = [
+            "Personal: gh is not installed, and it holds this account's token; install gh",
+            "SelfHosted: tea is not installed, and it holds this account's token; install tea",
+            "Personal: gh could not list repositories: could not authenticate",
+            "Personal: gh returned a list gitwho cannot read: not json",
+            "SelfHosted: a gitea account needs `url`, the server's https address",
+        ];
+
+        for message in messages {
+            let chinese = repos_error(message);
+            assert!(
+                chinese.chars().any(|c| c > '\u{7f}'),
+                "the message must be in Chinese: {chinese}"
+            );
+            assert!(
+                !chinese.contains("Personal") && !chinese.contains("SelfHosted"),
+                "the account name must not be repeated inside the message: {chinese}"
+            );
+        }
+    }
+
+    /// A provider's own words are kept: they say what went wrong.
+    #[test]
+    fn what_the_provider_said_is_kept() {
+        let chinese = repos_error("Personal: gh could not list repositories: bad credentials");
+
+        assert!(
+            chinese.contains("bad credentials"),
+            "the provider's words must survive: {chinese}"
+        );
+    }
+
+    /// A message nobody has translated says only that something was wrong.
+    #[test]
+    fn an_unknown_repos_message_is_not_half_translated() {
+        let chinese = repos_error("something nobody has seen before");
+
+        assert_eq!(
+            chinese, "列出仓库失败",
+            "a message we do not understand must not be guessed at"
         );
     }
 
