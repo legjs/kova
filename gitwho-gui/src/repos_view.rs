@@ -222,7 +222,7 @@ fn render_accounts(ui: &mut Ui<'_>, view: &mut ReposView, theme: &Theme) {
                 let selected = view.selected.as_deref() == Some(group.account.as_str())
                     || (view.selected.is_none() && view.state.groups.len() == 1);
 
-                let colour = widgets::provider_color(&group.provider, theme);
+                let colour = crate::theme::account_color(&group.account);
                 let cloned = group
                     .repos
                     .iter()
@@ -311,7 +311,7 @@ fn render_repositories(
     // open the history of.
     ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
         ui.row().w_fill().gap(8).items_center().children(|ui| {
-            widgets::dot(ui, widgets::provider_color(&group.provider, theme));
+            widgets::dot(ui, crate::theme::account_color(&group.account));
             ui.text(group.account.clone()).font_semibold();
             ui.badge(format!("{} 个仓库", group.repos.len()))
                 .tone(cpui::Tone::Accent);

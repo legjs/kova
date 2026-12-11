@@ -21,7 +21,7 @@
 
 use std::path::Path;
 
-use cpui::{Align, Theme, Ui};
+use cpui::{Align, Ui};
 
 use crate::model::{self, AccountRow, AccountsState, PatternError};
 
@@ -678,20 +678,6 @@ pub fn glob_reason(reason: &str) -> String {
     }
 }
 
-/// The colour of a provider's dot.
-///
-/// The colours are the theme's own, or the provider's own: a provider is a
-/// *semantic* choice, so its colour must mean the same thing in both themes.
-/// github is the purple it is everywhere else, gitea the green of its own
-/// logo, and an unknown provider the muted grey.
-fn provider_color(provider: &str, theme: &Theme) -> cpui::Color {
-    match provider {
-        "github" => cpui::Color::hex(0x6e40c9),
-        "gitea" => cpui::Color::hex(0x609926),
-        _ => theme.muted_foreground,
-    }
-}
-
 /// The panel, drawn into `ui`.
 ///
 /// The panel is drawn in two passes. The first declares the form's fields,
@@ -753,7 +739,7 @@ fn render_list(ui: &mut Ui<'_>, view: &mut AccountsView) {
         ui.column().w_fill().gap(4).children(|ui| {
             for (index, row) in rows {
                 let is_selected = selected == Some(index);
-                let dot = provider_color(&row.provider, &theme);
+                let dot = crate::theme::account_color(&row.name);
                 let accent = theme.accent;
                 // The selected row gets the prototype's light background and
                 // an accent-coloured left border. CPUI's `Style::border` is

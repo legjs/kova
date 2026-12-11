@@ -13,9 +13,9 @@ use crate::history::{self, CommitDetail, DiffKind, History, MAX_COMMITS};
 const LANE_W: f32 = 14.0;
 const ROW_H: f32 = 26.0;
 const MAX_LANES: usize = 18;
-const PALETTE: [u32; 8] = [
-    0x3b82f6, 0x22c55e, 0xf97316, 0xec4899, 0x14b8a6, 0xa855f7, 0xeab308, 0xef4444,
-];
+use crate::theme::LANE_PALETTE;
+
+const PALETTE: [u32; 8] = LANE_PALETTE;
 
 /// The navigation requested by this frame.
 pub enum HistorySignal {

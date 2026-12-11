@@ -60,20 +60,6 @@ pub fn square(ui: &mut Ui<'_>, color: Color) {
     });
 }
 
-/// The colour of a provider.
-///
-/// GitHub's and Gitea's own colours, so a provider is recognisable before
-/// its name is read. A provider that is neither takes the theme's muted
-/// colour: it is not one of the two, and inventing a third colour would
-/// make it look like it belonged to something.
-pub fn provider_color(provider: &str, theme: &Theme) -> Color {
-    match provider {
-        "github" => Color::hex(0x6e40c9),
-        "gitea" => Color::hex(0x609926),
-        _ => theme.muted_foreground,
-    }
-}
-
 /// A section heading: a title and, under it, what the section holds.
 ///
 /// The subtitle is muted and small, so the title reads first and the detail

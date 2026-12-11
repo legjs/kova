@@ -17,6 +17,7 @@ use crate::doctor_view::{self, DoctorView};
 use crate::history_view::{self, HistorySignal, HistoryView};
 use crate::repos_view::{self, ReposView};
 use crate::resolve_view::{self, ResolveView};
+use crate::theme;
 
 /// The app's state.
 ///
@@ -264,7 +265,15 @@ pub fn render_panel_with(ui: &mut Ui<'_>, page: Page, path: Option<PathBuf>) {
 
 /// Opens the app's window and runs until it closes.
 pub fn run() -> Result<(), cpui::Error> {
-    let options = Options::new("gitwho").size(1040, 680).centered();
+    // The app's own identity rather than the framework's default: phosphor
+    // amber by night and by day, Menlo for the monospaced parts, Han
+    // characters in their simplified forms. See `crate::theme`.
+    let mut options = Options::new("gitwho")
+        .size(1040, 680)
+        .centered()
+        .themes(theme::phosphor_light(), theme::phosphor_dark())
+        .mono_font(cpui::FontSpec::Name("Menlo".into()));
+    options.fonts = theme::fonts();
     cpui::run(options, GitwhoApp::with_accounts_path(accounts_path()))
 }
 
@@ -678,6 +687,81 @@ mod tests {
             "初始提交",
         ]);
         dir
+    }
+
+    /// Renders every panel to /tmp/gitwho-snap-*.bmp, for design review.
+    /// Ignored: run with `cargo test -p gitwho-gui -- --ignored snapshots`.
+    #[test]
+    #[ignore]
+    fn snapshots() {
+        let config = std::path::PathBuf::from(
+            std::env::var("HOME").expect("HOME").to_string() + "/.config/gitwho/accounts.toml",
+        );
+        let pages = [
+            (Page::Accounts, "accounts"),
+            (Page::Resolve, "resolve"),
+            (Page::Repos, "repos"),
+            (Page::Doctor, "doctor"),
+            (Page::History, "history"),
+        ];
+        for (appearance, theme_name) in [
+            (theme::phosphor_light(), "light"),
+            (theme::phosphor_dark(), "dark"),
+        ] {
+            for (page, name) in pages {
+                let mut ctx = Context::new(appearance);
+                let mut target = Offscreen::new(1040.0, 680.0, 2.0).expect("an offscreen target");
+                let mut app = GitwhoApp::with_accounts_path(Some(config.clone()));
+                app.page = page;
+                if page == Page::History {
+                    app.history.open(std::path::Path::new(
+                        "/Users/oliver/workspace/myself/gitwho",
+                    ));
+                    app.page = Page::History;
+                }
+                if page == Page::Repos {
+                    app.repos.show_local = true;
+                }
+                ctx.frame(&mut target, &mut app);
+                let snapshot = target.snapshot();
+                write_bmp(
+                    &format!("/tmp/gitwho-snap-{theme_name}-{name}.bmp"),
+                    &snapshot.pixels,
+                    snapshot.width,
+                    snapshot.height,
+                );
+            }
+        }
+    }
+
+    /// A 24-bit BMP, rows bottom-up, pixels as 0xAARRGGBB.
+    fn write_bmp(file: &str, pixels: &[u32], width: u32, height: u32) {
+        let row_bytes = width * 3;
+        let padding = (4 - row_bytes % 4) % 4;
+        let image_size = (row_bytes + padding) * height;
+        let mut out = Vec::with_capacity(54 + image_size as usize);
+        out.extend_from_slice(b"BM");
+        out.extend_from_slice(&(54 + image_size).to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&54u32.to_le_bytes());
+        out.extend_from_slice(&40u32.to_le_bytes());
+        out.extend_from_slice(&width.to_le_bytes());
+        out.extend_from_slice(&height.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&24u16.to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&image_size.to_le_bytes());
+        out.extend_from_slice(&2835u32.to_le_bytes());
+        out.extend_from_slice(&2835u32.to_le_bytes());
+        out.extend_from_slice(&[0; 8]);
+        for y in (0..height).rev() {
+            for x in 0..width {
+                let p = pixels[(y * width + x) as usize];
+                out.extend_from_slice(&[p as u8, (p >> 8) as u8, (p >> 16) as u8]);
+            }
+            out.extend(std::iter::repeat_n(0, padding as usize));
+        }
+        std::fs::write(file, out).expect("write the bitmap");
     }
 
     /// Presses and releases the pointer on the node of this role and text.
