@@ -37,6 +37,18 @@ pub struct HistoryView {
 }
 
 impl HistoryView {
+    /// The loaded history, when a repository is open and its `git log`
+    /// succeeded. The app's tests look at it rather than at pixels.
+    pub fn loaded(&self) -> Option<&History> {
+        self.history.as_ref()
+    }
+
+    /// The open failure, when `open` was refused. A view with an error has
+    /// no history and shows the message instead.
+    pub fn open_error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
     /// A panel with no repository open.
     pub fn new() -> Self {
         Self::default()

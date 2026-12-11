@@ -75,9 +75,18 @@ impl ReposView {
     }
 }
 
-/// Draw the panel.
-pub fn render(ui: &mut Ui<'_>, view: &mut ReposView, config_file: Option<&Path>) {
+/// Draw the panel, reporting the local repository whose history to open.
+///
+/// A local card carries a 「历史」 button; clicking it hands the app the
+/// path to open, and the app swaps to the history view. `None` means
+/// nothing was clicked and the panel stays.
+pub fn render(
+    ui: &mut Ui<'_>,
+    view: &mut ReposView,
+    config_file: Option<&Path>,
+) -> Option<std::path::PathBuf> {
     let theme = ui.theme();
+    let mut opened = None;
 
     ui.column().w_fill().h_fill().gap(14).children(|ui| {
         render_toolbar(ui, view, config_file);
@@ -86,9 +95,13 @@ pub fn render(ui: &mut Ui<'_>, view: &mut ReposView, config_file: Option<&Path>)
         // column keeps its shape while the accounts are being picked over.
         ui.row().w_fill().h_fill().gap(14).children(|ui| {
             render_accounts(ui, view, &theme);
-            render_repositories(ui, view, &theme);
+            if let Some(path) = render_repositories(ui, view, &theme) {
+                opened = Some(path);
+            }
         });
     });
+
+    opened
 }
 
 /// The bar across the top: the title, the counts, and the actions.
@@ -253,7 +266,13 @@ fn render_accounts(ui: &mut Ui<'_>, view: &mut ReposView, theme: &Theme) {
 }
 
 /// The repository column: the selected account's repositories, by owner.
-fn render_repositories(ui: &mut Ui<'_>, view: &mut ReposView, theme: &Theme) {
+///
+/// Returns the local repository whose 「历史」 button was clicked, if any.
+fn render_repositories(
+    ui: &mut Ui<'_>,
+    view: &mut ReposView,
+    theme: &Theme,
+) -> Option<std::path::PathBuf> {
     let Some(group) = view.shown(&view.state.groups).cloned() else {
         let theme = ui.theme();
         ui.column()
@@ -275,12 +294,14 @@ fn render_repositories(ui: &mut Ui<'_>, view: &mut ReposView, theme: &Theme) {
                 });
             });
         let _ = theme;
-        return;
+        return None;
     };
 
     // A copy of the group, so the owners can be gathered without borrowing
     // the view while it is being drawn.
     let group = group.clone();
+
+    let mut opened = None;
 
     ui.column().w_fill().h_fill().gap(10).children(|ui| {
         ui.row().w_fill().gap(8).items_center().children(|ui| {
@@ -315,11 +336,13 @@ fn render_repositories(ui: &mut Ui<'_>, view: &mut ReposView, theme: &Theme) {
                 });
 
                 for repo in repos {
-                    render_repo(ui, &repo, &group.provider, theme);
+                    opened = render_repo(ui, &repo, &group.provider, theme).or(opened.take());
                 }
             });
         }
     });
+
+    opened
 }
 
 /// One repository, as a card.
@@ -329,8 +352,16 @@ fn render_repositories(ui: &mut Ui<'_>, view: &mut ReposView, theme: &Theme) {
 /// paths are on one line because they are the two answers to one question,
 /// and a card with two full-width lines of path would leave the right half
 /// of the panel empty.
-fn render_repo(ui: &mut Ui<'_>, repo: &model::RepoRow, provider: &str, theme: &Theme) {
+///
+/// Returns the repository's local path when its 「历史」 button was clicked.
+fn render_repo(
+    ui: &mut Ui<'_>,
+    repo: &model::RepoRow,
+    provider: &str,
+    theme: &Theme,
+) -> Option<std::path::PathBuf> {
     let local = repo.local_path.is_some();
+    let mut opened = None;
 
     ui.column()
         .w_fill()
@@ -369,6 +400,15 @@ fn render_repo(ui: &mut Ui<'_>, repo: &model::RepoRow, provider: &str, theme: &T
                     ui.text("未 clone").muted().text_sm();
                 }
 
+                // The drill-down: a local repository can be browsed. A card
+                // without a local path has nothing to browse, so it gets no
+                // button rather than a disabled one to wonder about.
+                if let Some(path) = &repo.local_path {
+                    if ui.button("历史").clicked() {
+                        opened = Some(path.clone());
+                    }
+                }
+
                 ui.text(repo.updated_at.clone()).muted().text_sm();
             });
 
@@ -386,6 +426,8 @@ fn render_repo(ui: &mut Ui<'_>, repo: &model::RepoRow, provider: &str, theme: &T
                 }
             });
         });
+
+    opened
 }
 
 /// The listing itself.

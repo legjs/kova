@@ -14,6 +14,7 @@ use cpui::{App, IconName, Options, Ui};
 
 use crate::accounts_view::{self, AccountsView, ACCENT_STRIPE};
 use crate::doctor_view::{self, DoctorView};
+use crate::history_view::{self, HistorySignal, HistoryView};
 use crate::repos_view::{self, ReposView};
 use crate::resolve_view::{self, ResolveView};
 
@@ -32,6 +33,10 @@ pub struct GitwhoApp {
     doctor: DoctorView,
     /// The repos panel's state.
     repos: ReposView,
+    /// The history view, entered from the repos panel and left by its own
+    /// back button -- so it is not a nav page, only a place the repos panel
+    /// opens onto.
+    history: HistoryView,
     /// Where the accounts file is, if there is one.
     path: Option<PathBuf>,
 }
@@ -43,6 +48,9 @@ pub enum Page {
     Resolve,
     Repos,
     Doctor,
+    /// The history view of one repository. Not in the nav: only the repos
+    /// panel opens it, and its own back button is the way out.
+    History,
 }
 
 impl Page {
@@ -53,6 +61,9 @@ impl Page {
             Page::Resolve => "解析",
             Page::Repos => "仓库",
             Page::Doctor => "诊断",
+            // Never in the nav, so never labelled there; the match has to
+            // cover it all the same.
+            Page::History => "历史",
         }
     }
 
@@ -67,6 +78,7 @@ impl Page {
             Page::Resolve => IconName::Compass,
             Page::Repos => IconName::Folder,
             Page::Doctor => IconName::Heart,
+            Page::History => IconName::FileGit,
         }
     }
 }
@@ -79,6 +91,7 @@ impl Default for GitwhoApp {
             resolve: ResolveView::new(),
             repos: ReposView::new(),
             doctor: DoctorView::new(),
+            history: HistoryView::new(),
             path: None,
         }
     }
@@ -93,6 +106,7 @@ impl GitwhoApp {
             resolve: ResolveView::new(),
             repos: ReposView::new(),
             doctor: DoctorView::new(),
+            history: HistoryView::new(),
             path,
         }
     }
@@ -115,10 +129,28 @@ impl App for GitwhoApp {
                             resolve_view::render(ui, &mut self.resolve, self.path.as_deref());
                         }
                         Page::Repos => {
-                            repos_view::render(ui, &mut self.repos, self.path.as_deref());
+                            // A local card's 「历史」 button hands the app a
+                            // path; the repos panel opens onto the history
+                            // view of that repository.
+                            if let Some(repo) =
+                                repos_view::render(ui, &mut self.repos, self.path.as_deref())
+                            {
+                                self.history.open(&repo);
+                                self.page = Page::History;
+                            }
                         }
                         Page::Doctor => {
                             doctor_view::render(ui, &mut self.doctor, self.path.as_deref());
+                        }
+                        Page::History => {
+                            // The way out is the view's own back button; the
+                            // nav stays, with 仓库 highlighted (see
+                            // render_nav), because that is where this came
+                            // from.
+                            if let HistorySignal::Back = history_view::render(ui, &mut self.history)
+                            {
+                                self.page = Page::Repos;
+                            }
                         }
                     });
             });
@@ -177,7 +209,11 @@ fn render_nav(ui: &mut Ui<'_>, page: &mut Page) {
             ui.text("面板").muted().text_sm();
             ui.spacer();
             for candidate in [Page::Accounts, Page::Resolve, Page::Repos, Page::Doctor] {
-                let selected = *page == candidate;
+                // The history view is not a nav page; its way back is its own
+                // back button. The nav keeps 仓库 lit while it is open,
+                // because that is the panel the view was opened from.
+                let selected =
+                    *page == candidate || (*page == Page::History && candidate == Page::Repos);
                 let accent = theme.accent;
                 ui.row().w_fill().gap(0).children(|ui| {
                     if selected {
@@ -211,9 +247,18 @@ pub fn render_panel_with(ui: &mut Ui<'_>, page: Page, path: Option<PathBuf>) {
     app.path = path;
     match page {
         Page::Accounts => accounts_view::render(ui, &mut app.accounts, app.path.as_deref()),
-        Page::Resolve => resolve_view::render(ui, &mut app.resolve, app.path.as_deref()),
-        Page::Repos => repos_view::render(ui, &mut app.repos, app.path.as_deref()),
-        Page::Doctor => doctor_view::render(ui, &mut app.doctor, app.path.as_deref()),
+        Page::Resolve => {
+            resolve_view::render(ui, &mut app.resolve, app.path.as_deref());
+        }
+        Page::Repos => {
+            repos_view::render(ui, &mut app.repos, app.path.as_deref());
+        }
+        Page::Doctor => {
+            doctor_view::render(ui, &mut app.doctor, app.path.as_deref());
+        }
+        Page::History => {
+            history_view::render(ui, &mut app.history);
+        }
     }
 }
 
@@ -236,6 +281,7 @@ fn accounts_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model;
 
     use cpui::accesskit::{Node, Role};
     use cpui::{Context, Offscreen, Theme};
@@ -350,7 +396,13 @@ mod tests {
         let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
         let mut app = GitwhoApp::default();
 
-        for page in [Page::Accounts, Page::Resolve, Page::Doctor] {
+        for page in [
+            Page::Accounts,
+            Page::Resolve,
+            Page::Repos,
+            Page::Doctor,
+            Page::History,
+        ] {
             app.page = page;
             let output = ctx.frame(&mut target, &mut app);
             assert!(output.drawn, "the {page:?} panel must draw");
@@ -488,5 +540,164 @@ mod tests {
             stripe,
             "the current nav item must have an accent stripe on its left"
         );
+    }
+
+    /// The history view renders as a page, with a real repository behind it.
+    #[test]
+    fn the_history_page_renders_offscreen() {
+        let dir = temp_repo();
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1100.0, 720.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::default();
+        app.history.open(dir.path());
+        app.page = Page::History;
+
+        let output = ctx.frame(&mut target, &mut app);
+
+        assert!(output.drawn, "the history page must draw");
+        assert_eq!(
+            app.history
+                .loaded()
+                .expect("the opened repository loaded")
+                .commits
+                .len(),
+            1,
+            "the test repository has one commit"
+        );
+    }
+
+    /// The history view's back button returns to the repos panel.
+    #[test]
+    fn back_returns_to_repos() {
+        let dir = temp_repo();
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1100.0, 720.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::default();
+        app.history.open(dir.path());
+        app.page = Page::History;
+        ctx.frame(&mut target, &mut app);
+
+        click(&mut ctx, &mut target, &mut app, Role::Button, "返回");
+
+        assert_eq!(app.page, Page::Repos, "back must return to the repos panel");
+    }
+
+    /// The history view is not a nav page: the nav offers four panels, and
+    /// 「历史」 is not one of them. Its way out is its own back button, and
+    /// a nav item would suggest a second, competing way in.
+    #[test]
+    fn the_nav_has_no_history_item() {
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(800.0, 600.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::default();
+        ctx.frame(&mut target, &mut app);
+
+        let tree = ctx.accessibility();
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|(_, node)| { node.role() == Role::Link && node.label() == Some("历史") }),
+            "the nav must not offer a history item"
+        );
+    }
+
+    /// A local repository's 「历史」 button opens the app's history view.
+    #[test]
+    fn opening_history_from_a_local_repo_shows_its_graph() {
+        let dir = temp_repo();
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1100.0, 720.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::default();
+        app.repos.state = model::ReposState {
+            listed: true,
+            failures: Vec::new(),
+            groups: vec![model::RepoGroup {
+                account: "Personal".to_string(),
+                provider: "github".to_string(),
+                repos: vec![model::RepoRow {
+                    full_name: "Personal/tool".to_string(),
+                    private: false,
+                    clone_url: "https://example.com/acme/tool.git".to_string(),
+                    ssh_url: String::new(),
+                    html_url: String::new(),
+                    updated_at: "2026-12-11T10:00:00Z".to_string(),
+                    description: String::new(),
+                    fork: false,
+                    archived: false,
+                    local_path: Some(dir.path().to_path_buf()),
+                }],
+            }],
+        };
+        app.repos.show_local = true;
+        app.page = Page::Repos;
+        ctx.frame(&mut target, &mut app);
+
+        click(&mut ctx, &mut target, &mut app, Role::Button, "历史");
+
+        assert_eq!(
+            app.page,
+            Page::History,
+            "the button must open the history view"
+        );
+        assert!(app.history.open_error().is_none(), "opening must not fail");
+        assert_eq!(
+            app.history
+                .loaded()
+                .expect("the history loaded")
+                .commits
+                .len(),
+            1
+        );
+    }
+
+    /// A throwaway repository with one commit, for the history tests.
+    fn temp_repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let run = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .output()
+                .expect("git runs");
+            assert!(
+                output.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        run(&["init", "-q", "-b", "main"]);
+        run(&[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "初始提交",
+        ]);
+        dir
+    }
+
+    /// Presses and releases the pointer on the node of this role and text.
+    fn click(
+        ctx: &mut Context,
+        target: &mut Offscreen,
+        app: &mut GitwhoApp,
+        role: Role,
+        label: &str,
+    ) {
+        let node = find(ctx, role, label);
+        let bounds = node.bounds().expect("the node has bounds");
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(target, app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(target, app);
     }
 }
