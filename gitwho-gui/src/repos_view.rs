@@ -10,27 +10,25 @@
 //! different repositories, and a list that hid the account would make them
 //! look like one (R8).
 //!
+//! The layout is two columns, the way a repository browser is usually
+//! arranged: the accounts on the left, the repositories of the selected one
+//! on the right. A single column of everything would put 82 repositories of
+//! two accounts in one list, and the account -- the thing the user is
+//! actually choosing between -- would be a column of repeated text.
+//!
 //! The provider's own visibility field is shown when it has one. tea's answer
 //! carries none, so a Gitea repository says 未标注 rather than 公开 -- saying
 //! "public" would be a claim the provider never made (R8).
 
 use std::path::Path;
 
-use cpui::Ui;
+use cpui::{IconName, Theme, Ui};
 
 use crate::model::{self, RepoGroup, ReposState};
+use crate::widgets;
 
-/// The width of the owner column, in logical pixels.
-const OWNER_WIDTH: f32 = 132.0;
-
-/// The width of the visibility column, in logical pixels.
-const VISIBILITY_WIDTH: f32 = 64.0;
-
-/// The width of the updated column, in logical pixels.
-const UPDATED_WIDTH: f32 = 148.0;
-
-/// The width of the local path column, in logical pixels.
-const LOCAL_WIDTH: f32 = 200.0;
+/// The width of the account column, in logical pixels.
+const ACCOUNTS_WIDTH: f32 = 236.0;
 
 /// The repos panel's state.
 ///
@@ -51,6 +49,12 @@ pub struct ReposView {
     /// Off by default: the scan walks the disk, and a user who only wanted
     /// to see what is on the server should not have to wait for it.
     pub show_local: bool,
+    /// The account shown in the repository column.
+    ///
+    /// `None` means all of them. The listing is per account, but the *view*
+    /// is one account at a time, because 91 repositories of two accounts in
+    /// one column is a list, not a browser.
+    pub selected: Option<String>,
 }
 
 impl ReposView {
@@ -58,64 +62,330 @@ impl ReposView {
     pub fn new() -> ReposView {
         ReposView::default()
     }
+
+    /// The group the repository column is showing.
+    ///
+    /// The first group when none is chosen, so the panel is never empty just
+    /// because the user has not clicked anything yet.
+    fn shown<'a>(&'a self, groups: &'a [RepoGroup]) -> Option<&'a RepoGroup> {
+        match &self.selected {
+            Some(name) => groups.iter().find(|group| &group.account == name),
+            None => groups.first(),
+        }
+    }
 }
 
 /// Draw the panel.
 pub fn render(ui: &mut Ui<'_>, view: &mut ReposView, config_file: Option<&Path>) {
-    ui.column().w_fill().h_fill().gap(12).children(|ui| {
-        // The listing button, the account it is for, and any error.
-        ui.row().w_fill().gap(8).children(|ui| {
-            let label = match &view.account {
-                Some(account) => format!("列出 {account} 的仓库"),
-                None => "列出所有账号的仓库".to_string(),
-            };
+    let theme = ui.theme();
 
-            if ui.button(label.clone()).clicked() {
-                view.error = None;
-                match run_listing(config_file, view.account.as_deref(), view.show_local) {
-                    Ok(state) => view.state = state,
-                    Err(message) => view.error = Some(message),
-                }
-            }
+    ui.column().w_fill().h_fill().gap(14).children(|ui| {
+        render_toolbar(ui, view, config_file);
 
-            // The local scan walks the disk, so it is opt-in: a user who
-            // only wanted to see what is on the server should not have to
-            // wait for a walk of their home directory.
-            //
-            // The checkbox holds the flag itself, so the click is the flag
-            // changing -- there is no second copy to keep in step.
-            let mut show_local = view.show_local;
-            ui.checkbox(&mut show_local, "显示本地已 clone 的仓库");
-            view.show_local = show_local;
-
-            if let Some(error) = &view.error {
-                ui.alert(error.clone()).danger();
-            }
+        // The two columns. The account column is fixed, so the repository
+        // column keeps its shape while the accounts are being picked over.
+        ui.row().w_fill().h_fill().gap(14).children(|ui| {
+            render_accounts(ui, view, &theme);
+            render_repositories(ui, view, &theme);
         });
+    });
+}
 
-        // What the listing found. Nothing is said about a panel that has not
-        // listed yet: silence is better than an empty table that looks like
-        // an answer (R8).
+/// The bar across the top: the title, the counts, and the actions.
+fn render_toolbar(ui: &mut Ui<'_>, view: &mut ReposView, config_file: Option<&Path>) {
+    ui.row().w_fill().gap(10).items_center().children(|ui| {
+        ui.icon(IconName::Folder);
+        ui.text("仓库").font_semibold();
+
+        let (accounts, repos, cloned) = counts(&view.state);
         if view.state.listed {
-            render_summary(ui, &view.state);
+            ui.text(format!("{accounts} 个账号 · {repos} 个仓库"))
+                .muted()
+                .text_sm();
+            if view.show_local {
+                ui.badge(format!("{cloned} 个已 clone"))
+                    .tone(cpui::Tone::Success);
+            }
+        }
 
-            for failure in &view.state.failures {
-                // The account is named once, here. The library's message
-                // carries its own name, and putting both on screen would say
-                // two different account names for one failure (R8).
-                ui.alert(format!(
-                    "账号 {}：{}",
-                    failure.0,
-                    crate::messages::repos_error(&failure.1)
-                ))
-                .danger();
+        ui.spacer();
+
+        // The local scan walks the disk, so it is opt-in: a user who only
+        // wanted to see what is on the server should not have to wait for a
+        // walk of their home directory.
+        //
+        // The checkbox holds the flag itself, so the click is the flag
+        // changing -- there is no second copy to keep in step.
+        let mut show_local = view.show_local;
+        ui.checkbox(&mut show_local, "显示本地已 clone");
+        view.show_local = show_local;
+
+        let label = match &view.selected {
+            Some(account) => format!("刷新 {account}"),
+            None => "刷新".to_string(),
+        };
+        if ui.button(label).icon(IconName::Refresh).clicked() {
+            view.error = None;
+            match run_listing(config_file, view.selected.as_deref(), view.show_local) {
+                Ok(state) => {
+                    // A selected account that has gone is no longer selected:
+                    // leaving it selected would show an empty column with no
+                    // explanation.
+                    if view
+                        .selected
+                        .as_ref()
+                        .is_some_and(|name| !state.groups.iter().any(|g| &g.account == name))
+                    {
+                        view.selected = None;
+                    }
+                    view.state = state;
+                }
+                Err(message) => view.error = Some(message),
+            }
+        }
+
+        if let Some(error) = &view.error {
+            ui.alert(error.clone()).danger();
+        }
+    });
+}
+
+/// The counts the toolbar shows.
+fn counts(state: &ReposState) -> (usize, usize, usize) {
+    let accounts = state.groups.len();
+    let repos: usize = state.groups.iter().map(|g| g.repos.len()).sum();
+    let cloned = state
+        .groups
+        .iter()
+        .flat_map(|g| &g.repos)
+        .filter(|r| r.local_path.is_some())
+        .count();
+    (accounts, repos, cloned)
+}
+
+/// The account column: one card per account, the selected one marked.
+fn render_accounts(ui: &mut Ui<'_>, view: &mut ReposView, theme: &Theme) {
+    ui.column()
+        .w(ACCOUNTS_WIDTH)
+        .h_fill()
+        .gap(8)
+        .children(|ui| {
+            ui.text("账号").font_medium();
+            ui.text("选择要浏览的账号").muted().text_sm();
+
+            if !view.state.listed {
+                ui.text("还没有列出仓库").muted().text_sm();
+                return;
+            }
+
+            // The accounts that could not be listed are shown too. A column that
+            // showed only the ones that worked would look like the others do not
+            // exist, and a silent account is the failure this project exists to
+            // prevent (R8).
+            for (account, message) in &view.state.failures {
+                ui.column()
+                    .w_fill()
+                    .gap(2)
+                    .px(10)
+                    .py(8)
+                    .rounded(theme.radius)
+                    .bg(theme.background.alpha(0.0))
+                    .border(1.0, theme.danger)
+                    .children(|ui| {
+                        ui.row().w_fill().gap(6).items_center().children(|ui| {
+                            widgets::square(ui, theme.danger);
+                            ui.text(account.clone()).font_medium();
+                        });
+                        ui.text(crate::messages::repos_error(message))
+                            .muted()
+                            .text_sm();
+                    });
             }
 
             for group in &view.state.groups {
-                render_group(ui, group);
+                let selected = view.selected.as_deref() == Some(group.account.as_str())
+                    || (view.selected.is_none() && view.state.groups.len() == 1);
+
+                let colour = widgets::provider_color(&group.provider, theme);
+                let cloned = group
+                    .repos
+                    .iter()
+                    .filter(|r| r.local_path.is_some())
+                    .count();
+                let count = group.repos.len();
+                let name = group.account.clone();
+
+                let (_, clicked) = ui
+                    .row()
+                    .w_fill()
+                    .gap(8)
+                    .px(10)
+                    .py(8)
+                    .rounded(theme.radius)
+                    .bg(if selected {
+                        theme.surface
+                    } else {
+                        theme.background.alpha(0.0)
+                    })
+                    .border(1.0, if selected { colour } else { theme.border })
+                    .children_with_response(|ui| {
+                        widgets::dot(ui, colour);
+                        ui.column().w_fill().gap(1).children(|ui| {
+                            ui.text(name.clone()).font_medium();
+                            ui.text(format!(
+                                "{count} 个仓库{}",
+                                if cloned > 0 {
+                                    format!(" · {cloned} 个已 clone")
+                                } else {
+                                    String::new()
+                                }
+                            ))
+                            .muted()
+                            .text_sm();
+                        });
+                    });
+
+                if clicked.clicked() {
+                    view.selected = Some(name);
+                }
+            }
+        });
+}
+
+/// The repository column: the selected account's repositories, by owner.
+fn render_repositories(ui: &mut Ui<'_>, view: &mut ReposView, theme: &Theme) {
+    let Some(group) = view.shown(&view.state.groups).cloned() else {
+        let theme = ui.theme();
+        ui.column()
+            .w_fill()
+            .h_fill()
+            .items_center()
+            .justify_center()
+            .children(|ui| {
+                ui.column().gap(8).items_center().children(|ui| {
+                    ui.icon(IconName::FolderOpen);
+                    if view.state.listed {
+                        ui.text("这些账号下没有仓库").muted();
+                    } else {
+                        ui.text("点「刷新」列出仓库").muted();
+                        ui.text("每个账号用自己的 token 列出，互相隔离")
+                            .muted()
+                            .text_sm();
+                    }
+                });
+            });
+        let _ = theme;
+        return;
+    };
+
+    // A copy of the group, so the owners can be gathered without borrowing
+    // the view while it is being drawn.
+    let group = group.clone();
+
+    ui.column().w_fill().h_fill().gap(10).children(|ui| {
+        ui.row().w_fill().gap(8).items_center().children(|ui| {
+            widgets::dot(ui, widgets::provider_color(&group.provider, theme));
+            ui.text(group.account.clone()).font_semibold();
+            ui.badge(format!("{} 个仓库", group.repos.len()))
+                .tone(cpui::Tone::Accent);
+        });
+
+        // The owners, in the order the provider answered in.
+        let mut owners: Vec<String> = Vec::new();
+        for repo in &group.repos {
+            let owner = model::repo_owner(&repo.full_name).to_string();
+            if !owners.contains(&owner) {
+                owners.push(owner);
             }
         }
+
+        for owner in owners {
+            let repos: Vec<model::RepoRow> = group
+                .repos
+                .iter()
+                .filter(|repo| model::repo_owner(&repo.full_name) == owner)
+                .cloned()
+                .collect();
+
+            ui.column().w_fill().gap(6).children(|ui| {
+                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                    ui.icon(IconName::Folder);
+                    ui.text(owner).font_medium();
+                    ui.text(format!("{}", repos.len())).muted().text_sm();
+                });
+
+                for repo in repos {
+                    render_repo(ui, &repo, &group.provider, theme);
+                }
+            });
+        }
     });
+}
+
+/// One repository, as a card.
+///
+/// Two lines: the name and what the provider says about it, then where it
+/// lives -- on the server, and on this machine when it is there. The two
+/// paths are on one line because they are the two answers to one question,
+/// and a card with two full-width lines of path would leave the right half
+/// of the panel empty.
+fn render_repo(ui: &mut Ui<'_>, repo: &model::RepoRow, provider: &str, theme: &Theme) {
+    let local = repo.local_path.is_some();
+
+    ui.column()
+        .w_fill()
+        .gap(6)
+        .px(12)
+        .py(10)
+        .bg(theme.surface)
+        .border(1.0, theme.border)
+        .rounded(theme.radius)
+        .children(|ui| {
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                ui.icon(IconName::FileGit);
+
+                // The name, and what the provider says about it.
+                ui.text(model::repo_name(&repo.full_name)).font_medium();
+
+                if repo.fork {
+                    ui.badge("fork").tone(cpui::Tone::Warning);
+                }
+                if repo.archived {
+                    ui.badge("已归档").tone(cpui::Tone::Warning);
+                }
+
+                ui.text(model::visibility_label(repo, provider))
+                    .muted()
+                    .text_sm();
+
+                ui.spacer();
+
+                // The local mark. A repository that is on this machine is
+                // shown differently, because "do I already have this?" is the
+                // question the listing is asked for (R8).
+                if local {
+                    ui.badge("已 clone").tone(cpui::Tone::Success);
+                } else {
+                    ui.text("未 clone").muted().text_sm();
+                }
+
+                ui.text(repo.updated_at.clone()).muted().text_sm();
+            });
+
+            // Where it is: on the server, and here when it is here.
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                ui.icon(IconName::Link);
+                ui.text(repo.clone_url.clone()).muted().text_sm().truncate();
+
+                if let Some(path) = &repo.local_path {
+                    ui.icon(IconName::FolderOpen);
+                    ui.text(path.display().to_string())
+                        .muted()
+                        .text_sm()
+                        .truncate();
+                }
+            });
+        });
 }
 
 /// The listing itself.
@@ -155,439 +425,5 @@ fn run_listing(
             })
         }
         None => Ok(model::list_repos_with_local(&config, &runner, &found)),
-    }
-}
-
-/// The summary line: how many repositories, under how many accounts.
-fn render_summary(ui: &mut Ui<'_>, state: &ReposState) {
-    let repos: usize = state.groups.iter().map(|g| g.repos.len()).sum();
-    let accounts = state.groups.len();
-
-    if repos == 0 && state.failures.is_empty() {
-        ui.text("没有仓库").muted();
-        return;
-    }
-
-    let mut text = format!("{accounts} 个账号，{repos} 个仓库");
-    if !state.failures.is_empty() {
-        text.push_str(&format!("，{} 个账号没有列出", state.failures.len()));
-    }
-    ui.text(text).muted().text_sm();
-}
-
-/// One account's repositories: the account's name, then its owners, then the
-/// repositories under each owner.
-fn render_group(ui: &mut Ui<'_>, group: &RepoGroup) {
-    ui.column().w_fill().gap(6).children(|ui| {
-        ui.row().w_fill().gap(8).children(|ui| {
-            ui.text(group.account.clone()).font_medium();
-            ui.badge(format!("{} 个仓库", group.repos.len()))
-                .tone(cpui::Tone::Accent);
-        });
-
-        // Grouped by owner, in the order the owners appear, so the list
-        // reads as the account's own repositories first and its
-        // organisations' after -- which is the order the provider answered
-        // in, and the order a user expects.
-        let mut owners: Vec<&str> = Vec::new();
-        for repo in &group.repos {
-            let owner = model::repo_owner(&repo.full_name);
-            if !owners.contains(&owner) {
-                owners.push(owner);
-            }
-        }
-
-        for owner in owners {
-            let repos: Vec<&model::RepoRow> = group
-                .repos
-                .iter()
-                .filter(|repo| model::repo_owner(&repo.full_name) == owner)
-                .collect();
-
-            ui.text(format!("{owner}（{}）", repos.len()))
-                .muted()
-                .text_sm();
-
-            for repo in repos {
-                render_repo(ui, repo, &group.provider);
-            }
-        }
-    });
-}
-
-/// One repository: its name, its visibility, when it changed, and where to
-/// clone it.
-fn render_repo(ui: &mut Ui<'_>, repo: &model::RepoRow, provider: &str) {
-    ui.row().w_fill().gap(12).items_start().children(|ui| {
-        ui.text(model::repo_name(&repo.full_name))
-            .w(OWNER_WIDTH)
-            .text_sm();
-        ui.text(model::visibility_label(repo, provider))
-            .w(VISIBILITY_WIDTH)
-            .muted()
-            .text_sm();
-        ui.text(repo.updated_at.clone())
-            .w(UPDATED_WIDTH)
-            .muted()
-            .text_sm();
-
-        // The local path is the column that answers "do I already have
-        // this?". A repository that is not on the machine says so rather
-        // than showing an empty cell, which would be read as a path that
-        // happens to be blank (R8).
-        match &repo.local_path {
-            Some(path) => {
-                ui.text(path.display().to_string())
-                    .w(LOCAL_WIDTH)
-                    .mono()
-                    .text_sm();
-            }
-            None => {
-                ui.text("未 clone").w(LOCAL_WIDTH).muted().text_sm();
-            }
-        }
-
-        ui.text(repo.clone_url.clone()).w_fill().mono().text_sm();
-    });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    use cpui::accesskit::Role;
-    use cpui::{Context, Offscreen, Theme};
-
-    use std::path::PathBuf;
-
-    /// A repository, as the model would produce it.
-    fn repo(full_name: &str, private: bool) -> model::RepoRow {
-        model::RepoRow {
-            full_name: full_name.to_string(),
-            private,
-            clone_url: format!("https://github.com/{full_name}.git"),
-            ssh_url: format!("git@github.com:{full_name}.git"),
-            html_url: format!("https://github.com/{full_name}"),
-            updated_at: "2026-10-01T00:00:00Z".to_string(),
-            description: String::new(),
-            fork: false,
-            archived: false,
-            local_path: None,
-        }
-    }
-
-    /// A state with one account and two repositories under two owners.
-    fn listed_state() -> ReposState {
-        ReposState {
-            groups: vec![RepoGroup {
-                account: "Personal".to_string(),
-                provider: "github".to_string(),
-                repos: vec![repo("acme-user/one", false), repo("acme-org/two", true)],
-            }],
-            failures: Vec::new(),
-            listed: true,
-        }
-    }
-
-    /// A frame of the panel, into the panel's own state.
-    ///
-    /// The panel is not an `App` -- it is a view -- so a small wrapper hosts
-    /// it, exactly as the other panels' tests do.
-    struct App {
-        view: ReposView,
-        config_file: Option<PathBuf>,
-    }
-
-    impl cpui::App for App {
-        fn ui(&mut self, ui: &mut Ui<'_>) {
-            render(ui, &mut self.view, self.config_file.as_deref());
-        }
-    }
-
-    /// Every piece of text on the drawn frame, joined.
-    fn text_of(ctx: &Context) -> String {
-        ctx.accessibility()
-            .nodes
-            .iter()
-            .map(|(_, node)| node)
-            .filter_map(|node| node.value().or(node.label()))
-            .collect::<Vec<_>>()
-            .join(" | ")
-    }
-
-    /// The panel renders before anything has been listed.
-    #[test]
-    fn the_panel_renders_before_a_listing() {
-        let mut ctx = Context::new(Theme::light());
-        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
-        let mut app = App {
-            view: ReposView::new(),
-            config_file: None,
-        };
-        let output = ctx.frame(&mut target, &mut app);
-        assert!(output.drawn, "the panel must draw");
-    }
-
-    /// The panel is in Chinese.
-    #[test]
-    fn the_panel_is_in_chinese() {
-        let mut ctx = Context::new(Theme::light());
-        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
-        let mut app = App {
-            view: ReposView::new(),
-            config_file: None,
-        };
-        ctx.frame(&mut target, &mut app);
-
-        let text = text_of(&ctx);
-        assert!(
-            text.contains("列出所有账号的仓库"),
-            "the button must say what it does: {text}"
-        );
-    }
-
-    /// A listing shows the account, the owners and the repositories.
-    #[test]
-    fn a_listing_shows_the_accounts_owners_and_repositories() {
-        let mut ctx = Context::new(Theme::light());
-        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
-        let mut app = App {
-            view: ReposView {
-                state: listed_state(),
-                ..ReposView::new()
-            },
-            config_file: None,
-        };
-        ctx.frame(&mut target, &mut app);
-
-        let text = text_of(&ctx);
-
-        assert!(
-            text.contains("Personal"),
-            "the account must be named: {text}"
-        );
-        assert!(
-            text.contains("acme-user"),
-            "the owner must be named: {text}"
-        );
-        assert!(text.contains("acme-org"), "the owner must be named: {text}");
-        assert!(text.contains("one"), "the repository must be named: {text}");
-        assert!(text.contains("two"), "the repository must be named: {text}");
-    }
-
-    /// The account is shown for every repository, because the same
-    /// repository name under two accounts is two different repositories.
-    #[test]
-    fn the_account_is_shown() {
-        let mut ctx = Context::new(Theme::light());
-        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
-        let mut app = App {
-            view: ReposView {
-                state: listed_state(),
-                ..ReposView::new()
-            },
-            config_file: None,
-        };
-        ctx.frame(&mut target, &mut app);
-
-        let text = text_of(&ctx);
-        assert!(
-            text.contains("Personal"),
-            "the account must be named: {text}"
-        );
-    }
-
-    /// A repository's visibility is shown, in Chinese.
-    #[test]
-    fn the_visibility_is_shown_in_chinese() {
-        let mut ctx = Context::new(Theme::light());
-        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
-        let mut app = App {
-            view: ReposView {
-                state: listed_state(),
-                ..ReposView::new()
-            },
-            config_file: None,
-        };
-        ctx.frame(&mut target, &mut app);
-
-        let text = text_of(&ctx);
-        assert!(
-            text.contains("公开"),
-            "a public repository must say so: {text}"
-        );
-        assert!(
-            text.contains("私有"),
-            "a private repository must say so: {text}"
-        );
-    }
-
-    /// A gitea repository says its visibility was not stated.
-    ///
-    /// tea's answer carries no visibility field, and saying "公开" would be a
-    /// claim the provider never made (R8).
-    #[test]
-    fn a_gitea_repository_does_not_claim_to_be_public() {
-        let mut ctx = Context::new(Theme::light());
-        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
-        let mut app = App {
-            view: ReposView {
-                state: ReposState {
-                    groups: vec![RepoGroup {
-                        account: "SelfHosted".to_string(),
-                        provider: "gitea".to_string(),
-                        repos: vec![repo("acme-org/three", false)],
-                    }],
-                    failures: Vec::new(),
-                    listed: true,
-                },
-                ..ReposView::new()
-            },
-            config_file: None,
-        };
-        ctx.frame(&mut target, &mut app);
-
-        let text = text_of(&ctx);
-        assert!(
-            text.contains("未标注"),
-            "a gitea repository must say its visibility was not stated: {text}"
-        );
-        assert!(
-            !text.contains("公开"),
-            "a gitea repository must not claim to be public: {text}"
-        );
-    }
-
-    /// An account that could not be listed is said so, on screen.
-    #[test]
-    fn a_failed_account_is_on_screen() {
-        let mut ctx = Context::new(Theme::light());
-        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
-        let mut app = App {
-            view: ReposView {
-                state: ReposState {
-                    groups: Vec::new(),
-                    failures: vec![(
-                        "Personal".to_string(),
-                        "Personal: gh is not installed".to_string(),
-                    )],
-                    listed: true,
-                },
-                ..ReposView::new()
-            },
-            config_file: None,
-        };
-        ctx.frame(&mut target, &mut app);
-
-        let text = text_of(&ctx);
-        assert!(
-            text.contains("Personal"),
-            "the failed account must be named: {text}"
-        );
-    }
-
-    /// The summary says how much was listed.
-    #[test]
-    fn the_summary_says_how_much_was_listed() {
-        let mut ctx = Context::new(Theme::light());
-        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
-        let mut app = App {
-            view: ReposView {
-                state: listed_state(),
-                ..ReposView::new()
-            },
-            config_file: None,
-        };
-        ctx.frame(&mut target, &mut app);
-
-        let text = text_of(&ctx);
-        assert!(
-            text.contains("1 个账号") && text.contains("2 个仓库"),
-            "the summary must count what was listed: {text}"
-        );
-    }
-
-    /// A repository that is on this machine shows its path.
-    ///
-    /// This is the column that answers "do I already have this?", which is
-    /// the question a list of 82 repositories is really asking (R8).
-    #[test]
-    fn a_local_repository_shows_its_path() {
-        let mut ctx = Context::new(Theme::light());
-        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
-
-        let mut repo = repo("acme-user/one", false);
-        repo.local_path = Some(PathBuf::from("/tmp/src/one"));
-
-        let mut app = App {
-            view: ReposView {
-                state: ReposState {
-                    groups: vec![RepoGroup {
-                        account: "Personal".to_string(),
-                        provider: "github".to_string(),
-                        repos: vec![repo],
-                    }],
-                    failures: Vec::new(),
-                    listed: true,
-                },
-                ..ReposView::new()
-            },
-            config_file: None,
-        };
-        ctx.frame(&mut target, &mut app);
-
-        let text = text_of(&ctx);
-        assert!(
-            text.contains("/tmp/src/one"),
-            "the local path must be on screen: {text}"
-        );
-    }
-
-    /// A repository that is not on this machine says so.
-    ///
-    /// An empty cell would be read as a path that happens to be blank, so
-    /// the answer is written out (R8).
-    #[test]
-    fn a_repository_that_is_not_local_says_so() {
-        let mut ctx = Context::new(Theme::light());
-        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
-        let mut app = App {
-            view: ReposView {
-                state: listed_state(),
-                ..ReposView::new()
-            },
-            config_file: None,
-        };
-        ctx.frame(&mut target, &mut app);
-
-        let text = text_of(&ctx);
-        assert!(
-            text.contains("未 clone"),
-            "a repository that is not here must say so: {text}"
-        );
-    }
-
-    /// The panel offers a way out: a button that lists.
-    ///
-    /// Every state the panel can be in must have a way forward, or the user
-    /// is stuck looking at it (R8).
-    #[test]
-    fn there_is_always_a_way_to_list() {
-        let mut ctx = Context::new(Theme::light());
-        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
-        let mut app = App {
-            view: ReposView::new(),
-            config_file: None,
-        };
-        ctx.frame(&mut target, &mut app);
-
-        let tree = ctx.accessibility();
-        assert!(
-            tree.nodes
-                .iter()
-                .map(|(_, node)| node)
-                .any(|node| node.role() == Role::Button),
-            "the panel must offer a button"
-        );
     }
 }

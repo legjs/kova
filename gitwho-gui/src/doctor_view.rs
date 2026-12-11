@@ -66,16 +66,48 @@ impl DoctorView {
 /// Draw the panel.
 pub fn render(ui: &mut Ui<'_>, view: &mut DoctorView, config_file: Option<&Path>) {
     let theme = ui.theme();
-    ui.column().w_fill().h_fill().gap(12).children(|ui| {
+    ui.column().w_fill().h_fill().gap(14).children(|ui| {
+        // The bar across the top, so the panel reads as the same kind of
+        // thing as the others (R8).
+        ui.row().w_fill().gap(10).items_center().children(|ui| {
+            ui.icon(cpui::IconName::Heart);
+            ui.text("诊断").font_semibold();
+            ui.text("检查接线是否一致").muted().text_sm();
+        });
+
         // The run button, and the error of a run that could not happen.
-        ui.row().w_fill().gap(8).children(|ui| {
-            if ui.button("运行诊断").clicked() {
+        ui.row().w_fill().gap(8).items_center().children(|ui| {
+            if ui
+                .button("运行诊断")
+                .icon(cpui::IconName::Heart)
+                .primary()
+                .clicked()
+            {
                 view.run(config_file);
             }
             if let Some(error) = &view.error {
                 ui.alert(error.clone()).danger();
             }
         });
+
+        // Before a run there is nothing to say, and saying nothing looks
+        // like a panel that failed to load. A card that says what the check
+        // is for is the difference between "not run" and "broken" (R8).
+        if view.state.is_none() {
+            ui.column()
+                .w_fill()
+                .gap(6)
+                .p(20)
+                .items_center()
+                .bg(theme.muted)
+                .rounded(theme.radius_lg)
+                .children(|ui| {
+                    ui.icon(cpui::IconName::ShieldCheck);
+                    ui.text("点「运行诊断」检查账号配置和 git 接线是否一致。")
+                        .muted();
+                });
+            return;
+        }
 
         // The status bar: what the run found, at a glance.
         if let Some(state) = &view.state {

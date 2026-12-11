@@ -107,7 +107,6 @@ impl App for GitwhoApp {
                 ui.column()
                     .w_fill()
                     .h_fill()
-                    .p(16)
                     .children(|ui| match self.page {
                         Page::Accounts => {
                             accounts_view::render(ui, &mut self.accounts, self.path.as_deref());
@@ -133,13 +132,29 @@ impl App for GitwhoApp {
 /// colours are semantic -- they mean the same thing in every panel -- and a
 /// legend says so once instead of every panel repeating it (R8).
 fn render_title_bar(ui: &mut Ui<'_>) {
-    ui.row().w_fill().gap(8).px(12).py(8).children(|ui| {
-        ui.text("gitwho").font_medium();
-        ui.spacer();
-        ui.badge("已匹配").tone(cpui::Tone::Success);
-        ui.badge("未匹配").tone(cpui::Tone::Warning);
-        ui.badge("默认兜底").tone(cpui::Tone::Accent);
-    });
+    let theme = ui.theme();
+
+    ui.row()
+        .w_fill()
+        .gap(10)
+        .px(16)
+        .py(10)
+        .bg(theme.muted)
+        .children(|ui| {
+            ui.icon(IconName::GitBranch);
+            ui.text("gitwho").font_semibold();
+
+            ui.spacer();
+
+            // The legend of the four states' colours, shown as a key. The
+            // colours are semantic -- they mean the same thing in every
+            // panel -- and a legend says so once instead of every panel
+            // repeating it (R8).
+            ui.text("图例").muted().text_sm();
+            ui.badge("已匹配").tone(cpui::Tone::Success);
+            ui.badge("未匹配").tone(cpui::Tone::Warning);
+            ui.badge("默认兜底").tone(cpui::Tone::Accent);
+        });
 }
 
 /// The nav on the left: the app's name and the four panels.
@@ -152,25 +167,54 @@ fn render_title_bar(ui: &mut Ui<'_>) {
 /// same on all four sides, so the stripe is a child column of its own.
 fn render_nav(ui: &mut Ui<'_>, page: &mut Page) {
     let theme = ui.theme();
-    ui.column().w(140.0).h_fill().p(8).gap(2).children(|ui| {
-        ui.text("gitwho").muted().text_sm();
-        ui.spacer();
-        for candidate in [Page::Accounts, Page::Resolve, Page::Repos, Page::Doctor] {
-            let selected = *page == candidate;
-            let accent = theme.accent;
-            ui.row().w_fill().gap(0).children(|ui| {
-                if selected {
-                    ui.column()
-                        .w(ACCENT_STRIPE)
-                        .h_fill()
-                        .rounded(ACCENT_STRIPE / 2.0)
-                        .bg(accent);
-                }
-                ui.sidebar_item(page, candidate, candidate.label())
-                    .icon(candidate.icon());
-            });
-        }
-    });
+    ui.column()
+        .w(168.0)
+        .h_fill()
+        .p(10)
+        .gap(3)
+        .bg(theme.muted)
+        .children(|ui| {
+            ui.text("面板").muted().text_sm();
+            ui.spacer();
+            for candidate in [Page::Accounts, Page::Resolve, Page::Repos, Page::Doctor] {
+                let selected = *page == candidate;
+                let accent = theme.accent;
+                ui.row().w_fill().gap(0).children(|ui| {
+                    if selected {
+                        ui.column()
+                            .w(ACCENT_STRIPE)
+                            .h_fill()
+                            .rounded(ACCENT_STRIPE / 2.0)
+                            .bg(accent);
+                    }
+                    ui.sidebar_item(page, candidate, candidate.label())
+                        .icon(candidate.icon());
+                });
+            }
+        });
+}
+
+/// The panel of a page, drawn on its own.
+///
+/// The app draws the title bar, the nav and the panel together; this draws
+/// only the panel, so a test can look at one without the rest. It is what
+/// the offscreen screenshots use, and it is the same call the app makes, so
+/// what a screenshot shows is what the app shows (R8).
+pub fn render_panel(ui: &mut Ui<'_>, page: Page) {
+    render_panel_with(ui, page, None)
+}
+
+/// The panel of a page, drawn against a given accounts file.
+pub fn render_panel_with(ui: &mut Ui<'_>, page: Page, path: Option<PathBuf>) {
+    let mut app = GitwhoApp::with_accounts_path(path.clone());
+    app.page = page;
+    app.path = path;
+    match page {
+        Page::Accounts => accounts_view::render(ui, &mut app.accounts, app.path.as_deref()),
+        Page::Resolve => resolve_view::render(ui, &mut app.resolve, app.path.as_deref()),
+        Page::Repos => repos_view::render(ui, &mut app.repos, app.path.as_deref()),
+        Page::Doctor => doctor_view::render(ui, &mut app.doctor, app.path.as_deref()),
+    }
 }
 
 /// Opens the app's window and runs until it closes.

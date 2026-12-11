@@ -18,3 +18,4 @@ pub mod messages;
 pub mod model;
 pub mod repos_view;
 pub mod resolve_view;
+pub mod widgets;

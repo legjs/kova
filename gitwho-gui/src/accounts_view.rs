@@ -704,19 +704,34 @@ fn provider_color(provider: &str, theme: &Theme) -> cpui::Color {
 /// from the values the fields hold now, not from the values they held when
 /// the frame started.
 pub fn render(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
-    ui.row()
-        .w_fill()
-        .h_fill()
-        .gap(16)
-        .p(16)
-        .items_start()
-        .children(|ui| {
-            render_list(ui, view);
-            render_form(ui, view, path);
-        });
+    ui.column().w_fill().h_fill().gap(14).children(|ui| {
+        render_header(ui);
+
+        ui.row()
+            .w_fill()
+            .h_fill()
+            .gap(14)
+            .items_start()
+            .children(|ui| {
+                render_list(ui, view);
+                render_form(ui, view, path);
+            });
+    });
     // The toast is declared after the panel, so the confirmation is the last
     // thing on screen: it belongs to what just happened, not to the form.
     render_toast(ui, view);
+}
+
+/// The bar across the top: what the panel is for.
+///
+/// Every panel has one, so the application reads as one thing rather than
+/// three screens that happen to share a window (R8).
+fn render_header(ui: &mut Ui<'_>) {
+    ui.row().w_fill().gap(10).items_center().children(|ui| {
+        ui.icon(cpui::IconName::User);
+        ui.text("账号").font_semibold();
+        ui.text("编辑 accounts.toml").muted().text_sm();
+    });
 }
 
 /// The account list, on the left.
@@ -726,7 +741,9 @@ fn render_list(ui: &mut Ui<'_>, view: &mut AccountsView) {
     let selected = view.state.selected;
 
     ui.column().w(LIST_WIDTH).h_fill().gap(8).children(|ui| {
-        ui.text(format_args!("{count} 个账号")).muted().text_sm();
+        ui.text(format_args!("{count} 个账号 · 点击以编辑"))
+            .muted()
+            .text_sm();
         if count == 0 {
             ui.text("配置里没有账号").muted();
             return;
@@ -857,31 +874,51 @@ fn render_form(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
         // The fields, drawn into the form the panel holds. The panel writes
         // them back after this, so what the user typed is what the panel
         // knows.
+        //
+        // The fields and the buttons sit on one card: a form with no surface
+        // behind it reads as a list of loose labels, and a form whose
+        // buttons are outside the card has been cut in half (R8).
+        let theme = ui.theme();
         let mut form = view.form.clone();
-        render_fields(ui, &mut form);
-        view.form = form;
 
-        // Now that the fields have been drawn, the panel knows what they say.
-        // Everything below reads the panel's own state, not a copy of it
-        // taken before the fields were drawn.
-        view.check_globs();
-        let dirty = view.is_dirty();
+        ui.column()
+            .w_fill()
+            .gap(12)
+            .p(16)
+            .bg(theme.surface)
+            .border(1.0, theme.border)
+            .rounded(theme.radius_lg)
+            .children(|ui| {
+                render_fields(ui, &mut form);
 
-        // The status is drawn in exactly one place: the marker by the
-        // buttons. Two markers saying the same thing are two claims about
-        // the same form, and they can disagree (R8).
-        let danger = ui.theme().danger;
-        for error in &view.glob_errors {
-            ui.text(format_args!(
-                "{}「{}」无效：{}",
-                field_label(error.field),
-                error.pattern,
-                glob_reason(&error.reason)
-            ))
-            .text_color(danger)
-            .text_sm();
-        }
-        render_actions(ui, view, path, dirty);
+                // The panel is told what the fields now hold before the
+                // dirty question is asked: the question is asked of the
+                // panel's own form, so the form has to be the one the fields
+                // were just drawn into (R8).
+                view.form = form.clone();
+
+                // Now that the fields have been drawn, the panel knows what
+                // they say. Everything below reads the panel's own state,
+                // not a copy of it taken before the fields were drawn.
+                view.check_globs();
+                let dirty = view.is_dirty();
+
+                // The status is drawn in exactly one place: the marker by
+                // the buttons. Two markers saying the same thing are two
+                // claims about the same form, and they can disagree (R8).
+                let danger = ui.theme().danger;
+                for error in &view.glob_errors {
+                    ui.text(format_args!(
+                        "{}「{}」无效：{}",
+                        field_label(error.field),
+                        error.pattern,
+                        glob_reason(&error.reason)
+                    ))
+                    .text_color(danger)
+                    .text_sm();
+                }
+                render_actions(ui, view, path, dirty);
+            });
     });
 }
 

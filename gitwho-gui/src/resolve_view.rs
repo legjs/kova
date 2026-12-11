@@ -324,25 +324,59 @@ fn error_message(message: &str) -> String {
 
 /// The panel, drawn into `ui`.
 pub fn render(ui: &mut Ui<'_>, view: &mut ResolveView, config_path: Option<&Path>) {
-    ui.column().w_fill().h_fill().gap(16).children(|ui| {
-        // The path field and the button that acts on it.
-        ui.row().w_fill().gap(8).items_center().children(|ui| {
-            ui.text("仓库路径").muted().text_sm();
-            let submitted = ui
-                .text_input(&mut view.state.input_path)
-                .placeholder("/path/to/repo")
-                .w_fill()
-                .submitted();
-            if ui.button("解析").primary().clicked() || submitted {
-                resolve(view, config_path);
-            }
+    ui.column().w_fill().h_fill().gap(14).children(|ui| {
+        // The bar across the top, so the panel reads as the same kind of
+        // thing as the others (R8).
+        ui.row().w_fill().gap(10).items_center().children(|ui| {
+            ui.icon(cpui::IconName::Compass);
+            ui.text("解析").font_semibold();
+            ui.text("这个仓库属于哪个账号").muted().text_sm();
         });
+
+        // The path field and the button that acts on it, on a card: the
+        // input and its action are one thing, and a bare input floating on
+        // the window reads as a search box that belongs to nothing.
+        let theme = ui.theme();
+        ui.column()
+            .w_fill()
+            .gap(10)
+            .p(14)
+            .bg(theme.surface)
+            .border(1.0, theme.border)
+            .rounded(theme.radius_lg)
+            .children(|ui| {
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.text("仓库路径")
+                        .muted()
+                        .text_sm()
+                        .w(KEY_WIDTH)
+                        .text_align(cpui::Align::End);
+                    let submitted = ui
+                        .text_input(&mut view.state.input_path)
+                        .placeholder("/path/to/repo")
+                        .w_fill()
+                        .submitted();
+                    if ui.button("解析").primary().clicked() || submitted {
+                        resolve(view, config_path);
+                    }
+                });
+            });
 
         let Some(outcome) = view.state.outcome.clone() else {
             // Nothing resolved yet: say so, rather than showing an empty card
             // that looks like an answer with nothing in it (R8).
-            ui.text("填入仓库路径，点「解析」看看这个仓库属于谁。")
-                .muted();
+            ui.column()
+                .w_fill()
+                .gap(6)
+                .p(20)
+                .items_center()
+                .bg(theme.muted)
+                .rounded(theme.radius_lg)
+                .children(|ui| {
+                    ui.icon(cpui::IconName::Compass);
+                    ui.text("填入仓库路径，点「解析」看看这个仓库属于谁。")
+                        .muted();
+                });
             return;
         };
 
