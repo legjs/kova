@@ -1,0 +1,522 @@
+//! The read-only history panel: virtual graph rows and a selected commit.
+
+// The private panel is wired into the app in Task 5 of the history plan.
+#![allow(dead_code)]
+
+use std::path::{Path as RepoPath, PathBuf};
+
+use cpui::{Color, FillRule, LineCap, Path, StrokeStyle, Ui};
+
+use crate::history::{self, History, MAX_COMMITS};
+
+const LANE_W: f32 = 14.0;
+const ROW_H: f32 = 26.0;
+const MAX_LANES: usize = 18;
+const PALETTE: [u32; 8] = [
+    0x3b82f6, 0x22c55e, 0xf97316, 0xec4899, 0x14b8a6, 0xa855f7, 0xeab308, 0xef4444,
+];
+
+/// The navigation requested by this frame.
+pub enum HistorySignal {
+    None,
+    Back,
+}
+
+/// Repository data and interaction state, retained between frames.
+#[derive(Default)]
+pub struct HistoryView {
+    repo: Option<PathBuf>,
+    history: Option<History>,
+    error: Option<String>,
+    selected: Option<usize>,
+    jump: Option<usize>,
+    /// Reserved for the jump search added in Task 4.
+    query: String,
+}
+
+impl HistoryView {
+    /// A panel with no repository open.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Load a repository once, clearing state belonging to the previous one.
+    pub fn open(&mut self, repo: &RepoPath) {
+        self.repo = Some(repo.to_path_buf());
+        self.selected = None;
+        self.jump = None;
+        self.query.clear();
+        self.error = None;
+        self.history = match history::load(repo, MAX_COMMITS) {
+            Ok(history) => Some(history),
+            Err(error) => {
+                self.error = Some(error.to_string());
+                None
+            }
+        };
+    }
+}
+
+/// Draw the header, virtual graph list and static commit details.
+pub fn render(ui: &mut Ui<'_>, view: &mut HistoryView) -> HistorySignal {
+    let theme = ui.theme();
+    let mut signal = HistorySignal::None;
+
+    ui.column().w_fill().h_fill().children(|ui| {
+        ui.row()
+            .w_fill()
+            .gap(8)
+            .items_center()
+            .px(12)
+            .py(8)
+            .bg(theme.surface)
+            .border(1.0, theme.border)
+            .children(|ui| {
+                if ui.button("返回").clicked() {
+                    signal = HistorySignal::Back;
+                }
+                if let Some(repo) = &view.repo {
+                    let name = repo.file_name().unwrap_or(repo.as_os_str());
+                    ui.text(name.to_string_lossy()).font_medium();
+                }
+                if let Some(history) = &view.history {
+                    ui.text(format!("{} 提交", history.commits.len()))
+                        .muted()
+                        .text_sm();
+                    if history.truncated {
+                        let mut max = MAX_COMMITS.to_string();
+                        let mut i = max.len();
+                        while i > 3 {
+                            i -= 3;
+                            max.insert(i, ',');
+                        }
+                        ui.text(format!("已截断，仅显示最近 {max} 个提交"))
+                            .text_sm()
+                            .text_color(theme.warning);
+                    }
+                }
+            });
+
+        if view.repo.is_none() {
+            ui.text("从仓库面板打开历史").muted();
+            return;
+        }
+        if let Some(error) = &view.error {
+            ui.alert(error).danger();
+            return;
+        }
+        let Some(history) = &view.history else {
+            ui.text("尚未加载提交历史").muted();
+            return;
+        };
+        if history.commits.is_empty() {
+            ui.text("空仓库，没有提交").muted();
+            return;
+        }
+
+        ui.row().w_fill().h_fill().children(|ui| {
+            let list = ui
+                .list(history.commits.len())
+                .row_height(ROW_H)
+                .fill()
+                .show(|ui, row| {
+                    let commit = &history.commits[row];
+                    let (_, response) = ui
+                        .row()
+                        .w_fill()
+                        .h_fill()
+                        .gap(8)
+                        .items_center()
+                        .px(4)
+                        .bg(if view.selected == Some(row) {
+                            theme.selection
+                        } else {
+                            Color::hex(0).alpha(0.0)
+                        })
+                        .children_with_response(|ui| {
+                            let width = history.lanes.min(MAX_LANES) as f32 * LANE_W + 12.0;
+                            ui.canvas(width, ROW_H).paint(|p| draw_row(p, history, row));
+                            for name in &commit.refs {
+                                ui.badge(name);
+                            }
+                            ui.text(&commit.hash[..7.min(commit.hash.len())])
+                                .mono()
+                                .muted()
+                                .text_sm();
+                            ui.text(&commit.subject).truncate().w_fill();
+                            ui.text(&commit.author).muted().text_sm();
+                        });
+                    if response.clicked() {
+                        view.selected = Some(row);
+                        view.jump = Some(row);
+                    }
+                });
+            if let Some(row) = view.jump.take() {
+                ui.scroll_to_row(&list, row);
+            }
+
+            ui.column()
+                .w(320.0)
+                .h_fill()
+                .gap(8)
+                .px(12)
+                .py(10)
+                .bg(theme.surface)
+                .border(1.0, theme.border)
+                .children(|ui| {
+                    if let Some(commit) = view.selected.and_then(|i| history.commits.get(i)) {
+                        ui.text("提交").font_medium();
+                        ui.text(&commit.subject);
+                        ui.text(&commit.hash).mono().muted().text_sm();
+                        ui.text(format!("{} · {}", commit.author, commit.date))
+                            .muted()
+                            .text_sm();
+                        for name in &commit.refs {
+                            ui.badge(name);
+                        }
+                    } else {
+                        ui.text("点一行选中一个提交").muted();
+                    }
+                });
+        });
+    });
+    signal
+}
+
+fn lane_color(lane: usize) -> Color {
+    Color::hex(PALETTE[lane % PALETTE.len()])
+}
+
+/// Draw straight, incoming and outgoing edges before the commit's dot.
+fn draw_row(p: &mut cpui::Painter<'_>, history: &History, row: usize) {
+    let layout = &history.rows[row];
+    let h = ROW_H;
+    let x = |lane: usize| 6.0 + lane.min(MAX_LANES - 1) as f32 * LANE_W + LANE_W / 2.0;
+
+    for &(from, to) in &layout.edges {
+        let color = lane_color(from);
+        let (x1, x2) = (x(from), x(to));
+        if from == to {
+            let top = if from == layout.lane { h * 0.5 } else { 0.0 };
+            p.line((x1, top), (x1, h), 2.0, color);
+        } else if to == layout.lane {
+            let mut path = Path::new();
+            path.move_to(x1, 0.0)
+                .quad_to((x1 + x2) / 2.0, h * 0.25, x2, h * 0.5);
+            p.stroke_path(&path, StrokeStyle::new(2.0).cap(LineCap::Round), color);
+        } else {
+            let mut path = Path::new();
+            path.move_to(x1, h * 0.5)
+                .quad_to((x1 + x2) / 2.0, h * 0.75, x2, h);
+            p.stroke_path(&path, StrokeStyle::new(2.0).cap(LineCap::Round), color);
+        }
+    }
+
+    // Layout edges describe outgoing lanes; roots still need their incoming half.
+    let enters_lane = row.checked_sub(1).is_some_and(|previous| {
+        let previous = &history.rows[previous];
+        previous
+            .edges
+            .iter()
+            .any(|&(from, to)| to == layout.lane && (from == to || from == previous.lane))
+    });
+    if enters_lane {
+        let lane_x = x(layout.lane);
+        p.line(
+            (lane_x, 0.0),
+            (lane_x, h * 0.5),
+            2.0,
+            lane_color(layout.lane),
+        );
+    }
+
+    let mut dot = Path::new();
+    dot.arc((x(layout.lane), h * 0.5), 4.5, 0.0, std::f32::consts::TAU);
+    p.fill_path(&dot, FillRule::NonZero, lane_color(layout.lane));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history::{self, Commit};
+    use cpui::accesskit::{Node, Role};
+    use cpui::{Context, Offscreen, Theme, Ui};
+    use std::path::{Path, PathBuf};
+
+    struct App {
+        view: HistoryView,
+        signal: HistorySignal,
+    }
+
+    impl cpui::App for App {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            // CPUI rebuilds until stable; retain an event from an earlier pass.
+            if let HistorySignal::Back = render(ui, &mut self.view) {
+                self.signal = HistorySignal::Back;
+            }
+        }
+    }
+
+    fn offscreen(view: HistoryView) -> (Context, Offscreen, App) {
+        (
+            Context::new(Theme::light()),
+            Offscreen::new(1100.0, 720.0, 1.0).expect("an offscreen target"),
+            App {
+                view,
+                signal: HistorySignal::None,
+            },
+        )
+    }
+
+    fn commit(hash: &str, parents: &[&str], subject: &str) -> Commit {
+        Commit {
+            hash: hash.into(),
+            parents: parents.iter().map(|p| (*p).into()).collect(),
+            author: "acme-author".into(),
+            date: "2026-12-11T12:00:00+08:00".into(),
+            subject: subject.into(),
+            refs: vec!["main".into(), "v1.0".into()],
+        }
+    }
+
+    fn populated_view() -> HistoryView {
+        let mut view = HistoryView::new();
+        view.repo = Some(PathBuf::from("/example/acme-repo"));
+        // The four rows exercise straight, outgoing and incoming edges.
+        view.history = Some(history::layout(vec![
+            commit("abcdef0123456789", &["A", "B"], "合并分支 🦀"),
+            commit("A", &["P"], "主线提交"),
+            commit("B", &["P"], "侧支提交"),
+            commit("P", &[], "初始提交"),
+        ]));
+        view
+    }
+
+    fn has_text(ctx: &Context, text: &str) -> bool {
+        ctx.accessibility().nodes.iter().any(|(_, node)| {
+            node.label().is_some_and(|s| s.contains(text))
+                || node.value().is_some_and(|s| s.contains(text))
+        })
+    }
+
+    fn find(ctx: &Context, role: Role, text: &str) -> Node {
+        ctx.accessibility()
+            .nodes
+            .iter()
+            .map(|(_, node)| node)
+            .find(|node| {
+                node.role() == role && (node.label() == Some(text) || node.value() == Some(text))
+            })
+            .unwrap_or_else(|| panic!("no {role:?} {text}"))
+            .clone()
+    }
+
+    fn press(ctx: &mut Context, target: &mut Offscreen, app: &mut App, node: Node) {
+        let bounds = node.bounds().expect("the node has bounds");
+        ctx.input.pointer = Some((
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        ));
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(target, app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(target, app);
+    }
+
+    fn git(repo: &Path, args: &[&str]) {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "acme-author")
+            .env("GIT_AUTHOR_EMAIL", "acme-author@example.com")
+            .env("GIT_COMMITTER_NAME", "acme-author")
+            .env("GIT_COMMITTER_EMAIL", "acme-author@example.com")
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn graph_pixels(history: History) -> Vec<u32> {
+        struct Graph(History);
+        impl cpui::App for Graph {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                ui.column().gap(0).children(|ui| {
+                    for row in 0..self.0.commits.len() {
+                        ui.canvas(40.0, ROW_H).paint(|p| draw_row(p, &self.0, row));
+                    }
+                });
+            }
+        }
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(40.0, ROW_H * history.commits.len() as f32, 1.0)
+            .expect("an offscreen graph");
+        assert!(ctx.frame(&mut target, &mut Graph(history)).drawn);
+        target.snapshot().pixels.clone()
+    }
+
+    #[test]
+    fn a_root_keeps_the_incoming_half_of_its_lane() {
+        let pixels = graph_pixels(history::layout(vec![
+            commit("A", &["P"], "子提交"),
+            commit("P", &[], "根提交"),
+        ]));
+        assert_eq!(pixels[29 * 40 + 13] & 0xffffff, PALETTE[0]);
+        assert_ne!(pixels[48 * 40 + 13] & 0xffffff, PALETTE[0]);
+    }
+
+    #[test]
+    fn a_head_has_no_lane_above_its_dot() {
+        let pixels = graph_pixels(history::layout(vec![
+            commit("A", &["P"], "子提交"),
+            commit("P", &[], "根提交"),
+        ]));
+        assert_ne!(pixels[3 * 40 + 13] & 0xffffff, PALETTE[0]);
+        assert_eq!(pixels[22 * 40 + 13] & 0xffffff, PALETTE[0]);
+    }
+
+    #[test]
+    fn unrelated_roots_do_not_gain_a_connection() {
+        let pixels = graph_pixels(history::layout(vec![
+            commit("A", &[], "独立提交"),
+            commit("B", &[], "另一个独立提交"),
+        ]));
+        assert_ne!(pixels[29 * 40 + 13] & 0xffffff, PALETTE[0]);
+        assert_eq!(pixels[39 * 40 + 13] & 0xffffff, PALETTE[0]);
+    }
+
+    #[test]
+    fn an_open_repository_renders_offscreen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        git(dir.path(), &["init", "-q", "-b", "main"]);
+        git(
+            dir.path(),
+            &[
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "初始提交 🦀",
+            ],
+        );
+        let mut view = HistoryView::new();
+        view.open(dir.path());
+        assert!(view.error.is_none());
+        assert_eq!(
+            view.history.as_ref().expect("loaded history").commits.len(),
+            1
+        );
+        let (mut ctx, mut target, mut app) = offscreen(view);
+        assert!(ctx.frame(&mut target, &mut app).drawn);
+        assert!(has_text(&ctx, "1 提交"));
+        assert!(has_text(&ctx, "初始提交 🦀"));
+    }
+
+    #[test]
+    fn selecting_a_row_fills_the_detail_pane() {
+        let (mut ctx, mut target, mut app) = offscreen(populated_view());
+        assert!(ctx.frame(&mut target, &mut app).drawn);
+        assert!(app.view.selected.is_none());
+        assert!(has_text(&ctx, "点一行选中一个提交"));
+        app.view.selected = Some(0);
+        assert!(ctx.frame(&mut target, &mut app).drawn);
+        assert!(!has_text(&ctx, "点一行选中一个提交"));
+        assert!(has_text(&ctx, "提交"));
+        assert!(has_text(&ctx, "合并分支 🦀"));
+        assert!(has_text(&ctx, "abcdef0123456789"));
+        assert!(has_text(&ctx, "acme-author"));
+        assert!(has_text(&ctx, "2026-12-11T12:00:00+08:00"));
+        assert!(has_text(&ctx, "v1.0"));
+    }
+
+    #[test]
+    fn a_failed_repository_shows_the_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut view = populated_view();
+        view.selected = Some(2);
+        view.jump = Some(2);
+        view.query = "旧搜索".into();
+        view.open(dir.path());
+        assert!(view.history.is_none());
+        assert!(view.selected.is_none());
+        assert!(view.jump.is_none());
+        assert!(view.query.is_empty());
+        assert_eq!(view.repo.as_deref(), Some(dir.path()));
+        assert!(view
+            .error
+            .as_deref()
+            .is_some_and(|s| s.contains("不是 Git 仓库")));
+        let (mut ctx, mut target, mut app) = offscreen(view);
+        assert!(ctx.frame(&mut target, &mut app).drawn);
+        assert!(has_text(&ctx, "不是 Git 仓库"));
+        let back = find(&ctx, Role::Button, "返回");
+        press(&mut ctx, &mut target, &mut app, back);
+        assert!(matches!(app.signal, HistorySignal::Back));
+    }
+
+    #[test]
+    fn the_title_bar_names_a_truncated_history() {
+        let mut view = populated_view();
+        view.history.as_mut().unwrap().truncated = true;
+        let (mut ctx, mut target, mut app) = offscreen(view);
+        assert!(ctx.frame(&mut target, &mut app).drawn);
+        assert!(has_text(&ctx, "acme-repo"));
+        assert!(has_text(&ctx, "4 提交"));
+        assert!(has_text(&ctx, "已截断，仅显示最近 100,000 个提交"));
+    }
+
+    #[test]
+    fn row_click_selects() {
+        let (mut ctx, mut target, mut app) = offscreen(populated_view());
+        ctx.frame(&mut target, &mut app);
+        let row = find(&ctx, Role::Label, "合并分支 🦀");
+        press(&mut ctx, &mut target, &mut app, row);
+        assert_eq!(app.view.selected, Some(0));
+        assert!(has_text(&ctx, "abcdef0123456789"));
+        assert!(
+            app.view.jump.is_none(),
+            "the pending scroll must be consumed"
+        );
+        let row = find(&ctx, Role::Label, "侧支提交");
+        press(&mut ctx, &mut target, &mut app, row);
+        assert_eq!(app.view.selected, Some(2));
+    }
+
+    #[test]
+    fn an_unopened_view_names_the_missing_repository() {
+        let (mut ctx, mut target, mut app) = offscreen(HistoryView::new());
+        assert!(ctx.frame(&mut target, &mut app).drawn);
+        assert!(has_text(&ctx, "从仓库面板打开历史"));
+    }
+
+    #[test]
+    fn opening_an_empty_repository_clears_the_previous_state() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        git(dir.path(), &["init", "-q", "-b", "main"]);
+        let mut view = populated_view();
+        view.selected = Some(3);
+        view.jump = Some(3);
+        view.query = "旧搜索".into();
+        view.error = Some("旧错误".into());
+        view.open(dir.path());
+        assert!(view.error.is_none());
+        assert!(view.selected.is_none());
+        assert!(view.jump.is_none());
+        assert!(view.query.is_empty());
+        let (mut ctx, mut target, mut app) = offscreen(view);
+        assert!(ctx.frame(&mut target, &mut app).drawn);
+        assert!(has_text(&ctx, "空仓库，没有提交"));
+        assert!(!has_text(&ctx, "旧错误"));
+        let back = find(&ctx, Role::Button, "返回");
+        press(&mut ctx, &mut target, &mut app, back);
+        assert!(matches!(app.signal, HistorySignal::Back));
+    }
+}
