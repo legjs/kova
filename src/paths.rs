@@ -8,7 +8,7 @@
 //! token, so that is a redirect vector, not just a porting gap (R8).
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PathError {
@@ -90,6 +90,54 @@ fn consulted(layout: Layout) -> Vec<&'static str> {
     match layout {
         Layout::Unix => vec!["HOME", "USERPROFILE"],
         Layout::Windows => vec!["APPDATA", "HOME", "USERPROFILE"],
+    }
+}
+
+/// The user's home directory.
+///
+/// `HOME`, or `USERPROFILE` where there is no `HOME` -- the same order
+/// [`config_dir`] reads, so a machine with only one of them set behaves the
+/// same way everywhere.
+///
+/// `None` when neither is set, or when the one that is set is empty: an
+/// empty `HOME=` is a shell clearing the variable, and treating that as a
+/// directory name would put gitwho's files in a directory called by the
+/// empty string (R8).
+pub fn home_dir(env: &Lookup<'_>) -> Option<PathBuf> {
+    present(env, "HOME")
+        .or_else(|| present(env, "USERPROFILE"))
+        .map(PathBuf::from)
+}
+
+/// Expand a leading `~` into the home directory.
+///
+/// `accounts.toml` writes paths as `~/src/personal/`, which is how a person
+/// writes them. The filesystem does not know that: `Path::new("~/src")` names
+/// a directory called `~`, relative to the working directory, so a rule
+/// written with a tilde never matches unless it is expanded first -- and a
+/// rule that never matches is indistinguishable from one that was never
+/// written (R8).
+///
+/// `None` for anything that needs no expansion, or that cannot be expanded:
+/// a path with no tilde, a `~` that is not at the start, `~anotheruser`
+/// (whose home gitwho cannot know), and any path when there is no home
+/// directory to expand into. The caller keeps the original path in that case,
+/// which is the right answer for a path that was never a tilde.
+pub fn expand_tilde(path: &Path, env: &Lookup<'_>) -> Option<PathBuf> {
+    let mut components = path.components();
+    let first = components.next()?;
+
+    if first != Component::Normal(std::ffi::OsStr::new("~")) {
+        return None;
+    }
+
+    let home = home_dir(env)?;
+
+    let rest: PathBuf = components.collect();
+    if rest.as_os_str().is_empty() {
+        Some(home)
+    } else {
+        Some(home.join(rest))
     }
 }
 

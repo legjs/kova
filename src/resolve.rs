@@ -277,7 +277,7 @@ fn resolve_path<'a>(config: &'a Config, dir: &Path) -> Option<Resolved<'a>> {
 
     for account in &config.accounts {
         for prefix in &account.paths {
-            let Ok(prefix) = Path::new(prefix).canonicalize() else {
+            let Some(prefix) = canonical_prefix(prefix) else {
                 continue;
             };
             if !target.starts_with(&prefix) {
@@ -294,6 +294,19 @@ fn resolve_path<'a>(config: &'a Config, dir: &Path) -> Option<Resolved<'a>> {
         account,
         reason: Reason::PathFallback,
     })
+}
+
+/// A configured path, made absolute and real.
+///
+/// The tilde is expanded first, because `accounts.toml` writes paths as
+/// `~/src/personal/` and the filesystem does not know that: without the
+/// expansion the path names a directory called `~`, never matches, and the
+/// rule is silently dead (R8).
+fn canonical_prefix(prefix: &str) -> Option<std::path::PathBuf> {
+    let path = Path::new(prefix);
+    let expanded = crate::paths::expand_tilde(path, &crate::paths::from_process)
+        .unwrap_or_else(|| path.to_path_buf());
+    expanded.canonicalize().ok()
 }
 
 /// How specific a pattern is: the number of characters it pins down literally.
