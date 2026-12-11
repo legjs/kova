@@ -32,7 +32,7 @@ pub struct HistoryView {
     detail_selection: Option<usize>,
     detail: Option<CommitDetail>,
     jump: Option<usize>,
-    /// Reserved for the jump search added in Task 4.
+    /// The query used to jump between matching commits on submission.
     query: String,
 }
 
@@ -59,6 +59,22 @@ impl HistoryView {
             }
         };
     }
+}
+
+/// Find the first case-insensitive subject, author or hash-prefix match from
+/// `from` (inclusive), wrapping to row zero. Empty queries never match.
+pub fn find_next(query: &str, from: usize, history: &History) -> Option<usize> {
+    if query.is_empty() {
+        return None;
+    }
+    let query = query.to_lowercase();
+    let start = from.min(history.commits.len());
+    (start..history.commits.len()).chain(0..start).find(|&row| {
+        let commit = &history.commits[row];
+        commit.subject.to_lowercase().contains(&query)
+            || commit.author.to_lowercase().contains(&query)
+            || commit.hash.to_lowercase().starts_with(&query)
+    })
 }
 
 /// Draw the header, virtual graph list and cached read-only commit details.
@@ -97,6 +113,19 @@ pub fn render(ui: &mut Ui<'_>, view: &mut HistoryView) -> HistorySignal {
                         ui.text(format!("已截断，仅显示最近 {max} 个提交"))
                             .text_sm()
                             .text_color(theme.warning);
+                    }
+                }
+                let submitted = ui
+                    .text_input(&mut view.query)
+                    .placeholder("搜索提交、作者或哈希，回车跳到下一个")
+                    .w_fill()
+                    .submitted();
+                if submitted {
+                    if let Some(row) = view.history.as_ref().and_then(|history| {
+                        find_next(&view.query, view.selected.map_or(0, |row| row + 1), history)
+                    }) {
+                        view.selected = Some(row);
+                        view.jump = Some(row);
                     }
                 }
             });
@@ -343,6 +372,69 @@ mod tests {
             commit("P", &[], "初始提交"),
         ]));
         view
+    }
+
+    #[test]
+    fn find_next_matches_subject_author_and_hash_prefix() {
+        let mut author_match = commit("22222222", &[], "另一个提交");
+        author_match.author = "acme-Élodie".into();
+        let history = history::layout(vec![
+            commit("11111111", &[], "修复 ÉTUDE 提交 🦀"),
+            author_match,
+            commit("aBcDef0123456789", &[], "最后一个提交"),
+        ]);
+
+        assert_eq!(find_next("étude", 0, &history), Some(0));
+        assert_eq!(find_next("ÉtUdE", 1, &history), Some(0));
+        assert_eq!(find_next("ÉLODIE", 0, &history), Some(1));
+        assert_eq!(find_next("élodie", 2, &history), Some(1));
+        assert_eq!(find_next("ABCd", 0, &history), Some(2));
+        assert_eq!(find_next("abcd", 3, &history), Some(2));
+        assert_eq!(find_next("提交", 0, &history), Some(0));
+        assert_eq!(find_next("提交", 1, &history), Some(1));
+        assert_eq!(find_next("提交", 2, &history), Some(2));
+        assert_eq!(find_next("提交", 3, &history), Some(0));
+        assert_eq!(find_next("bcdef", 0, &history), None);
+        assert_eq!(find_next("无匹配", 1, &history), None);
+        assert_eq!(find_next("提交", 0, &history::layout(vec![])), None);
+    }
+
+    #[test]
+    fn empty_query_does_not_move() {
+        let view = populated_view();
+        let history = view.history.as_ref().unwrap();
+        assert_eq!(find_next("", 0, history), None);
+        assert_eq!(find_next("", 2, history), None);
+        assert_eq!(find_next("", 0, &history::layout(vec![])), None);
+    }
+
+    #[test]
+    fn submitting_search_jumps_to_the_next_match_and_updates_details() {
+        let mut view = populated_view();
+        view.query = "提交".into();
+        let (mut ctx, mut target, mut app) = offscreen(view);
+        ctx.frame(&mut target, &mut app);
+        let search = find(&ctx, Role::TextInput, "提交");
+        press(&mut ctx, &mut target, &mut app, search);
+        assert_eq!(app.view.selected, None, "typing must not select a match");
+
+        for expected in [1, 2, 3, 1] {
+            ctx.input.push_key(cpui::Key::Enter);
+            ctx.frame(&mut target, &mut app);
+            assert_eq!(app.view.selected, Some(expected));
+            assert_eq!(app.view.detail_selection, Some(expected));
+            assert!(app.view.jump.is_none(), "the scroll must be consumed");
+        }
+
+        for query in ["无匹配", ""] {
+            app.view.query = query.into();
+            ctx.frame(&mut target, &mut app);
+            ctx.input.push_key(cpui::Key::Enter);
+            ctx.frame(&mut target, &mut app);
+            assert_eq!(app.view.selected, Some(1));
+            assert_eq!(app.view.detail_selection, Some(1));
+            assert!(app.view.jump.is_none());
+        }
     }
 
     fn has_text(ctx: &Context, text: &str) -> bool {
