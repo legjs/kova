@@ -541,3 +541,249 @@ mod tests {
         );
     }
 }
+
+/// A line of a read-only commit patch.
+#[derive(Debug)]
+pub struct DiffLine {
+    pub text: String,
+    pub kind: DiffKind,
+}
+
+/// The display category of a patch line, without syntax highlighting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffKind {
+    Add,
+    Del,
+    Hunk,
+    Context,
+    Meta,
+}
+
+/// File changes and patch text loaded only for the selected commit.
+#[derive(Debug)]
+pub struct CommitDetail {
+    pub files: Vec<(char, String)>,
+    pub diff: Vec<DiffLine>,
+    pub merge: bool,
+}
+
+/// Load a commit's read-only details; merges deliberately have no patch.
+/// Git failures are displayed as metadata instead of an apparently empty diff.
+pub fn show_detail(repo: &Path, commit: &Commit) -> CommitDetail {
+    let mut detail = CommitDetail {
+        files: Vec::new(),
+        diff: Vec::new(),
+        merge: commit.parents.len() > 1,
+    };
+    if detail.merge {
+        return detail;
+    }
+
+    let mut files_args = vec!["diff-tree", "--no-commit-id", "--name-status", "-r"];
+    // diff-tree otherwise omits every file in a root commit.
+    if commit.parents.is_empty() {
+        files_args.push("--root");
+    }
+    files_args.push(&commit.hash);
+    match detail_output(repo, &files_args) {
+        Ok(files) => {
+            for line in files.lines() {
+                let Some((status, path)) = line.split_once('\t') else {
+                    detail
+                        .diff
+                        .push(detail_error("改动文件列表格式无效；请检查仓库后重试"));
+                    detail.files.clear();
+                    break;
+                };
+                let Some(status) = status.chars().next() else {
+                    detail
+                        .diff
+                        .push(detail_error("改动文件列表格式无效；请检查仓库后重试"));
+                    detail.files.clear();
+                    break;
+                };
+                detail.files.push((status, path.to_owned()));
+            }
+        }
+        Err(()) => detail
+            .diff
+            .push(detail_error("读取改动文件失败；请确认 Git 和仓库仍然可用")),
+    }
+    match detail_output(repo, &["show", "--pretty=format:", &commit.hash]) {
+        Ok(patch) => detail.diff.extend(patch.lines().map(|text| {
+            let kind = if text.starts_with("Binary files") {
+                DiffKind::Meta
+            } else if text.starts_with('+') && !text.starts_with("+++") {
+                DiffKind::Add
+            } else if text.starts_with('-') && !text.starts_with("---") {
+                DiffKind::Del
+            } else if text.starts_with("@@") {
+                DiffKind::Hunk
+            } else {
+                DiffKind::Context
+            };
+            DiffLine {
+                text: text.to_owned(),
+                kind,
+            }
+        })),
+        Err(()) => detail
+            .diff
+            .push(detail_error("读取 diff 失败；请确认 Git 和仓库仍然可用")),
+    }
+    detail
+}
+
+fn detail_output(repo: &Path, args: &[&str]) -> Result<String, ()> {
+    let output = Command::new("git")
+        // Explicit user color settings must not contaminate line prefixes.
+        .args(["-c", "color.ui=false", "-c", "color.diff=false"])
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .map_err(|_| ())?;
+    if !output.status.success() {
+        return Err(());
+    }
+    String::from_utf8(output.stdout).map_err(|_| ())
+}
+
+fn detail_error(message: &str) -> DiffLine {
+    DiffLine {
+        text: message.into(),
+        kind: DiffKind::Meta,
+    }
+}
+
+#[cfg(test)]
+mod detail_tests {
+    use super::*;
+
+    fn git(repo: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "acme-author")
+            .env("GIT_AUTHOR_EMAIL", "acme-author@example.com")
+            .env("GIT_COMMITTER_NAME", "acme-author")
+            .env("GIT_COMMITTER_EMAIL", "acme-author@example.com")
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .expect("UTF-8 output")
+            .trim()
+            .into()
+    }
+
+    fn repository() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        git(dir.path(), &["init", "-q", "-b", "main"]);
+        git(dir.path(), &["config", "commit.gpgsign", "false"]);
+        dir
+    }
+
+    fn save(repo: &Path, name: &str, content: &[u8]) {
+        std::fs::write(repo.join(name), content).expect("write fixture");
+        git(repo, &["add", "--", name]);
+        git(repo, &["commit", "-q", "-m", "fixture"]);
+    }
+
+    fn two_commits() -> tempfile::TempDir {
+        let dir = repository();
+        save(dir.path(), "f.txt", b"unchanged\nold\n");
+        save(dir.path(), "f.txt", b"unchanged\nnew\n");
+        dir
+    }
+
+    #[test]
+    fn show_detail_lists_files_with_status() {
+        let dir = two_commits();
+        let history = load(dir.path(), 100).expect("history");
+        let changed = show_detail(dir.path(), &history.commits[0]);
+        assert_eq!(changed.files, [('M', "f.txt".into())]);
+        assert!(!changed.merge);
+        let root = show_detail(dir.path(), &history.commits[1]);
+        assert_eq!(root.files, [('A', "f.txt".into())]);
+    }
+
+    #[test]
+    fn diff_lines_are_classified() {
+        let dir = two_commits();
+        // A diff-specific setting overrides color.ui; the parser still needs plain text.
+        git(dir.path(), &["config", "color.diff", "always"]);
+        let history = load(dir.path(), 100).expect("history");
+        let detail = show_detail(dir.path(), &history.commits[0]);
+        for (text, kind) in [
+            ("+new", DiffKind::Add),
+            ("-old", DiffKind::Del),
+            ("@@ -1,2 +1,2 @@", DiffKind::Hunk),
+            (" unchanged", DiffKind::Context),
+            ("--- a/f.txt", DiffKind::Context),
+            ("+++ b/f.txt", DiffKind::Context),
+        ] {
+            let line = detail
+                .diff
+                .iter()
+                .find(|line| line.text == text)
+                .expect(text);
+            assert_eq!(line.kind, kind, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_merge_commit_says_so_instead_of_a_diff() {
+        let dir = two_commits();
+        git(dir.path(), &["checkout", "-q", "-b", "acme-side"]);
+        save(dir.path(), "side.txt", b"side\n");
+        git(dir.path(), &["checkout", "-q", "main"]);
+        save(dir.path(), "main.txt", b"main\n");
+        git(
+            dir.path(),
+            &["merge", "-q", "--no-ff", "acme-side", "-m", "merge"],
+        );
+        let history = load(dir.path(), 100).expect("history");
+        assert_eq!(history.commits[0].parents.len(), 2);
+        let detail = show_detail(dir.path(), &history.commits[0]);
+        assert!(detail.merge);
+        assert!(detail.files.is_empty());
+        assert!(detail.diff.is_empty());
+        // A merge short-circuits before touching Git, even if the repo disappears.
+        let missing = dir.path().join("missing");
+        let detail = show_detail(&missing, &history.commits[0]);
+        assert!(detail.merge);
+        assert!(detail.files.is_empty());
+        assert!(detail.diff.is_empty());
+    }
+
+    #[test]
+    fn binary_diff_is_a_marker_not_lines() {
+        let dir = repository();
+        // A tab and quote force Git's quoted-path representation.
+        let name = "acme\t\".bin";
+        save(dir.path(), name, b"\x00\x01");
+        let history = load(dir.path(), 100).expect("history");
+        let detail = show_detail(dir.path(), &history.commits[0]);
+        assert_eq!(detail.files, [('A', "\"acme\\t\\\".bin\"".into())]);
+        assert!(!detail.diff.is_empty());
+        assert!(!detail
+            .diff
+            .iter()
+            .any(|line| matches!(line.kind, DiffKind::Add | DiffKind::Del)));
+        let markers: Vec<_> = detail
+            .diff
+            .iter()
+            .filter(|line| line.kind == DiffKind::Meta)
+            .collect();
+        assert_eq!(markers.len(), 1);
+        assert!(markers[0].text.starts_with("Binary files "));
+    }
+}

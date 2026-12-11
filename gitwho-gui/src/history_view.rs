@@ -7,7 +7,7 @@ use std::path::{Path as RepoPath, PathBuf};
 
 use cpui::{Color, FillRule, LineCap, Path, StrokeStyle, Ui};
 
-use crate::history::{self, History, MAX_COMMITS};
+use crate::history::{self, CommitDetail, DiffKind, History, MAX_COMMITS};
 
 const LANE_W: f32 = 14.0;
 const ROW_H: f32 = 26.0;
@@ -29,6 +29,8 @@ pub struct HistoryView {
     history: Option<History>,
     error: Option<String>,
     selected: Option<usize>,
+    detail_selection: Option<usize>,
+    detail: Option<CommitDetail>,
     jump: Option<usize>,
     /// Reserved for the jump search added in Task 4.
     query: String,
@@ -44,6 +46,8 @@ impl HistoryView {
     pub fn open(&mut self, repo: &RepoPath) {
         self.repo = Some(repo.to_path_buf());
         self.selected = None;
+        self.detail_selection = None;
+        self.detail = None;
         self.jump = None;
         self.query.clear();
         self.error = None;
@@ -57,7 +61,7 @@ impl HistoryView {
     }
 }
 
-/// Draw the header, virtual graph list and static commit details.
+/// Draw the header, virtual graph list and cached read-only commit details.
 pub fn render(ui: &mut Ui<'_>, view: &mut HistoryView) -> HistorySignal {
     let theme = ui.theme();
     let mut signal = HistorySignal::None;
@@ -155,6 +159,14 @@ pub fn render(ui: &mut Ui<'_>, view: &mut HistoryView) -> HistorySignal {
                 ui.scroll_to_row(&list, row);
             }
 
+            if view.detail_selection != view.selected {
+                view.detail = view.selected.and_then(|row| {
+                    let commit = history.commits.get(row)?;
+                    Some(history::show_detail(view.repo.as_deref()?, commit))
+                });
+                view.detail_selection = view.selected;
+            }
+
             ui.column()
                 .w(320.0)
                 .h_fill()
@@ -173,6 +185,47 @@ pub fn render(ui: &mut Ui<'_>, view: &mut HistoryView) -> HistorySignal {
                             .text_sm();
                         for name in &commit.refs {
                             ui.badge(name);
+                        }
+                        if let Some(detail) = &view.detail {
+                            if detail.merge {
+                                ui.text("合并提交：不显示 diff").muted().text_sm();
+                                return;
+                            }
+                            ui.text("改动文件").font_medium();
+                            ui.list(detail.files.len())
+                                .row_height(22.0)
+                                .h(detail.files.len().min(6) as f32 * 22.0)
+                                .show(|ui, row| {
+                                    let (status, path) = &detail.files[row];
+                                    let text =
+                                        ui.text(format!("{status}  {path}")).mono().text_sm();
+                                    match status {
+                                        'A' => {
+                                            text.text_color(theme.success);
+                                        }
+                                        'D' => {
+                                            text.text_color(theme.danger);
+                                        }
+                                        _ => {}
+                                    }
+                                });
+                            ui.text("只读 diff").font_medium();
+                            ui.list(detail.diff.len())
+                                .estimated_row_height(20.0)
+                                .fill()
+                                .show(|ui, row| {
+                                    let line = &detail.diff[row];
+                                    let text = ui.text(&line.text).mono().text_sm().w_fill();
+                                    match line.kind {
+                                        DiffKind::Add => {
+                                            text.text_color(theme.success);
+                                        }
+                                        DiffKind::Del => {
+                                            text.text_color(theme.danger);
+                                        }
+                                        _ => {}
+                                    }
+                                });
                         }
                     } else {
                         ui.text("点一行选中一个提交").muted();
@@ -518,5 +571,53 @@ mod tests {
         let back = find(&ctx, Role::Button, "返回");
         press(&mut ctx, &mut target, &mut app, back);
         assert!(matches!(app.signal, HistorySignal::Back));
+    }
+
+    #[test]
+    fn the_detail_pane_renders_offscreen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        git(dir.path(), &["init", "-q", "-b", "main"]);
+        git(dir.path(), &["config", "commit.gpgsign", "false"]);
+        let long_added = format!("+new {}", "acme-change ".repeat(12));
+        for content in [
+            "unchanged\nold\n".to_owned(),
+            format!("unchanged\n{}\n", &long_added[1..]),
+        ] {
+            std::fs::write(dir.path().join("f.txt"), content).expect("write fixture");
+            git(dir.path(), &["add", "f.txt"]);
+            git(dir.path(), &["commit", "-q", "-m", "修改文件"]);
+        }
+        let mut view = HistoryView::new();
+        view.open(dir.path());
+        let (mut ctx, mut target, mut app) = offscreen(view);
+        ctx.frame(&mut target, &mut app);
+        let row = find(&ctx, Role::Label, "修改文件");
+        press(&mut ctx, &mut target, &mut app, row);
+        assert_eq!(app.view.selected, Some(0));
+        assert!(has_text(&ctx, "改动文件"));
+        assert!(has_text(&ctx, "f.txt"));
+        assert!(has_text(&ctx, "+new"));
+        assert!(has_text(&ctx, "-old"));
+        let bounds = find(&ctx, Role::Label, &long_added)
+            .bounds()
+            .expect("the patch line has bounds");
+        assert!(
+            bounds.height() > 20.0,
+            "long patch lines must wrap to stay readable"
+        );
+        assert!(app.view.detail.as_ref().is_some_and(|d| !d.diff.is_empty()));
+
+        // Repainting retains the cached detail even if the repository is unavailable.
+        std::fs::rename(dir.path().join(".git"), dir.path().join("saved-git"))
+            .expect("hide Git data");
+        assert!(ctx.frame(&mut target, &mut app).drawn);
+        assert!(has_text(&ctx, "+new"));
+
+        let mut merge_view = populated_view();
+        merge_view.selected = Some(0);
+        let (mut ctx, mut target, mut app) = offscreen(merge_view);
+        assert!(ctx.frame(&mut target, &mut app).drawn);
+        assert!(has_text(&ctx, "合并提交：不显示 diff"));
+        assert!(!has_text(&ctx, "改动文件"));
     }
 }
