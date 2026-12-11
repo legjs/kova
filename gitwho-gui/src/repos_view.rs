@@ -29,6 +29,9 @@ const VISIBILITY_WIDTH: f32 = 64.0;
 /// The width of the updated column, in logical pixels.
 const UPDATED_WIDTH: f32 = 148.0;
 
+/// The width of the local path column, in logical pixels.
+const LOCAL_WIDTH: f32 = 200.0;
+
 /// The repos panel's state.
 ///
 /// The listing is not held here: it is fetched when the user asks for it and
@@ -43,6 +46,11 @@ pub struct ReposView {
     pub account: Option<String>,
     /// The error of a listing that could not happen at all.
     pub error: Option<String>,
+    /// Whether the local repositories are looked for.
+    ///
+    /// Off by default: the scan walks the disk, and a user who only wanted
+    /// to see what is on the server should not have to wait for it.
+    pub show_local: bool,
 }
 
 impl ReposView {
@@ -64,11 +72,21 @@ pub fn render(ui: &mut Ui<'_>, view: &mut ReposView, config_file: Option<&Path>)
 
             if ui.button(label.clone()).clicked() {
                 view.error = None;
-                match run_listing(config_file, view.account.as_deref()) {
+                match run_listing(config_file, view.account.as_deref(), view.show_local) {
                     Ok(state) => view.state = state,
                     Err(message) => view.error = Some(message),
                 }
             }
+
+            // The local scan walks the disk, so it is opt-in: a user who
+            // only wanted to see what is on the server should not have to
+            // wait for a walk of their home directory.
+            //
+            // The checkbox holds the flag itself, so the click is the flag
+            // changing -- there is no second copy to keep in step.
+            let mut show_local = view.show_local;
+            ui.checkbox(&mut show_local, "显示本地已 clone 的仓库");
+            view.show_local = show_local;
 
             if let Some(error) = &view.error {
                 ui.alert(error.clone()).danger();
@@ -105,7 +123,11 @@ pub fn render(ui: &mut Ui<'_>, view: &mut ReposView, config_file: Option<&Path>)
 /// The library does the work; this only says where the config is. A config
 /// that cannot be read is the panel's own error rather than the library's
 /// English, because the interface is Chinese (R8).
-fn run_listing(config_file: Option<&Path>, account: Option<&str>) -> Result<ReposState, String> {
+fn run_listing(
+    config_file: Option<&Path>,
+    account: Option<&str>,
+    local: bool,
+) -> Result<ReposState, String> {
     let Some(config_file) = config_file else {
         return Err("没有可用的账号配置文件".to_string());
     };
@@ -115,16 +137,24 @@ fn run_listing(config_file: Option<&Path>, account: Option<&str>) -> Result<Repo
 
     let runner = gitwho::sources::ProcessRunner::unshimmed();
 
+    // The scan happens once, and every account's listing is marked against
+    // it: the same repository on disk is the same repository for all of them.
+    let found = if local {
+        model::scan_local(&config)
+    } else {
+        Vec::new()
+    };
+
     match account {
         Some(name) => {
-            let group = model::list_repos_for(&config, name, &runner)?;
+            let group = model::list_repos_for(&config, name, &runner, &found)?;
             Ok(ReposState {
                 groups: vec![group],
                 failures: Vec::new(),
                 listed: true,
             })
         }
-        None => Ok(model::list_repos(&config, &runner)),
+        None => Ok(model::list_repos_with_local(&config, &runner, &found)),
     }
 }
 
@@ -200,6 +230,23 @@ fn render_repo(ui: &mut Ui<'_>, repo: &model::RepoRow, provider: &str) {
             .w(UPDATED_WIDTH)
             .muted()
             .text_sm();
+
+        // The local path is the column that answers "do I already have
+        // this?". A repository that is not on the machine says so rather
+        // than showing an empty cell, which would be read as a path that
+        // happens to be blank (R8).
+        match &repo.local_path {
+            Some(path) => {
+                ui.text(path.display().to_string())
+                    .w(LOCAL_WIDTH)
+                    .mono()
+                    .text_sm();
+            }
+            None => {
+                ui.text("未 clone").w(LOCAL_WIDTH).muted().text_sm();
+            }
+        }
+
         ui.text(repo.clone_url.clone()).w_fill().mono().text_sm();
     });
 }
@@ -225,6 +272,7 @@ mod tests {
             description: String::new(),
             fork: false,
             archived: false,
+            local_path: None,
         }
     }
 
@@ -456,6 +504,66 @@ mod tests {
         assert!(
             text.contains("1 个账号") && text.contains("2 个仓库"),
             "the summary must count what was listed: {text}"
+        );
+    }
+
+    /// A repository that is on this machine shows its path.
+    ///
+    /// This is the column that answers "do I already have this?", which is
+    /// the question a list of 82 repositories is really asking (R8).
+    #[test]
+    fn a_local_repository_shows_its_path() {
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+
+        let mut repo = repo("acme-user/one", false);
+        repo.local_path = Some(PathBuf::from("/tmp/src/one"));
+
+        let mut app = App {
+            view: ReposView {
+                state: ReposState {
+                    groups: vec![RepoGroup {
+                        account: "Personal".to_string(),
+                        provider: "github".to_string(),
+                        repos: vec![repo],
+                    }],
+                    failures: Vec::new(),
+                    listed: true,
+                },
+                ..ReposView::new()
+            },
+            config_file: None,
+        };
+        ctx.frame(&mut target, &mut app);
+
+        let text = text_of(&ctx);
+        assert!(
+            text.contains("/tmp/src/one"),
+            "the local path must be on screen: {text}"
+        );
+    }
+
+    /// A repository that is not on this machine says so.
+    ///
+    /// An empty cell would be read as a path that happens to be blank, so
+    /// the answer is written out (R8).
+    #[test]
+    fn a_repository_that_is_not_local_says_so() {
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = App {
+            view: ReposView {
+                state: listed_state(),
+                ..ReposView::new()
+            },
+            config_file: None,
+        };
+        ctx.frame(&mut target, &mut app);
+
+        let text = text_of(&ctx);
+        assert!(
+            text.contains("未 clone"),
+            "a repository that is not here must say so: {text}"
         );
     }
 

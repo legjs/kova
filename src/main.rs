@@ -180,6 +180,12 @@ enum Command {
         /// Print the repositories as JSON, for a script to read.
         #[arg(long)]
         json: bool,
+        /// Say which of them are already on this machine.
+        ///
+        /// The accounts' `paths` are walked for repositories, and each one is
+        /// matched to the listing by its remote URL.
+        #[arg(long)]
+        local: bool,
     },
 
     /// Work with accounts.toml.
@@ -303,7 +309,11 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Command::Repos { account, json } => match repos(account.as_deref(), json) {
+        Command::Repos {
+            account,
+            json,
+            local,
+        } => match repos(account.as_deref(), json, local) {
             Ok(code) => code,
             Err(message) => {
                 eprintln!("gitwho: {message}");
@@ -854,7 +864,7 @@ fn accounts(quiet: bool) -> Result<(), String> {
 /// failing does not stop the others: the failure is reported and the rest are
 /// still listed, because a machine with one broken login is a machine with
 /// working ones too.
-fn repos(account_name: Option<&str>, json: bool) -> Result<ExitCode, String> {
+fn repos(account_name: Option<&str>, json: bool, local: bool) -> Result<ExitCode, String> {
     let path = config_path()?;
     let config = Config::load(&path).map_err(|e| e.to_string())?;
 
@@ -881,10 +891,25 @@ fn repos(account_name: Option<&str>, json: bool) -> Result<ExitCode, String> {
         }
     }
 
+    // The local repositories are found once, and every listing is marked
+    // against them: the same repository on disk is the same repository for
+    // every account.
+    if local {
+        let roots = gitwho::local::roots_for(&config);
+        let found = gitwho::local::scan(
+            &roots,
+            &gitwho::local::Limits::default(),
+            &gitwho::local::GitRemotes,
+        );
+        for group in &mut listed {
+            repos::mark_local(group, &found);
+        }
+    }
+
     if json {
         print_repos_json(&listed);
     } else {
-        print_repos_table(&listed);
+        print_repos_table(&listed, local);
     }
 
     // A failure is reported after the listing, so the repositories that were
@@ -936,7 +961,14 @@ fn print_repos_json(listed: &[Listed]) {
                 json_string(&repo.description)
             ));
             out.push_str(&format!("\"fork\": {}, ", repo.fork));
-            out.push_str(&format!("\"archived\": {}", repo.archived));
+            out.push_str(&format!("\"archived\": {}, ", repo.archived));
+            match &repo.local_path {
+                Some(path) => out.push_str(&format!(
+                    "\"local_path\": {}",
+                    json_string(&path.display().to_string())
+                )),
+                None => out.push_str("\"local_path\": null"),
+            }
             out.push('}');
         }
     }
@@ -975,21 +1007,34 @@ fn json_string(value: &str) -> String {
 /// One row per repository, the account it belongs to first -- the account is
 /// the thing a multi-account user is looking for, and a repository named
 /// "api" under two accounts is two different repositories.
-fn print_repos_table(listed: &[Listed]) {
+fn print_repos_table(listed: &[Listed], local: bool) {
     if listed.is_empty() {
         return;
     }
 
-    let mut rows: Vec<[&str; 5]> = Vec::new();
+    // The local column is only there when the local repositories were
+    // looked for. A column that says "not cloned" for every row when
+    // nothing was searched for would be a claim about the machine that was
+    // never checked (R8).
+    let columns = if local { 6 } else { 5 };
+
+    let mut rows: Vec<Vec<String>> = Vec::new();
     for group in listed {
         for repo in &group.repos {
-            rows.push([
-                &group.account,
-                &repo.full_name,
-                if repo.private { "private" } else { "public" },
-                &repo.updated_at,
-                &repo.clone_url,
-            ]);
+            let mut row = vec![
+                group.account.clone(),
+                repo.full_name.clone(),
+                if repo.private { "private" } else { "public" }.to_string(),
+                repo.updated_at.clone(),
+                repo.clone_url.clone(),
+            ];
+            if local {
+                row.push(match &repo.local_path {
+                    Some(path) => path.display().to_string(),
+                    None => "-".to_string(),
+                });
+            }
+            rows.push(row);
         }
     }
 
@@ -1001,26 +1046,47 @@ fn print_repos_table(listed: &[Listed]) {
         return;
     }
 
-    let header = ["ACCOUNT", "REPOSITORY", "VISIBILITY", "UPDATED", "CLONE"];
-    let widths: Vec<usize> = (0..header.len())
+    let header: Vec<&str> = if local {
+        vec![
+            "ACCOUNT",
+            "REPOSITORY",
+            "VISIBILITY",
+            "UPDATED",
+            "CLONE",
+            "LOCAL",
+        ]
+    } else {
+        vec!["ACCOUNT", "REPOSITORY", "VISIBILITY", "UPDATED", "CLONE"]
+    };
+
+    let widths: Vec<usize> = (0..columns)
         .map(|col| {
-            std::iter::once(&header)
-                .chain(&rows)
+            rows.iter()
                 .map(|row| row[col].chars().count())
+                .chain(std::iter::once(header[col].chars().count()))
                 .max()
                 .unwrap_or(0)
         })
         .collect();
 
-    let line = |row: &[&str; 5]| {
+    let line = |cells: &[String]| {
         let mut out = String::new();
-        for (cell, width) in row.iter().zip(&widths) {
+        for (cell, width) in cells.iter().zip(&widths) {
             out.push_str(&format!("{cell:<width$}  "));
         }
         out.trim_end().to_string()
     };
 
-    println!("{}", line(&header));
+    println!(
+        "{}",
+        header
+            .iter()
+            .zip(&widths)
+            .map(|(cell, width)| format!("{cell:<width$}"))
+            .collect::<Vec<_>>()
+            .join("  ")
+            .trim_end()
+    );
     for row in &rows {
         println!("{}", line(row));
     }

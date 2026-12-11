@@ -384,6 +384,28 @@ seen to answer "token gho_... rejected", and an error message is the place a
 token is most likely to be copied into a terminal, a log or a bug report. The
 token gitwho injected is removed from the message before it is shown (R10).
 
+### Which of them are already here
+
+A list of what is on the server is not browsable on its own: with 82
+repositories in the answer, the question is which of them are already on the
+disk. So `--local` walks the accounts' `paths` and says which.
+
+**The matching is by remote URL, not by name.** A directory called `api`
+could be anything; a repository whose `origin` is the remote's URL is that
+repository, whatever it is called on disk. Matching by name would report a
+repository as cloned because a directory happened to share its name, and
+that is the wrong-and-quiet failure this project exists to prevent (R8).
+
+**Every spelling of a URL gives the same answer.** A repository is cloned
+over ssh and listed over https, so the two are recognised as the same
+repository: the comparison is on the normalised URL, which is the form
+`resolve::normalize` produces and every other part of gitwho already uses.
+
+**A local repository of somewhere else is left out.** A fork, a third-party
+clone, or a server this account cannot see: it is not one of the account's
+repositories, and reporting it as one would be a claim the listing does not
+make (R8).
+
 ---
 
 ## Design principles

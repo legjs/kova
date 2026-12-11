@@ -832,15 +832,31 @@ pub struct ReposState {
 /// `gitwho repos` answer the same question the same way. The runner is a
 /// parameter so a test can answer without a network (R8).
 pub fn list_repos(config: &Config, runner: &dyn Runner) -> ReposState {
+    list_repos_with_local(config, runner, &[])
+}
+
+/// The repositories of every account, with the local ones marked.
+///
+/// `local` is what the scan found on this machine. It is a parameter rather
+/// than something found here, so a test can say what is on disk without
+/// looking at the machine the test runs on (R8).
+pub fn list_repos_with_local(
+    config: &Config,
+    runner: &dyn Runner,
+    local: &[gitwho::local::LocalRepo],
+) -> ReposState {
     let mut state = ReposState::default();
 
     for account in &config.accounts {
         match gitwho::repos::list(account, runner) {
-            Ok(listed) => state.groups.push(RepoGroup {
-                account: listed.account,
-                provider: listed.provider.name().to_string(),
-                repos: listed.repos,
-            }),
+            Ok(mut listed) => {
+                gitwho::repos::mark_local(&mut listed, local);
+                state.groups.push(RepoGroup {
+                    account: listed.account,
+                    provider: listed.provider.name().to_string(),
+                    repos: listed.repos,
+                });
+            }
             Err(error) => state
                 .failures
                 .push((account.name.clone(), error.to_string())),
@@ -851,21 +867,38 @@ pub fn list_repos(config: &Config, runner: &dyn Runner) -> ReposState {
     state
 }
 
+/// The repositories on this machine, found under the accounts' `paths`.
+///
+/// The scan is the library's, so the panel and the command cannot disagree
+/// about what counts as a local repository.
+pub fn scan_local(config: &Config) -> Vec<gitwho::local::LocalRepo> {
+    let roots = gitwho::local::roots_for(config);
+    gitwho::local::scan(
+        &roots,
+        &gitwho::local::Limits::default(),
+        &gitwho::local::GitRemotes,
+    )
+}
+
 /// The repositories of one named account.
 pub fn list_repos_for(
     config: &Config,
     name: &str,
     runner: &dyn Runner,
+    local: &[gitwho::local::LocalRepo],
 ) -> Result<RepoGroup, String> {
     let account = config
         .account(name)
         .ok_or_else(|| format!("没有名为 {name} 的账号"))?;
 
     gitwho::repos::list(account, runner)
-        .map(|listed| RepoGroup {
-            account: listed.account,
-            provider: listed.provider.name().to_string(),
-            repos: listed.repos,
+        .map(|mut listed| {
+            gitwho::repos::mark_local(&mut listed, local);
+            RepoGroup {
+                account: listed.account,
+                provider: listed.provider.name().to_string(),
+                repos: listed.repos,
+            }
         })
         .map_err(|e| e.to_string())
 }
@@ -1251,7 +1284,7 @@ match = ["git.example.com/**"]
     fn one_account_can_be_listed_on_its_own() {
         let config = Config::parse(REPO_ACCOUNTS).expect("the fixture should parse");
 
-        let group = list_repos_for(&config, "Personal", &repo_runner())
+        let group = list_repos_for(&config, "Personal", &repo_runner(), &[])
             .expect("the listing should succeed");
 
         assert_eq!(group.account, "Personal");
@@ -1263,7 +1296,7 @@ match = ["git.example.com/**"]
     fn an_unknown_account_is_an_error() {
         let config = Config::parse(REPO_ACCOUNTS).expect("the fixture should parse");
 
-        let error = list_repos_for(&config, "Nonexistent", &repo_runner())
+        let error = list_repos_for(&config, "Nonexistent", &repo_runner(), &[])
             .expect_err("an unknown account should be an error");
 
         assert!(
@@ -1299,6 +1332,7 @@ match = ["git.example.com/**"]
             description: String::new(),
             fork: false,
             archived: false,
+            local_path: None,
         };
 
         assert_eq!(visibility_label(&private, "github"), "私有");
@@ -1319,6 +1353,7 @@ match = ["git.example.com/**"]
             description: String::new(),
             fork: false,
             archived: false,
+            local_path: None,
         };
 
         assert_eq!(visibility_label(&repo, "gitea"), "未标注");

@@ -5,6 +5,7 @@ pub mod doctor;
 pub mod exec;
 pub mod git;
 pub mod init;
+pub mod local;
 pub mod mcp;
 pub mod paths;
 pub mod provider;

@@ -427,6 +427,7 @@ fn a_repository_keeps_the_fields_a_caller_needs() {
         description: "d".to_string(),
         fork: false,
         archived: false,
+        local_path: None,
     };
 
     // The struct is the contract between the library and the caller, so its

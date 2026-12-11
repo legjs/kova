@@ -55,6 +55,13 @@ pub struct Repo {
     pub fork: bool,
     /// Whether the repository is archived.
     pub archived: bool,
+    /// Where it is on this machine, when it is.
+    ///
+    /// `None` when it is not cloned here -- which is the fact a browsing list
+    /// most needs to carry, because "82 repositories I can reach" and "82
+    /// repositories, 9 of them already here" are different questions and only
+    /// the second one is actionable (R8).
+    pub local_path: Option<std::path::PathBuf>,
 }
 
 /// Which account a repository was listed under.
@@ -177,6 +184,7 @@ impl From<GithubRepo> for Repo {
             description: r.description.unwrap_or_default(),
             fork: r.fork,
             archived: r.archived,
+            local_path: None,
         }
     }
 }
@@ -222,6 +230,7 @@ impl From<TeaRepo> for Repo {
             description: String::new(),
             fork: r.r#type == "fork",
             archived: false,
+            local_path: None,
         }
     }
 }
@@ -311,4 +320,28 @@ pub fn list(account: &Account, runner: &dyn crate::sources::Runner) -> Result<Li
         provider: account.provider,
         repos,
     })
+}
+
+/// Say, for each repository, whether it is on this machine.
+///
+/// The matching is by the remote's URL, not by the repository's name: a
+/// directory called `api` could be anything, while a repository whose
+/// `origin` is the remote's URL is that repository whatever it is called on
+/// disk (R8).
+///
+/// A local repository whose remote is not in the listing is left out of it
+/// entirely. It is a repository of somewhere else -- a fork, a third-party
+/// clone, or a server this account cannot see -- and reporting it as one of
+/// this account's repositories would be a claim the listing does not make.
+pub fn mark_local(listed: &mut Listed, local: &[crate::local::LocalRepo]) {
+    for repo in &mut listed.repos {
+        let Some(local) = local.iter().find(|candidate| {
+            candidate
+                .full_name()
+                .is_some_and(|name| name == repo.full_name)
+        }) else {
+            continue;
+        };
+        repo.local_path = Some(local.path.clone());
+    }
 }
