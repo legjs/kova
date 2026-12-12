@@ -32,9 +32,6 @@ use crate::model::{self, AccountRow, AccountsState, PatternError};
 /// always one of these two.
 pub const PROVIDERS: [(&str, &str); 2] = [("github", "GitHub"), ("gitea", "Gitea")];
 
-/// The width of the account list, in logical pixels.
-const LIST_WIDTH: f32 = 268.0;
-
 /// The width of the form's label column, in logical pixels.
 const LABEL_WIDTH: f32 = 104.0;
 
@@ -691,97 +688,60 @@ pub fn glob_reason(reason: &str) -> String {
 /// the frame started.
 pub fn render(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
     ui.column().w_fill().h_fill().gap(14).children(|ui| {
-        render_header(ui);
-
-        ui.row()
-            .w_fill()
-            .h_fill()
-            .gap(14)
-            .items_start()
-            .children(|ui| {
-                render_list(ui, view);
-                render_form(ui, view, path);
-            });
+        render_header(ui, view);
+        render_form(ui, view, path);
     });
     // The toast is declared after the panel, so the confirmation is the last
     // thing on screen: it belongs to what just happened, not to the form.
     render_toast(ui, view);
 }
 
-/// The bar across the top: what the panel is for.
+/// The bar across the top: what the panel is for, and which account is
+/// being edited.
 ///
 /// Every panel has one, so the application reads as one thing rather than
-/// three screens that happen to share a window (R8).
-fn render_header(ui: &mut Ui<'_>) {
+/// three screens that happen to share a window (R8). The account is picked
+/// here rather than in a list beside the form: a second column inside the
+/// panel is a second sidebar, and one account is the common case the form
+/// is open for.
+fn render_header(ui: &mut Ui<'_>, view: &mut AccountsView) {
     ui.row().w_fill().gap(10).items_center().children(|ui| {
         ui.icon(cpui::IconName::User);
         ui.text("账号").font_semibold();
         ui.text("编辑 accounts.toml").muted().text_sm();
-    });
-}
 
-/// The account list, on the left.
-fn render_list(ui: &mut Ui<'_>, view: &mut AccountsView) {
-    let theme = ui.theme();
-    let count = view.state.accounts.len();
-    let selected = view.state.selected;
-
-    ui.column().w(LIST_WIDTH).h_fill().gap(8).children(|ui| {
-        ui.text(format_args!("{count} 个账号 · 点击以编辑"))
-            .muted()
-            .text_sm();
-        if count == 0 {
-            ui.text("配置里没有账号").muted();
-            return;
-        }
-        let rows: Vec<(usize, AccountRow)> =
-            view.state.accounts.iter().cloned().enumerate().collect();
-        ui.column().w_fill().gap(4).children(|ui| {
-            for (index, row) in rows {
-                let is_selected = selected == Some(index);
-                let dot = crate::theme::account_color(&row.name);
-                let accent = theme.accent;
-                // The selected row gets the prototype's light background and
-                // an accent-coloured left border. CPUI's `Style::border` is
-                // the same on all four sides, so the border is a child column
-                // of its own: a stripe to the left of the row's contents.
-                let (_, clicked) = ui
-                    .row()
-                    .w_fill()
-                    .gap(8)
-                    .px(8)
-                    .py(6)
-                    .rounded(theme.radius_sm)
-                    .bg(if is_selected {
-                        theme.muted
-                    } else {
-                        theme.background.alpha(0.0)
-                    })
-                    .children_with_response(|ui| {
-                        if is_selected {
-                            ui.column()
-                                .w(ACCENT_STRIPE)
-                                .h_fill()
-                                .rounded(ACCENT_STRIPE / 2.0)
-                                .bg(accent);
-                        }
-                        // The provider's dot: a filled circle, drawn as a
-                        // rounded square with a full radius.
-                        ui.canvas(8.0, 8.0).pointer_events_none().paint(|p| {
-                            p.rounded(cpui::Rect::new(0.0, 0.0, 8.0, 8.0), 4.0, dot);
-                        });
-                        ui.column().gap(0).children(|ui| {
-                            ui.text(&row.name).font_medium();
-                            ui.text(format_args!("{} · {}", row.provider, row.login))
-                                .muted()
-                                .text_sm();
-                        });
-                    });
-                if clicked.clicked() {
+        let count = view.state.accounts.len();
+        if count > 0 {
+            if view.state.selected.is_none() && !view.is_dirty() {
+                let _ = view.select(0);
+            }
+            ui.text(format_args!("{count} 个账号")).muted().text_sm();
+            let options: Vec<(String, String)> = view
+                .state
+                .accounts
+                .iter()
+                .map(|row| {
+                    (
+                        row.name.clone(),
+                        format!("{} · {} · {}", row.name, row.provider, row.login),
+                    )
+                })
+                .collect();
+            let mut chosen = view
+                .state
+                .selected
+                .and_then(|index| options.get(index).map(|(value, _)| value.clone()))
+                .or_else(|| options.first().map(|(value, _)| value.clone()))
+                .unwrap_or_default();
+            let picked = ui.combobox(&mut chosen, &options).w(200.0);
+            if picked.changed() {
+                if let Some(index) = options.iter().position(|(value, _)| *value == chosen) {
                     let _ = view.select(index);
                 }
             }
-        });
+        }
+
+        ui.spacer();
     });
 }
 
@@ -854,7 +814,11 @@ fn render_form(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
                 }
                 return;
             }
-            ui.text("请选择一个账号").muted();
+            if view.state.accounts.is_empty() {
+                ui.text("配置里没有账号").muted();
+            } else {
+                ui.text("请选择一个账号").muted();
+            }
             return;
         }
         // The fields, drawn into the form the panel holds. The panel writes
@@ -2199,15 +2163,15 @@ mod tests {
         let tree = render_tree(&mut view, Some(&path));
         assert!(
             tree_has_text(&tree, "Personal"),
-            "the list must name the account"
+            "the picker must name the account"
         );
         assert!(
             tree_has_text(&tree, "github · acme-user"),
-            "the list must show the provider and the login"
+            "the picker must show the provider and the login"
         );
         assert!(
             tree_has_text(&tree, "2 个账号"),
-            "the list must count the accounts"
+            "the header must count the accounts"
         );
     }
 
@@ -2245,46 +2209,6 @@ mod tests {
         assert!(
             tree_has_button(&tree, "还原"),
             "the revert button must be there"
-        );
-    }
-
-    /// The selected account row has the accent stripe on its left.
-    ///
-    /// The prototype asks for a light background *and* an accent-coloured
-    /// left border on the selected row. CPUI's `Style::border` is the same
-    /// on all four sides, so the border is drawn as a child column of its
-    /// own -- and this test looks for the accent colour in the pixels of
-    /// that column.
-    #[test]
-    fn the_selected_account_row_has_an_accent_stripe() {
-        let (_dir, path, view) = view_over(TWO_ACCOUNTS);
-        let theme = Theme::light();
-        let mut ctx = Context::new(theme);
-        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
-        let mut app = App {
-            view,
-            path: Some(path),
-        };
-        ctx.frame(&mut target, &mut app);
-
-        let snapshot = target.snapshot();
-        let accent = argb(theme.accent);
-        // The stripe is at the left edge of the account list, which starts
-        // after the nav and the panel's own padding.
-        // The list's first column starts at the panel's own padding, and the
-        // stripe sits just inside the row's padding, on the left of the
-        // account's name.
-        let name = tree_of(&ctx)
-            .into_iter()
-            .find(|node| node.value() == Some("Personal"))
-            .and_then(|node| node.bounds())
-            .expect("the account's name is on screen");
-        let left = name.x0 as usize;
-        let stripe = (left.saturating_sub(40)..left)
-            .any(|x| (0..700).any(|y| pixel_at(snapshot, x as f32, y as f32) == accent));
-        assert!(
-            stripe,
-            "the selected row must have an accent stripe on its left"
         );
     }
 
@@ -2811,20 +2735,5 @@ mod tests {
             .find(|node| node.role() == role && node.label() == Some(text))
             .unwrap_or_else(|| panic!("no {role:?} {text}"))
             .clone()
-    }
-
-    /// The pixel at a point in logical pixels, in the snapshot's `0xAARRGGBB`.
-    fn pixel_at(snapshot: &cpui::Snapshot, x: f32, y: f32) -> u32 {
-        let index = y as usize * snapshot.width as usize + x as usize;
-        snapshot.pixels[index]
-    }
-
-    /// The color as the `0xAARRGGBB` the snapshot's pixels hold.
-    fn argb(color: cpui::Color) -> u32 {
-        let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
-        (channel(color.a) << 24)
-            | (channel(color.r) << 16)
-            | (channel(color.g) << 8)
-            | channel(color.b)
     }
 }

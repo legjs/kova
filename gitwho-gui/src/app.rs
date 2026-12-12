@@ -377,11 +377,22 @@ mod tests {
         ctx.frame(&mut target, &mut app);
 
         // The app opens on the accounts panel. With no accounts file in
-        // reach, the panel says so rather than drawing an empty form.
-        assert_eq!(
-            find(&ctx, Role::Label, "配置里没有账号").value(),
-            Some("配置里没有账号"),
-            "the accounts panel must be the one on screen"
+        // reach, the panel says why there is nothing to edit and offers
+        // the way to try again, rather than drawing an empty form.
+        let tree = ctx.accessibility();
+        assert!(
+            tree.nodes.iter().any(|(_, node)| {
+                node.label()
+                    .is_some_and(|label| label.contains("没有可用的账号配置文件"))
+                    || node
+                        .value()
+                        .is_some_and(|value| value.contains("没有可用的账号配置文件"))
+            }),
+            "the accounts panel must say why there is nothing to edit"
+        );
+        assert!(
+            find(&ctx, Role::Button, "重新载入").label() == Some("重新载入"),
+            "the panel must offer to try again"
         );
     }
 
@@ -778,6 +789,7 @@ mod tests {
                 }
                 if page == Page::Repos {
                     app.repos.show_local = true;
+                    app.repos.selected = Some("Personal".to_string());
                     // A listing with two accounts, so the snapshot shows the
                     // column with real cards rather than its empty state.
                     let repos = |i: usize, local: bool| model::RepoRow {
@@ -812,6 +824,19 @@ mod tests {
                     };
                 }
                 ctx.frame(&mut target, &mut app);
+                if page == Page::Repos {
+                    let node = find(&ctx, Role::ComboBox, "Personal");
+                    let bounds = node.bounds().expect("the picker has bounds");
+                    let at = (
+                        (bounds.x0 + bounds.x1) as f32 / 2.0,
+                        (bounds.y0 + bounds.y1) as f32 / 2.0,
+                    );
+                    ctx.input.pointer = Some(at);
+                    (ctx.input.pressed, ctx.input.down) = (true, true);
+                    ctx.frame(&mut target, &mut app);
+                    (ctx.input.released, ctx.input.down) = (true, false);
+                    ctx.frame(&mut target, &mut app);
+                }
                 let snapshot = target.snapshot();
                 write_bmp(
                     &format!("/tmp/gitwho-snap-{theme_name}-{name}.bmp"),
