@@ -511,7 +511,7 @@ fn row_from_account(
 /// A field that was absent from the file and stayed absent must not be
 /// written: `match = []` is a claim that the account claims nothing, which is
 /// a different statement from the file not mentioning it (R8).
-fn edited_fields(row: &AccountRow) -> Vec<(&'static str, Item)> {
+pub(crate) fn edited_fields(row: &AccountRow) -> Vec<(&'static str, Item)> {
     vec![
         ("name", toml_edit::value(row.name.as_str())),
         ("provider", toml_edit::value(row.provider.as_str())),
@@ -555,7 +555,7 @@ fn optional_string_array(values: Option<&[String]>) -> Item {
     }
 }
 
-fn edit_error(error: crate::config_edit::EditError) -> String {
+pub(crate) fn edit_error(error: crate::config_edit::EditError) -> String {
     match error {
         crate::config_edit::EditError::Parse(error) => {
             format!("accounts.toml is not valid: {error}")

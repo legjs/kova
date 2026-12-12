@@ -123,6 +123,16 @@ pub struct AccountsView {
     /// otherwise swallow it, and the user would see "no accounts" with no
     /// mention of why.
     pub load_error: Option<String>,
+    /// Logins `gh` holds that no account declares, offered as one-click
+    /// additions.
+    ///
+    /// Found on every load, so a login added since the last visit is there
+    /// the next time the panel opens. Only names are read -- never a token
+    /// -- and nothing is written until the button is clicked: the accounts
+    /// file is the redirect vector, and an account that appeared in it
+    /// without someone asking for it would be a redirect nobody agreed to
+    /// (R10).
+    pub suggestions: Vec<String>,
 }
 
 impl Default for AccountsView {
@@ -135,6 +145,7 @@ impl Default for AccountsView {
                 origin: None,
             },
             form: Form::default(),
+            suggestions: Vec::new(),
             status: None,
             glob_errors: Vec::new(),
             baseline: String::new(),
@@ -239,6 +250,7 @@ pub fn load(path: Option<&Path>) -> AccountsView {
     match model::load_accounts(path) {
         Ok((state, baseline)) => {
             let form = state.loaded_row().map(Form::from_row).unwrap_or_default();
+            let suggestions = undeclared_gh_logins(&state);
             AccountsView {
                 state,
                 form,
@@ -247,6 +259,7 @@ pub fn load(path: Option<&Path>) -> AccountsView {
                 baseline,
                 toast: None,
                 load_error: None,
+                suggestions,
             }
         }
         Err(error) => AccountsView {
@@ -254,6 +267,56 @@ pub fn load(path: Option<&Path>) -> AccountsView {
             load_error: Some(load_error_message(path, &error)),
             ..AccountsView::default()
         },
+    }
+}
+
+/// The `gh` logins no account declares.
+///
+/// The library's own discovery reads `gh auth status` -- account names only,
+/// never a token. A login an account already declares is not a suggestion:
+/// the point is to notice a login that has nowhere to go.
+pub fn undeclared_gh_logins(state: &model::AccountsState) -> Vec<String> {
+    let logins = gitwho::discover::gh_logins(&gitwho::sources::ProcessRunner::unshimmed());
+    match logins.by_host.get("github.com") {
+        Some(names) => undeclared_among(names, state),
+        None => Vec::new(),
+    }
+}
+
+/// Which of `names` no github account declares.
+///
+/// The filter on its own, so it can be tested without `gh` being installed:
+/// a login an account already holds is not a suggestion, and a gitea
+/// account holding the same name is not a declaration of it.
+fn undeclared_among(names: &[String], state: &model::AccountsState) -> Vec<String> {
+    names
+        .iter()
+        .filter(|login| {
+            !state
+                .accounts
+                .iter()
+                .any(|row| row.provider == "github" && &row.login == *login)
+        })
+        .cloned()
+        .collect()
+}
+
+/// The draft account a suggested login stands for.
+///
+/// On its own, so the shape it writes is pinned: the name is the login, the
+/// match pattern claims the login's own repositories, and the email is
+/// empty -- the one thing `gh` does not hold, and the form's next question.
+pub fn suggested_row(login: &str) -> model::AccountRow {
+    model::AccountRow {
+        name: login.to_string(),
+        provider: "github".to_string(),
+        login: login.to_string(),
+        url: None,
+        email: String::new(),
+        ssh_key: None,
+        git_name: None,
+        matches: Some(vec![format!("github.com/{login}/**")]),
+        paths: None,
     }
 }
 
@@ -400,6 +463,7 @@ impl AccountsView {
                 // The file is readable now, so the earlier complaint about it
                 // is no longer true.
                 self.load_error = None;
+                self.suggestions = undeclared_gh_logins(&self.state);
                 Ok(())
             }
             Err(error) => {
@@ -470,6 +534,57 @@ impl AccountsView {
     ///
     /// The file's new text comes back as the next baseline: without it the
     /// second save would report a conflict against the file this one wrote.
+    /// Adds the account a suggested login stands for, and selects it.
+    ///
+    /// The row is a draft the discovery can fill: name, provider, login and
+    /// the `match` pattern that makes the login's repositories its own. The
+    /// email is empty -- the one field `gh` does not hold -- so the account
+    /// lands in the form for the user to complete and save. The write is the
+    /// click: nothing reaches the file before someone asked for it.
+    pub fn add_suggested(&mut self, login: &str, path: Option<&Path>) -> Result<(), String> {
+        let Some(path) = path else {
+            let message = "没有可写入的账号配置文件".to_string();
+            self.status = Some(Status::Error(message.clone()));
+            return Err(message);
+        };
+        let row = suggested_row(login);
+        match crate::config_edit::insert_account(path, &self.baseline, &row) {
+            Ok(baseline) => {
+                self.baseline = baseline;
+                // The file is re-read rather than patched in memory, so the
+                // panel shows the file as it is -- decor and all -- rather
+                // than a second copy of it (R8).
+                match model::load_accounts(path) {
+                    Ok((state, baseline)) => {
+                        self.state = state;
+                        self.baseline = baseline;
+                        let index = self
+                            .state
+                            .accounts
+                            .iter()
+                            .position(|row| row.login == login)
+                            .unwrap_or(self.state.accounts.len().saturating_sub(1));
+                        let _ = self.select(index);
+                        self.suggestions = undeclared_gh_logins(&self.state);
+                        self.status = None;
+                        self.load_error = None;
+                        Ok(())
+                    }
+                    Err(error) => {
+                        let message = load_error_message(path, &error);
+                        self.status = Some(Status::Error(message.clone()));
+                        self.load_error = Some(message.clone());
+                        Err(message)
+                    }
+                }
+            }
+            Err(message) => {
+                self.status = Some(Status::Error(message.clone()));
+                Err(message)
+            }
+        }
+    }
+
     pub fn save(&mut self, path: Option<&Path>) -> Result<(), String> {
         let Some(path) = path else {
             let message = "没有可保存的账号配置文件".to_string();
@@ -689,6 +804,7 @@ pub fn glob_reason(reason: &str) -> String {
 pub fn render(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
     ui.column().w_fill().h_fill().gap(14).children(|ui| {
         render_header(ui, view);
+        render_suggestions(ui, view, path);
         render_form(ui, view, path);
     });
     // The toast is declared after the panel, so the confirmation is the last
@@ -743,6 +859,35 @@ fn render_header(ui: &mut Ui<'_>, view: &mut AccountsView) {
 
         ui.spacer();
     });
+}
+
+/// The logins `gh` holds that no account declares, each offered as an
+/// account one click away.
+///
+/// The row says what was found and what clicking does; the account it adds
+/// is a draft, and the email it cannot know is the form's next question.
+fn render_suggestions(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
+    let theme = ui.theme();
+    let logins = view.suggestions.clone();
+    for login in logins {
+        ui.row()
+            .w_fill()
+            .gap(10)
+            .items_center()
+            .px(12)
+            .py(8)
+            .rounded(theme.radius)
+            .bg(theme.muted)
+            .children(|ui| {
+                ui.icon(cpui::IconName::UserPlus);
+                ui.text(format_args!("gh 里有登录 {login}，还没有账号声明它"))
+                    .text_sm();
+                ui.spacer();
+                if ui.button("添加账号").clicked() {
+                    let _ = view.add_suggested(&login, path);
+                }
+            });
+    }
 }
 
 /// The form, on the right.
@@ -2154,6 +2299,76 @@ mod tests {
 
         assert!(output.drawn, "the frame drew something");
         assert!(!output.quit, "the panel did not ask to quit");
+    }
+
+    /// A login an account already declares is not a suggestion; one that
+    /// only a gitea account holds still is, because a gitea account does
+    /// not speak for github.com.
+    #[test]
+    fn only_undeclared_github_logins_are_suggested() {
+        let row = |name: &str, provider: &str, login: &str| model::AccountRow {
+            name: name.to_string(),
+            provider: provider.to_string(),
+            login: login.to_string(),
+            url: None,
+            email: "x@example.com".to_string(),
+            ssh_key: None,
+            git_name: None,
+            matches: None,
+            paths: None,
+        };
+        let state = model::AccountsState {
+            accounts: vec![
+                row("Personal", "github", "acme-user"),
+                row("SelfHosted", "gitea", "same-name"),
+            ],
+            selected: None,
+            origin: None,
+        };
+        let names = vec![
+            "acme-user".to_string(),
+            "same-name".to_string(),
+            "another".to_string(),
+        ];
+        assert_eq!(
+            undeclared_among(&names, &state),
+            vec!["same-name".to_string(), "another".to_string()],
+            "the declared github login is not a suggestion"
+        );
+    }
+
+    /// The draft a suggestion writes: the login's own repositories, and an
+    /// email left for the user to fill.
+    #[test]
+    fn a_suggested_row_claims_the_login_and_asks_for_the_email() {
+        let row = suggested_row("legjs");
+        assert_eq!(row.name, "legjs");
+        assert_eq!(row.provider, "github");
+        assert_eq!(row.login, "legjs");
+        assert_eq!(row.matches, Some(vec!["github.com/legjs/**".to_string()]));
+        assert_eq!(row.email, "");
+    }
+
+    /// Adding a suggested login writes it to the file, keeps the existing
+    /// account's formatting, and selects the new account for the email.
+    #[test]
+    fn adding_a_suggested_login_writes_and_selects_it() {
+        let (_dir, path, mut view) = view_over(TWO_ACCOUNTS);
+        view.add_suggested("legjs", Some(&path))
+            .expect("the add works");
+        assert_eq!(
+            view.state.accounts.len(),
+            3,
+            "the file holds three accounts"
+        );
+        let added = view
+            .state
+            .loaded_row()
+            .expect("the new account is selected");
+        assert_eq!(added.login, "legjs");
+        assert_eq!(added.email, "");
+        // The suggestion is gone: the login is declared now.
+        assert!(view.suggestions.iter().all(|login| login != "legjs"));
     }
 
     /// The panel shows the account's name and the provider's label.

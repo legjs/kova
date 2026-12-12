@@ -146,6 +146,41 @@ fn merge_into(old: &mut Value, new: Value) {
     }
 }
 
+/// Append `added` to the file's accounts, keeping every existing account's
+/// formatting where it is.
+///
+/// The new table is written the way an edit writes the same fields, so a
+/// row that arrives by the button and a row that arrives by the form cannot
+/// grow two shapes (R8). Validated before it is written, like an edit: a
+/// login the library would refuse must not reach the file to fail later.
+pub fn insert_account(
+    path: &std::path::Path,
+    baseline: &str,
+    added: &crate::model::AccountRow,
+) -> Result<String, String> {
+    use toml_edit::{ArrayOfTables, Item, Table};
+
+    let mut doc = load_document(path).map_err(crate::model::edit_error)?;
+    let accounts = doc
+        .entry("accounts")
+        .or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
+    let Some(array) = accounts.as_array_of_tables_mut() else {
+        return Err("accounts 不是账号数组".to_string());
+    };
+    let mut table = Table::new();
+    for (key, value) in crate::model::edited_fields(added) {
+        set_field(&mut table, key, value);
+    }
+    array.push(table);
+
+    let text = doc.to_string();
+    gitwho::config::Config::parse(&text).map_err(|error| error.to_string())?;
+
+    let written = doc.to_string();
+    save_document(&doc, path, baseline).map_err(crate::model::edit_error)?;
+    Ok(written)
+}
+
 /// Write `doc` back, unless the file changed since `baseline` was read.
 ///
 /// A newly created file gets mode 0600; an existing file keeps its mode.
