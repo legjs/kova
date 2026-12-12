@@ -18,6 +18,7 @@ pub mod history;
 mod history_view;
 pub mod messages;
 pub mod model;
+pub mod repos_cache;
 pub mod repos_view;
 pub mod resolve_view;
 pub mod theme;

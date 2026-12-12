@@ -90,7 +90,7 @@ impl Default for GitwhoApp {
             page: Page::Accounts,
             accounts: AccountsView::new(None),
             resolve: ResolveView::new(),
-            repos: ReposView::new(),
+            repos: ReposView::restored(None),
             doctor: DoctorView::new(),
             history: HistoryView::new(),
             path: None,
@@ -105,7 +105,7 @@ impl GitwhoApp {
             page: Page::Accounts,
             accounts: AccountsView::new(path.as_deref()),
             resolve: ResolveView::new(),
-            repos: ReposView::new(),
+            repos: ReposView::restored(repos_cache_path(path.as_deref()).as_deref()),
             doctor: DoctorView::new(),
             history: HistoryView::new(),
             path,
@@ -279,6 +279,13 @@ pub fn run() -> Result<(), cpui::Error> {
         .mono_font(cpui::FontSpec::Name("Menlo".into()));
     options.fonts = theme::fonts();
     cpui::run(options, GitwhoApp::with_accounts_path(accounts_path()))
+}
+
+/// The listing cache's path: beside the accounts file, where this app
+/// already keeps its own state.
+pub fn repos_cache_path(config: Option<&std::path::Path>) -> Option<PathBuf> {
+    let dir = config?.parent()?;
+    Some(dir.join("repos.cache"))
 }
 
 /// The accounts path, honouring `GITWHO_CONFIG` exactly as the CLI does.
@@ -664,6 +671,52 @@ mod tests {
         );
     }
 
+    /// Leaving the repos panel and coming back shows the same listing: the
+    /// listing is what takes the network, and switching panels is not an
+    /// event that should ask it again.
+    #[test]
+    fn switching_panels_keeps_the_listing() {
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::default();
+        app.repos.state = model::ReposState {
+            listed: true,
+            failures: Vec::new(),
+            groups: vec![model::RepoGroup {
+                account: "Personal".to_string(),
+                provider: "github".to_string(),
+                repos: vec![model::RepoRow {
+                    full_name: "zulezhe/kept".to_string(),
+                    private: false,
+                    clone_url: "https://example.com/acme/kept.git".to_string(),
+                    ssh_url: String::new(),
+                    html_url: String::new(),
+                    updated_at: "2026-12-11T10:00:00Z".to_string(),
+                    description: String::new(),
+                    fork: false,
+                    archived: false,
+                    local_path: None,
+                }],
+            }],
+        };
+
+        app.page = Page::Repos;
+        ctx.frame(&mut target, &mut app);
+        app.page = Page::Accounts;
+        ctx.frame(&mut target, &mut app);
+        app.page = Page::Repos;
+        ctx.frame(&mut target, &mut app);
+
+        let tree = ctx.accessibility();
+        assert!(
+            tree.nodes.iter().any(|(_, node)| {
+                node.label().is_some_and(|label| label.contains("kept"))
+                    || node.value().is_some_and(|value| value.contains("kept"))
+            }),
+            "the listing must still be shown after a round trip"
+        );
+    }
+
     /// A throwaway repository with one commit, for the history tests.
     fn temp_repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -725,6 +778,38 @@ mod tests {
                 }
                 if page == Page::Repos {
                     app.repos.show_local = true;
+                    // A listing with two accounts, so the snapshot shows the
+                    // column with real cards rather than its empty state.
+                    let repos = |i: usize, local: bool| model::RepoRow {
+                        full_name: format!("zulezhe/repo-{i}"),
+                        private: false,
+                        clone_url: format!("https://github.com/zulezhe/repo-{i}.git"),
+                        ssh_url: String::new(),
+                        html_url: String::new(),
+                        updated_at: "2026-12-11T10:00:00Z".to_string(),
+                        description: String::new(),
+                        fork: false,
+                        archived: false,
+                        local_path: local.then(|| {
+                            std::path::PathBuf::from("/Users/oliver/workspace/myself/gitwho")
+                        }),
+                    };
+                    app.repos.state = model::ReposState {
+                        listed: true,
+                        failures: Vec::new(),
+                        groups: vec![
+                            model::RepoGroup {
+                                account: "Personal".to_string(),
+                                provider: "github".to_string(),
+                                repos: vec![repos(1, true), repos(2, false), repos(3, true)],
+                            },
+                            model::RepoGroup {
+                                account: "Work".to_string(),
+                                provider: "github".to_string(),
+                                repos: vec![repos(4, false), repos(5, false)],
+                            },
+                        ],
+                    };
                 }
                 ctx.frame(&mut target, &mut app);
                 let snapshot = target.snapshot();

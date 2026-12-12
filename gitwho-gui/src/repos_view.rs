@@ -60,6 +60,20 @@ impl ReposView {
         ReposView::default()
     }
 
+    /// A panel holding the last listing, restored from `cache`.
+    ///
+    /// The listing is what takes the network; a visit that can show the
+    /// one from last time says something instead of asking again. Local
+    /// marks are re-checked against the disk as the cache is read, so a
+    /// clone deleted since is not claimed to be here (R8).
+    pub fn restored(cache: Option<&std::path::Path>) -> ReposView {
+        let mut view = ReposView::default();
+        if let Some(state) = cache.and_then(crate::repos_cache::load) {
+            view.state = state;
+        }
+        view
+    }
+
     /// The group the repository column is showing.
     ///
     /// The first group when none is chosen, so the panel is never empty just
@@ -177,6 +191,16 @@ fn render_toolbar(ui: &mut Ui<'_>, view: &mut ReposView, config_file: Option<&Pa
                         view.selected = None;
                     }
                     view.state = state;
+                    // The fresh listing is what the next start shows
+                    // without asking the network again.
+                    if let Some(cache) = config_file
+                        .and_then(|path| path.parent())
+                        .map(|dir| dir.join("repos.cache"))
+                    {
+                        if let Err(message) = crate::repos_cache::save(&cache, &view.state) {
+                            view.error = Some(message);
+                        }
+                    }
                 }
                 Err(message) => view.error = Some(message),
             }
