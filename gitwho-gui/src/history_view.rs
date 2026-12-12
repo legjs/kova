@@ -50,6 +50,12 @@ impl HistoryView {
         self.error.as_deref()
     }
 
+    /// Whether `repo` is the repository already open -- loaded or failed
+    /// alike, so a failed load is not retried every frame.
+    pub fn is_open_for(&self, repo: &RepoPath) -> bool {
+        self.repo.as_deref() == Some(repo)
+    }
+
     /// Moves the selection by `step` rows, wrapping at the ends, and asks
     /// the list to scroll it into view. The detail pane follows the
     /// selection, so the keyboard walks the whole view.
@@ -111,7 +117,11 @@ pub fn find_next(query: &str, from: usize, history: &History) -> Option<usize> {
 }
 
 /// Draw the header, virtual graph list and cached read-only commit details.
-pub fn render(ui: &mut Ui<'_>, view: &mut HistoryView) -> HistorySignal {
+pub fn render(
+    ui: &mut Ui<'_>,
+    view: &mut HistoryView,
+    tab: &mut crate::app::RepoTab,
+) -> HistorySignal {
     let theme = ui.theme();
     let mut signal = HistorySignal::None;
 
@@ -128,6 +138,7 @@ pub fn render(ui: &mut Ui<'_>, view: &mut HistoryView) -> HistorySignal {
                 if ui.button("返回").clicked() {
                     signal = HistorySignal::Back;
                 }
+                crate::files_view::render_tabs(ui, tab);
                 if let Some(repo) = &view.repo {
                     let name = repo.file_name().unwrap_or(repo.as_os_str());
                     ui.text(name.to_string_lossy()).font_medium();
@@ -380,13 +391,14 @@ mod tests {
 
     struct App {
         view: HistoryView,
+        tab: crate::app::RepoTab,
         signal: HistorySignal,
     }
 
     impl cpui::App for App {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             // CPUI rebuilds until stable; retain an event from an earlier pass.
-            if let HistorySignal::Back = render(ui, &mut self.view) {
+            if let HistorySignal::Back = render(ui, &mut self.view, &mut self.tab) {
                 self.signal = HistorySignal::Back;
             }
         }
@@ -397,6 +409,7 @@ mod tests {
             Context::new(Theme::light()),
             Offscreen::new(1100.0, 720.0, 1.0).expect("an offscreen target"),
             App {
+                tab: crate::app::RepoTab::History,
                 view,
                 signal: HistorySignal::None,
             },

@@ -14,6 +14,7 @@ use cpui::{App, IconName, Options, Ui};
 
 use crate::accounts_view::{self, AccountsView, ACCENT_STRIPE};
 use crate::doctor_view::{self, DoctorView};
+use crate::files_view;
 use crate::history_view::{self, HistorySignal, HistoryView};
 use crate::repos_view::{self, ReposView};
 use crate::resolve_view::{self, ResolveView};
@@ -38,8 +39,22 @@ pub struct GitwhoApp {
     /// back button -- so it is not a nav page, only a place the repos panel
     /// opens onto.
     history: HistoryView,
+    /// The files view, the other tab of the same place.
+    files: files_view::FilesView,
+    /// Which tab of an open repository is shown.
+    repo_tab: RepoTab,
     /// Where the accounts file is, if there is one.
     path: Option<PathBuf>,
+}
+
+/// The two tabs of an open repository: what is in it, and how it came to
+/// be. The files tab is the default -- a repository is opened to be looked
+/// at, and its history is the second question, not the first.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum RepoTab {
+    #[default]
+    Files,
+    History,
 }
 
 /// The panels the nav offers.
@@ -93,6 +108,8 @@ impl Default for GitwhoApp {
             repos: ReposView::restored(None),
             doctor: DoctorView::new(),
             history: HistoryView::new(),
+            files: files_view::FilesView::new(),
+            repo_tab: RepoTab::Files,
             path: None,
         }
     }
@@ -108,6 +125,8 @@ impl GitwhoApp {
             repos: ReposView::restored(repos_cache_path(path.as_deref()).as_deref()),
             doctor: DoctorView::new(),
             history: HistoryView::new(),
+            files: files_view::FilesView::new(),
+            repo_tab: RepoTab::Files,
             path,
         }
     }
@@ -140,7 +159,8 @@ impl App for GitwhoApp {
                             if let Some(repo) =
                                 repos_view::render(ui, &mut self.repos, self.path.as_deref())
                             {
-                                self.history.open(&repo);
+                                self.files.open(&repo);
+                                self.repo_tab = RepoTab::Files;
                                 self.page = Page::History;
                             }
                         }
@@ -152,8 +172,27 @@ impl App for GitwhoApp {
                             // nav stays, with 仓库 highlighted (see
                             // render_nav), because that is where this came
                             // from.
-                            if let HistorySignal::Back = history_view::render(ui, &mut self.history)
-                            {
+                            //
+                            // The history is loaded when its tab is first
+                            // shown, not when the repository is opened: a
+                            // repository opened to look at its files should
+                            // not pay for a log it has not asked to see.
+                            let back = match self.repo_tab {
+                                RepoTab::Files => {
+                                    files_view::render(ui, &mut self.files, &mut self.repo_tab)
+                                }
+                                RepoTab::History => {
+                                    if let Some(repo) = self
+                                        .files
+                                        .repo()
+                                        .filter(|repo| !self.history.is_open_for(repo))
+                                    {
+                                        self.history.open(repo);
+                                    }
+                                    history_view::render(ui, &mut self.history, &mut self.repo_tab)
+                                }
+                            };
+                            if let HistorySignal::Back = back {
                                 self.page = Page::Repos;
                             }
                         }
@@ -262,7 +301,8 @@ pub fn render_panel_with(ui: &mut Ui<'_>, page: Page, path: Option<PathBuf>) {
             doctor_view::render(ui, &mut app.doctor, app.path.as_deref());
         }
         Page::History => {
-            history_view::render(ui, &mut app.history);
+            let mut tab = RepoTab::Files;
+            let _ = files_view::render(ui, &mut app.files, &mut tab);
         }
     }
 }
@@ -573,23 +613,30 @@ mod tests {
         );
     }
 
-    /// The history view renders as a page, with a real repository behind it.
+    /// The repository page renders on its files tab, and the history loads
+    /// only when its tab is shown.
     #[test]
-    fn the_history_page_renders_offscreen() {
+    fn the_repository_page_renders_and_loads_history_lazily() {
         let dir = temp_repo();
         let mut ctx = Context::new(Theme::light());
         let mut target = Offscreen::new(1100.0, 720.0, 1.0).expect("an offscreen target");
         let mut app = GitwhoApp::default();
-        app.history.open(dir.path());
+        app.files.open(dir.path());
         app.page = Page::History;
 
         let output = ctx.frame(&mut target, &mut app);
+        assert!(output.drawn, "the files tab must draw");
+        assert!(
+            app.history.loaded().is_none(),
+            "the history must not load on the files tab"
+        );
 
-        assert!(output.drawn, "the history page must draw");
+        app.repo_tab = RepoTab::History;
+        ctx.frame(&mut target, &mut app);
         assert_eq!(
             app.history
                 .loaded()
-                .expect("the opened repository loaded")
+                .expect("the history loads when its tab is shown")
                 .commits
                 .len(),
             1,
@@ -633,7 +680,8 @@ mod tests {
         );
     }
 
-    /// A local repository's 「历史」 button opens the app's history view.
+    /// A local repository's 「浏览」 button opens the repository page on
+    /// its files tab.
     #[test]
     fn opening_history_from_a_local_repo_shows_its_graph() {
         let dir = temp_repo();
@@ -664,21 +712,18 @@ mod tests {
         app.page = Page::Repos;
         ctx.frame(&mut target, &mut app);
 
-        click(&mut ctx, &mut target, &mut app, Role::Button, "历史");
+        click(&mut ctx, &mut target, &mut app, Role::Button, "浏览");
 
+        assert_eq!(app.page, Page::History, "the button must open the page");
+        assert_eq!(app.repo_tab, RepoTab::Files, "the files tab is the default");
         assert_eq!(
-            app.page,
-            Page::History,
-            "the button must open the history view"
+            app.files.repo(),
+            Some(dir.path()),
+            "the browser opened the repository"
         );
-        assert!(app.history.open_error().is_none(), "opening must not fail");
-        assert_eq!(
-            app.history
-                .loaded()
-                .expect("the history loaded")
-                .commits
-                .len(),
-            1
+        assert!(
+            app.history.loaded().is_none(),
+            "the history is not loaded until its tab is shown"
         );
     }
 
@@ -782,9 +827,9 @@ mod tests {
                 let mut app = GitwhoApp::with_accounts_path(Some(config.clone()));
                 app.page = page;
                 if page == Page::History {
-                    app.history.open(std::path::Path::new(
-                        "/Users/oliver/workspace/myself/gitwho",
-                    ));
+                    let repo = std::path::PathBuf::from("/Users/oliver/workspace/myself/gitwho");
+                    app.files.open(&repo);
+                    app.history.open(&repo);
                     app.page = Page::History;
                 }
                 if page == Page::Repos {
@@ -837,13 +882,30 @@ mod tests {
                     (ctx.input.released, ctx.input.down) = (true, false);
                     ctx.frame(&mut target, &mut app);
                 }
-                let snapshot = target.snapshot();
-                write_bmp(
-                    &format!("/tmp/gitwho-snap-{theme_name}-{name}.bmp"),
-                    &snapshot.pixels,
-                    snapshot.width,
-                    snapshot.height,
-                );
+                if page == Page::History {
+                    // Both tabs: the files tree, and the history graph.
+                    for (tab, tab_name) in
+                        [(RepoTab::Files, "files"), (RepoTab::History, "history")]
+                    {
+                        app.repo_tab = tab;
+                        ctx.frame(&mut target, &mut app);
+                        let snapshot = target.snapshot();
+                        write_bmp(
+                            &format!("/tmp/gitwho-snap-{theme_name}-{tab_name}.bmp"),
+                            &snapshot.pixels,
+                            snapshot.width,
+                            snapshot.height,
+                        );
+                    }
+                } else {
+                    let snapshot = target.snapshot();
+                    write_bmp(
+                        &format!("/tmp/gitwho-snap-{theme_name}-{name}.bmp"),
+                        &snapshot.pixels,
+                        snapshot.width,
+                        snapshot.height,
+                    );
+                }
             }
         }
     }

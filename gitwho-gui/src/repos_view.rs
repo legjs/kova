@@ -364,11 +364,12 @@ fn render_repo(
                     ui.text("未 clone").muted().text_sm();
                 }
 
-                // The drill-down: a local repository can be browsed. A card
-                // without a local path has nothing to browse, so it gets no
-                // button rather than a disabled one to wonder about.
+                // The drill-down: a local repository can be browsed -- its
+                // files, and its history. A card without a local path has
+                // nothing to browse, so it gets no button rather than a
+                // disabled one to wonder about.
                 if let Some(path) = &repo.local_path {
-                    if ui.button("历史").clicked() {
+                    if ui.button("浏览").clicked() {
                         opened = Some(path.clone());
                     }
                 }

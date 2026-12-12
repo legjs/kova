@@ -14,6 +14,8 @@ pub mod accounts_view;
 pub mod app;
 pub mod config_edit;
 pub mod doctor_view;
+pub mod files;
+mod files_view;
 pub mod history;
 mod history_view;
 pub mod messages;
