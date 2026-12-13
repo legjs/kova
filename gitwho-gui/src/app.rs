@@ -43,6 +43,9 @@ pub struct GitwhoApp {
     files: files_view::FilesView,
     /// Which tab of an open repository is shown.
     repo_tab: RepoTab,
+    /// The frame waker, kept from the last update: a background job that
+    /// finishes between frames has to be able to ask for the next one.
+    waker: Option<cpui::Waker>,
     /// Where the accounts file is, if there is one.
     path: Option<PathBuf>,
 }
@@ -110,6 +113,7 @@ impl Default for GitwhoApp {
             history: HistoryView::new(),
             files: files_view::FilesView::new(),
             repo_tab: RepoTab::Files,
+            waker: None,
             path: None,
         }
     }
@@ -127,12 +131,26 @@ impl GitwhoApp {
             history: HistoryView::new(),
             files: files_view::FilesView::new(),
             repo_tab: RepoTab::Files,
+            waker: None,
             path,
         }
     }
 }
 
 impl App for GitwhoApp {
+    /// Runs before frames: keeps the waker for background jobs, and takes
+    /// the clone's news -- progress into the card that shows it, a finished
+    /// clone into the browser.
+    fn update(&mut self, app: &mut cpui::AppControl<'_>) {
+        self.waker = Some(app.waker());
+        let cache = repos_cache_path(self.path.as_deref());
+        if let Some(repo) = self.repos.poll(cache.as_deref()) {
+            self.files.open(&repo);
+            self.repo_tab = RepoTab::Files;
+            self.page = Page::History;
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui<'_>) {
         ui.column().w_fill().h_fill().children(|ui| {
             render_title_bar(ui);
@@ -153,12 +171,15 @@ impl App for GitwhoApp {
                             resolve_view::render(ui, &mut self.resolve, self.path.as_deref());
                         }
                         Page::Repos => {
-                            // A local card's 「历史」 button hands the app a
-                            // path; the repos panel opens onto the history
-                            // view of that repository.
-                            if let Some(repo) =
-                                repos_view::render(ui, &mut self.repos, self.path.as_deref())
-                            {
+                            // A local card's 「浏览」 button hands the app a
+                            // path; the repos panel opens onto the browser
+                            // of that repository.
+                            if let Some(repo) = repos_view::render(
+                                ui,
+                                &mut self.repos,
+                                self.path.as_deref(),
+                                self.waker.as_ref(),
+                            ) {
                                 self.files.open(&repo);
                                 self.repo_tab = RepoTab::Files;
                                 self.page = Page::History;
@@ -295,7 +316,7 @@ pub fn render_panel_with(ui: &mut Ui<'_>, page: Page, path: Option<PathBuf>) {
             resolve_view::render(ui, &mut app.resolve, app.path.as_deref());
         }
         Page::Repos => {
-            repos_view::render(ui, &mut app.repos, app.path.as_deref());
+            repos_view::render(ui, &mut app.repos, app.path.as_deref(), None);
         }
         Page::Doctor => {
             doctor_view::render(ui, &mut app.doctor, app.path.as_deref());

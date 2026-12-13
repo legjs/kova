@@ -27,13 +27,34 @@ use cpui::{IconName, Theme, Ui};
 use crate::model::{self, RepoGroup, ReposState};
 use crate::widgets;
 
+/// What a background clone reports.
+pub enum CloneEvent {
+    /// One line of the clone's progress, as git printed it.
+    Progress(String),
+    /// The clone finished, with the new repository's path or the reason it
+    /// did not.
+    Done(Result<std::path::PathBuf, String>),
+}
+
+/// The clone running now.
+///
+/// One at a time: two clones writing the disk at once make two progress
+/// lines that both look stuck, and there is no queue anyone asked for.
+pub struct CloneJob {
+    /// The repository being cloned, by `full_name`.
+    pub repo: String,
+    /// The last progress line, for the card to show.
+    pub progress: String,
+    receiver: std::sync::mpsc::Receiver<CloneEvent>,
+}
+
 /// The repos panel's state.
 ///
 /// The listing is not held here: it is fetched when the user asks for it and
 /// kept in [`model::ReposState`], so a frame that draws the panel does not
 /// read the network. That is the whole reason the state lives apart from the
 /// view (R8).
-#[derive(Debug, Clone, Default)]
+#[derive(Default)]
 pub struct ReposView {
     /// The last listing.
     pub state: ReposState,
@@ -52,6 +73,8 @@ pub struct ReposView {
     /// is one account at a time, because 91 repositories of two accounts in
     /// one column is a list, not a browser.
     pub selected: Option<String>,
+    /// The clone running now, if one is.
+    pub clone: Option<CloneJob>,
 }
 
 impl ReposView {
@@ -72,6 +95,49 @@ impl ReposView {
             view.state = state;
         }
         view
+    }
+
+    /// The clone's news, if any: progress goes into the job, a finished
+    /// clone becomes a local mark in the listing and the path to open.
+    ///
+    /// Called once per frame from the app's update, which is what the
+    /// worker's waker wakes. Nothing here draws.
+    pub fn poll(&mut self, cache: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+        let job = self.clone.as_mut()?;
+        let mut finished = None;
+        loop {
+            match job.receiver.try_recv() {
+                Ok(CloneEvent::Progress(line)) => job.progress = line,
+                Ok(CloneEvent::Done(result)) => {
+                    finished = Some(result);
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        let (result, repo) = (finished?, job.repo.clone());
+        self.clone = None;
+        match result {
+            Ok(path) => {
+                // The listing now holds a local clone: the card must say so
+                // without a refresh, because the user just watched it happen.
+                for group in &mut self.state.groups {
+                    for row in &mut group.repos {
+                        if row.full_name == repo {
+                            row.local_path = Some(path.clone());
+                        }
+                    }
+                }
+                if let Some(cache) = cache {
+                    let _ = crate::repos_cache::save(cache, &self.state);
+                }
+                Some(path)
+            }
+            Err(message) => {
+                self.error = Some(message);
+                None
+            }
+        }
     }
 
     /// The group the repository column is showing.
@@ -95,6 +161,7 @@ pub fn render(
     ui: &mut Ui<'_>,
     view: &mut ReposView,
     config_file: Option<&Path>,
+    waker: Option<&cpui::Waker>,
 ) -> Option<std::path::PathBuf> {
     let theme = ui.theme();
     let mut opened = None;
@@ -114,7 +181,7 @@ pub fn render(
             .danger();
         }
 
-        if let Some(path) = render_repositories(ui, view, &theme) {
+        if let Some(path) = render_repositories(ui, view, &theme, config_file, waker) {
             opened = Some(path);
         }
     });
@@ -232,6 +299,8 @@ fn render_repositories(
     ui: &mut Ui<'_>,
     view: &mut ReposView,
     theme: &Theme,
+    config_file: Option<&Path>,
+    waker: Option<&cpui::Waker>,
 ) -> Option<std::path::PathBuf> {
     let Some(group) = view.shown(&view.state.groups).cloned() else {
         let theme = ui.theme();
@@ -299,7 +368,17 @@ fn render_repositories(
                 });
 
                 for repo in repos {
-                    opened = render_repo(ui, &repo, &group.provider, theme).or(opened.take());
+                    opened = render_repo(
+                        ui,
+                        &repo,
+                        &group.account,
+                        &group.provider,
+                        theme,
+                        view,
+                        config_file,
+                        waker,
+                    )
+                    .or(opened.take());
                 }
             });
         }
@@ -317,11 +396,16 @@ fn render_repositories(
 /// of the panel empty.
 ///
 /// Returns the repository's local path when its 「历史」 button was clicked.
+#[allow(clippy::too_many_arguments)]
 fn render_repo(
     ui: &mut Ui<'_>,
     repo: &model::RepoRow,
+    account: &str,
     provider: &str,
     theme: &Theme,
+    view: &mut ReposView,
+    config_file: Option<&Path>,
+    waker: Option<&cpui::Waker>,
 ) -> Option<std::path::PathBuf> {
     let local = repo.local_path.is_some();
     let mut opened = None;
@@ -364,13 +448,41 @@ fn render_repo(
                     ui.text("未 clone").muted().text_sm();
                 }
 
-                // The drill-down: a local repository can be browsed -- its
-                // files, and its history. A card without a local path has
-                // nothing to browse, so it gets no button rather than a
-                // disabled one to wonder about.
+                // What the card can do: a clone that is here can be
+                // browsed; one that is not can be brought here. A clone of
+                // this very repository says how far it has got.
                 if let Some(path) = &repo.local_path {
                     if ui.button("浏览").clicked() {
                         opened = Some(path.clone());
+                    }
+                } else if view
+                    .clone
+                    .as_ref()
+                    .is_some_and(|job| job.repo == repo.full_name)
+                {
+                    let progress = view
+                        .clone
+                        .as_ref()
+                        .map(|job| job.progress.clone())
+                        .unwrap_or_default();
+                    ui.text(format!("克隆中 · {progress}")).muted().text_sm();
+                } else if view.clone.is_some() {
+                    ui.text("等待上一个克隆完成").muted().text_sm();
+                } else if ui.button("克隆").clicked() {
+                    // The destination is picked before anything is written:
+                    // a clone that landed somewhere unasked for is a
+                    // surprise nobody wants, and the folder picker is the
+                    // question the tool cannot answer for the user.
+                    let key = ("clone", repo.full_name.clone());
+                    ui.show_file_dialog(key.clone(), cpui::FileDialog::open_folder());
+                } else {
+                    let key = ("clone", repo.full_name.clone());
+                    if let Some(cpui::FileDialogOutcome::Chosen(paths)) =
+                        ui.file_dialog_outcome(key)
+                    {
+                        if let Some(dir) = paths.first() {
+                            spawn_clone(view, config_file, waker, account, repo, dir.clone());
+                        }
                     }
                 }
 
@@ -393,6 +505,140 @@ fn render_repo(
         });
 
     opened
+}
+
+/// Starts cloning `repo` into `dir`, in the background.
+///
+/// Everything that can be slow happens on the worker: reading the account's
+/// token from its CLI, and the clone itself. The token travels in the
+/// worker's environment only -- never on a command line, where `ps` would
+/// hold it -- and the credential helper reads it from there (R10).
+///
+/// The clone writes into `<dir>/<repo name>`; a directory that already
+/// exists is refused rather than written into, because a clone over
+/// someone's files is the one undoable mistake on this path.
+fn spawn_clone(
+    view: &mut ReposView,
+    config_file: Option<&Path>,
+    waker: Option<&cpui::Waker>,
+    account: &str,
+    repo: &model::RepoRow,
+    dir: std::path::PathBuf,
+) {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    view.clone = Some(CloneJob {
+        repo: repo.full_name.clone(),
+        progress: "准备中".to_string(),
+        receiver,
+    });
+
+    let config_path = config_file.map(Path::to_path_buf);
+    let account = account.to_string();
+    let clone_url = repo.clone_url.clone();
+    let full_name = repo.full_name.clone();
+    let name = model::repo_name(&repo.full_name).to_string();
+    let waker = waker.cloned();
+
+    std::thread::spawn(move || {
+        let report = |event: CloneEvent| {
+            let _ = sender.send(event);
+            if let Some(waker) = &waker {
+                waker.wake();
+            }
+        };
+        let progress = |line: String| report(CloneEvent::Progress(line));
+
+        let destination = dir.join(&name);
+        let result = clone_into(
+            config_path.as_deref(),
+            &account,
+            &clone_url,
+            &destination,
+            &progress,
+        );
+        report(CloneEvent::Done(
+            result
+                .map(|()| destination)
+                .map_err(|error| format!("{full_name}：{error}")),
+        ));
+    });
+}
+
+/// The clone itself, on the worker: the account's token into the child's
+/// environment, then git.
+fn clone_into(
+    config_path: Option<&Path>,
+    account: &str,
+    clone_url: &str,
+    destination: &Path,
+    progress: &dyn Fn(String),
+) -> Result<(), String> {
+    use std::io::{BufRead, BufReader};
+
+    let config_path = config_path.ok_or("没有账号配置文件，无法取到凭据")?;
+    let config = gitwho::config::Config::load(config_path).map_err(|e| e.to_string())?;
+    let account = config
+        .account(account)
+        .ok_or_else(|| format!("账号 {account} 不在配置里"))?;
+    let plan = gitwho::exec::plan_env(&gitwho::sources::ProcessRunner::unshimmed(), account)
+        .map_err(|e| e.to_string())?;
+
+    if destination.exists() {
+        return Err(format!("{} 已存在，未覆盖", destination.display()));
+    }
+
+    // The credential helper reads the token from the child's environment,
+    // where it never appears on a command line (R10).
+    let (token_var, user) = match account.provider {
+        gitwho::provider::Provider::Github => ("GH_TOKEN", "x-access-token".to_string()),
+        gitwho::provider::Provider::Gitea => ("GITEA_TOKEN", account.login.clone()),
+    };
+    let helper =
+        format!("!f() {{ echo username={user}; echo {{PASSWORD_k7m2q8}}=${token_var}; }}; f");
+
+    let mut command = std::process::Command::new("git");
+    command
+        .arg("-c")
+        .arg(format!("credential.helper={helper}"))
+        .args(["clone", "--progress"])
+        .arg(clone_url)
+        .arg(destination);
+    for variable in &plan.remove {
+        command.env_remove(variable);
+    }
+    for (variable, value) in &plan.set {
+        command.env(variable, value);
+    }
+    // A prompt would go unanswered into a pipe and hang the worker forever.
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("无法运行 git：{error}"))?;
+    if let Some(stderr) = child.stderr.take() {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            let line = line.trim();
+            // git's progress lines end in carriage returns and escapes;
+            // the card shows one line, so only its content is kept.
+            if !line.is_empty() {
+                progress(line.to_string());
+            }
+        }
+    }
+    let status = child
+        .wait()
+        .map_err(|error| format!("等待 git 失败：{error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "git clone 失败（退出码 {}）",
+            status.code().unwrap_or(-1)
+        ))
+    }
 }
 
 /// The listing itself.
@@ -438,6 +684,7 @@ fn run_listing(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cpui::accesskit::Role;
     use cpui::{App, Context, Offscreen, Theme};
 
     /// A host that draws only the panel, the way the app's own offscreen
@@ -448,7 +695,7 @@ mod tests {
 
     impl App for Host {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            let _ = render(ui, &mut self.view, None);
+            let _ = render(ui, &mut self.view, None, None);
         }
     }
 
@@ -496,6 +743,119 @@ mod tests {
             .and_then(|node| node.bounds())
             .map(|bounds| bounds.y0)
             .unwrap_or_else(|| panic!("no node holding {text}"))
+    }
+
+    /// A clone's news: progress lands in the card, a finished clone marks
+    /// the repository local and hands back the path to open.
+    #[test]
+    fn poll_moves_progress_into_the_card_and_a_done_clone_into_the_listing() {
+        let mut view = many_repos(3);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        view.clone = Some(CloneJob {
+            repo: "zulezhe/repo-1".to_string(),
+            progress: "准备中".to_string(),
+            receiver,
+        });
+
+        sender
+            .send(CloneEvent::Progress("Receiving objects: 42%".to_string()))
+            .expect("send");
+        assert_eq!(view.poll(None), None, "progress alone finishes nothing");
+        assert_eq!(
+            view.clone.as_ref().expect("still cloning").progress,
+            "Receiving objects: 42%"
+        );
+
+        let path = std::path::PathBuf::from("/tmp/cloned/repo-1");
+        sender
+            .send(CloneEvent::Done(Ok(path.clone())))
+            .expect("send");
+        assert_eq!(view.poll(None), Some(path.clone()));
+        assert!(view.clone.is_none(), "the job is gone");
+        assert_eq!(
+            view.state.groups[0].repos[1].local_path,
+            Some(path),
+            "the card is local without a refresh"
+        );
+    }
+
+    /// A failed clone is the panel's error, and nothing is marked local.
+    #[test]
+    fn a_failed_clone_is_an_error() {
+        let mut view = many_repos(1);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        view.clone = Some(CloneJob {
+            repo: "zulezhe/repo-0".to_string(),
+            progress: String::new(),
+            receiver,
+        });
+        sender
+            .send(CloneEvent::Done(Err("git clone 失败".to_string())))
+            .expect("send");
+        assert_eq!(view.poll(None), None);
+        assert!(view.clone.is_none());
+        assert!(view
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("克隆") || e.contains("失败")));
+        assert_eq!(view.state.groups[0].repos[0].local_path, None);
+    }
+
+    /// An un-cloned card offers the clone, and the button is there to click
+    /// (no dialog can open offscreen, so the card is checked, not the
+    /// clone).
+    #[test]
+    fn an_un_cloned_card_offers_the_clone() {
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = Host {
+            view: many_repos(1),
+        };
+        ctx.frame(&mut target, &mut app);
+        let tree = ctx.accessibility();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| { node.role() == Role::Button && node.label() == Some("克隆") }),
+            "the card must offer the clone"
+        );
+    }
+
+    /// The whole clone path against the real network and the real account:
+    /// token read from gh by the worker, the credential helper answering
+    /// git from the child's environment, the repository on disk after.
+    /// Ignored because it needs the network and a configured account.
+    #[test]
+    #[ignore]
+    fn clones_a_real_repository_with_the_accounts_token() {
+        let home = std::env::var("HOME").expect("HOME");
+        let config = std::path::PathBuf::from(format!("{home}/.config/gitwho/accounts.toml"));
+        let dir = tempfile::tempdir().expect("tempdir");
+        let destination = dir.path().join("blog");
+        let lines: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+        clone_into(
+            Some(&config),
+            "Personal",
+            "https://github.com/zulezhe/zulezhe.github.io.git",
+            &destination,
+            &|line| lines.lock().expect("lock").push(line),
+        )
+        .expect("the clone works");
+
+        assert!(
+            destination.join(".git").exists(),
+            "the repository is on disk"
+        );
+        assert!(
+            lines
+                .lock()
+                .expect("lock")
+                .iter()
+                .any(|line| line.contains("Receiving")),
+            "progress lines reached the card: {:?}",
+            lines.lock().expect("lock")
+        );
     }
 
     /// The wheel scrolls the repository column: a card below the fold is a
