@@ -1081,8 +1081,11 @@ mod tests {
                 }
                 ctx.frame(&mut target, &mut app);
                 if page == Page::Repos {
-                    let node = find(&ctx, Role::ComboBox, "Personal");
-                    let bounds = node.bounds().expect("the picker has bounds");
+                    // Select the second account's pill, so the snapshot
+                    // shows a non-default selection (the click is the pill
+                    // the user would press).
+                    let node = find(&ctx, Role::Button, "Work");
+                    let bounds = node.bounds().expect("the pill has bounds");
                     let at = (
                         (bounds.x0 + bounds.x1) as f32 / 2.0,
                         (bounds.y0 + bounds.y1) as f32 / 2.0,

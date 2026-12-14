@@ -195,63 +195,70 @@ pub fn render(
 /// action as the one here, and both call [`refresh`] -- the action lives
 /// once (R8).
 fn render_toolbar(ui: &mut Ui<'_>, view: &mut ReposView, config_file: Option<&Path>) {
-    ui.row().w_fill().gap(10).items_center().children(|ui| {
-        let (accounts, repos, cloned) = counts(&view.state);
-        if view.state.listed {
-            ui.text(format!("{accounts} 个账号 · {repos} 个仓库"))
-                .muted()
-                .text_sm();
-            if view.show_local {
-                ui.badge(format!("{cloned} 个已 clone"))
-                    .tone(cpui::Tone::Success);
-            }
+    let theme = ui.theme();
+    // The account filter, the prototype's first card: pill tabs, one per
+    // account, plus the counts and the local-scan toggle beside them. A
+    // pill is the selected state the nav already uses, so the same mark
+    // means the same thing everywhere (R8).
+    ui.column()
+        .w_fill()
+        .bg(theme.surface)
+        .border(1.0, theme.border)
+        .rounded(theme.radius_lg)
+        .children(|ui| {
+            widgets::card_header(ui, "账号筛选", "repos --local 标记本地已有克隆");
+            widgets::card_body(ui, |ui| {
+                ui.row().w_fill().gap(10).items_center().children(|ui| {
+                    let groups: Vec<String> = view
+                        .state
+                        .groups
+                        .iter()
+                        .map(|g| g.account.clone())
+                        .collect();
+                    let chosen = view
+                        .selected
+                        .clone()
+                        .or_else(|| groups.first().cloned());
+                    for account in &groups {
+                        let selected = chosen.as_deref() == Some(account.as_str());
+                        let mut item = ui.button(account.clone()).w_fill().small();
+                        // The pill look: the dark ground of the prototype's
+                        // .tab.on, or a bordered one.
+                        if selected {
+                            item = item.primary();
+                        } else {
+                            item = item.outline();
+                        }
+                        if item.clicked() {
+                            view.selected = Some(account.clone());
+                        }
+                    }
+                    let (accounts, repos, cloned) = counts(&view.state);
+                    if view.state.listed {
+                        let _ = accounts;
+                        ui.text(format!("共 {repos} 个仓库"))
+                            .muted()
+                            .text_size(11.5);
+                        if view.show_local {
+                            widgets::tag(ui, format!("{cloned} 个已克隆"), widgets::TagTone::Good);
+                        }
+                    }
 
-            // The account whose repositories are listed, picked here
-            // rather than in a second sidebar: a sidebar inside the nav's
-            // sidebar is a second place to look for the same choice.
-            if !view.state.groups.is_empty() {
-                let options: Vec<(String, String)> = view
-                    .state
-                    .groups
-                    .iter()
-                    .map(|g| (g.account.clone(), g.account.clone()))
-                    .collect();
-                let mut chosen = view
-                    .selected
-                    .clone()
-                    .or_else(|| options.first().map(|(value, _)| value.clone()))
-                    .unwrap_or_default();
-                let picked = ui.combobox(&mut chosen, &options).w(200.0);
-                if picked.changed() && options.iter().any(|(value, _)| *value == chosen) {
-                    view.selected = Some(chosen);
-                }
-            }
-        }
+                    ui.spacer();
 
-        ui.spacer();
+                    // The local scan walks the disk, so it is opt-in: a user
+                    // who only wanted to see what is on the server should not
+                    // have to wait for a walk of their home directory.
+                    let mut show_local = view.show_local;
+                    ui.checkbox(&mut show_local, "标记本地克隆");
+                    view.show_local = show_local;
 
-        // The local scan walks the disk, so it is opt-in: a user who only
-        // wanted to see what is on the server should not have to wait for a
-        // walk of their home directory.
-        //
-        // The checkbox holds the flag itself, so the click is the flag
-        // changing -- there is no second copy to keep in step.
-        let mut show_local = view.show_local;
-        ui.checkbox(&mut show_local, "显示本地已 clone");
-        view.show_local = show_local;
-
-        let label = match &view.selected {
-            Some(account) => format!("刷新 {account}"),
-            None => "刷新".to_string(),
-        };
-        if ui.button(label).icon(IconName::Refresh).clicked() {
-            refresh(view, config_file);
-        }
-
-        if let Some(error) = &view.error {
-            ui.alert(error.clone()).danger();
-        }
-    });
+                    if ui.button("刷新").outline().small().clicked() {
+                        refresh(view, config_file);
+                    }
+                });
+            });
+        });
 }
 
 /// Refreshes the listing: the head's 刷新 and the toolbar's are one action,
@@ -888,5 +895,82 @@ mod tests {
             after < before - 100.0,
             "the wheel must scroll the repository column: {before} -> {after}"
         );
+    }
+
+    // ------------------------------------------------------------------
+    // Prototype visual regression: the repos panel
+    // ------------------------------------------------------------------
+
+    /// The filter card: one pill per account, and the header's mechanism
+    /// note; the selected account's pill paints the accent colour.
+    #[test]
+    fn the_filter_card_offers_one_pill_per_account() {
+        let theme = crate::theme::whami();
+        let mut view = many_repos(3);
+        view.state
+            .groups
+            .push(model::RepoGroup {
+                account: "Work".to_string(),
+                provider: "github".to_string(),
+                repos: Vec::new(),
+            });
+        view.selected = Some("Work".to_string());
+
+        let mut ctx = Context::new(theme);
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = Host { view };
+        ctx.frame(&mut target, &mut app);
+
+        let tree = ctx.accessibility();
+        for account in ["Personal", "Work"] {
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, node)| node.role() == Role::Button && node.label() == Some(account)),
+                "the filter must offer {account}"
+            );
+        }
+
+        // The selected pill is the accent colour, painted somewhere in the
+        // filter card's strip. The whole window is scanned for the accent:
+        // only the selected pill and the panel's primary buttons can hold
+        // it, and the pill is the only one of those in the top 120px.
+        let snapshot = target.snapshot();
+        let accent = ((theme.accent.a.clamp(0.0, 1.0) * 255.0 + 0.5) as u32) << 24
+            | ((theme.accent.r.clamp(0.0, 1.0) * 255.0 + 0.5) as u32) << 16
+            | ((theme.accent.g.clamp(0.0, 1.0) * 255.0 + 0.5) as u32) << 8
+            | (theme.accent.b.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+        let top: Vec<u32> = (0..120)
+            .flat_map(|y| (0..1000).map(move |x| (x, y)))
+            .map(|(x, y)| snapshot.pixels[y * snapshot.width as usize + x])
+            .collect();
+        assert!(
+            top.contains(&accent),
+            "the selected account's pill must paint the accent colour"
+        );
+    }
+
+    /// The toolbar offers the local-scan toggle and the refresh, named as
+    /// the prototype names them.
+    #[test]
+    fn the_toolbar_offers_the_toggle_and_the_refresh() {
+        let view = many_repos(3);
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = Host { view };
+        ctx.frame(&mut target, &mut app);
+
+        let tree = ctx.accessibility();
+        for (role, label) in [
+            (Role::Button, "刷新"),
+            (Role::CheckBox, "标记本地克隆"),
+        ] {
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, node)| node.role() == role && node.label() == Some(label)),
+                "the toolbar must offer {label}"
+            );
+        }
     }
 }
