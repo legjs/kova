@@ -150,6 +150,7 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                         ui.text("二进制文件").muted();
                     }
                     Some((name, FileContent::Text { lines, truncated })) => {
+                        let file_name = name.clone();
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
                             ui.text(name).font_semibold();
                             if truncated {
@@ -157,23 +158,57 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                             }
                             ui.text(format!("{} 行", lines.len())).muted().text_sm();
                         });
-                        ui.list(lines.len())
-                            .row_height(ROW_HEIGHT)
-                            .fill()
+                        // The preview's ground is the highlight theme's own
+                        // paper, so the colours are read as they were tuned
+                        // to be (R8).
+                        let paper = crate::highlight::background();
+                        ui.column()
+                            .w_fill()
                             .h_fill()
-                            .show(|ui, index| {
-                                ui.row()
-                                    .w_fill()
+                            .rounded(theme.radius)
+                            .bg(paper)
+                            .children(|ui| {
+                                ui.list(lines.len())
+                                    .row_height(ROW_HEIGHT)
+                                    .fill()
                                     .h_fill()
-                                    .gap(10)
-                                    .items_center()
-                                    .px(8)
-                                    .children(|ui| {
-                                        ui.text(format!("{:>5}", index + 1))
-                                            .mono()
-                                            .muted()
-                                            .text_sm();
-                                        ui.text(lines[index].as_str()).mono().text_sm().truncate();
+                                    .show(|ui, index| {
+                                        // One line, highlighted: the runs are
+                                        // the theme's answer for this file's
+                                        // language, and the line number sits
+                                        // in the gutter as it does in an
+                                        // editor.
+                                        let highlighted =
+                                            crate::highlight::line(&file_name, index, &lines);
+                                        ui.row()
+                                            .w_fill()
+                                            .h_fill()
+                                            .gap(10)
+                                            .items_center()
+                                            .px(8)
+                                            .children(|ui| {
+                                                ui.text(format!("{:>5}", index + 1))
+                                                    .mono()
+                                                    .muted()
+                                                    .text_sm();
+                                                match highlighted {
+                                                    Some(styled) => {
+                                                        ui.rich_text::<()>(|t| {
+                                                            for (text, colour) in styled.runs {
+                                                                t.text(text)
+                                                                    .text_color(colour)
+                                                                    .mono();
+                                                            }
+                                                        });
+                                                    }
+                                                    None => {
+                                                        ui.text(lines[index].as_str())
+                                                            .mono()
+                                                            .text_sm()
+                                                            .truncate();
+                                                    }
+                                                }
+                                            });
                                     });
                             });
                     }

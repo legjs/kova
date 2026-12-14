@@ -20,6 +20,10 @@ rust-version = "1.89"
 # written against, and the API is not yet stable across releases.
 cpui = "=0.2.0"
 gitwho = { path = ".." }
+# syntect is the file preview's highlighter. default-features off: the
+# default set pulls regex-onig (C) and dump loading we do not use; this
+# build uses the pure-Rust fancy-regex backend.
+syntect = { version = "5", default-features = false, features = ["default-fancy"] }
 toml_edit = "0.22"
 globset = "0.4"
 
