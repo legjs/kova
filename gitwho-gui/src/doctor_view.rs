@@ -64,31 +64,16 @@ impl DoctorView {
 }
 
 /// Draw the panel.
-pub fn render(ui: &mut Ui<'_>, view: &mut DoctorView, config_file: Option<&Path>) {
+pub fn render(ui: &mut Ui<'_>, view: &mut DoctorView, _config_file: Option<&Path>) {
     let theme = ui.theme();
     ui.column().w_fill().h_fill().gap(14).children(|ui| {
-        // The bar across the top, so the panel reads as the same kind of
-        // thing as the others (R8).
-        ui.row().w_fill().gap(10).items_center().children(|ui| {
-            ui.icon(cpui::IconName::Heart);
-            ui.text("诊断").font_semibold();
-            ui.text("检查接线是否一致").muted().text_sm();
-        });
-
-        // The run button, and the error of a run that could not happen.
-        ui.row().w_fill().gap(8).items_center().children(|ui| {
-            if ui
-                .button("运行诊断")
-                .icon(cpui::IconName::Heart)
-                .primary()
-                .clicked()
-            {
-                view.run(config_file);
-            }
-            if let Some(error) = &view.error {
-                ui.alert(error.clone()).danger();
-            }
-        });
+        // The panel's name is in the head above; its one primary action,
+        // 重新检查, is there too -- the panel below shows what a run found,
+        // and says when there has not been one. A run that could not happen
+        // is the one thing the head cannot say.
+        if let Some(error) = &view.error {
+            ui.alert(error.clone()).danger();
+        }
 
         // Before a run there is nothing to say, and saying nothing looks
         // like a panel that failed to load. A card that says what the check
@@ -103,7 +88,7 @@ pub fn render(ui: &mut Ui<'_>, view: &mut DoctorView, config_file: Option<&Path>
                 .rounded(theme.radius_lg)
                 .children(|ui| {
                     ui.icon(cpui::IconName::ShieldCheck);
-                    ui.text("点「运行诊断」检查账号配置和 git 接线是否一致。")
+                    ui.text("点右上角的「重新检查」检查账号配置和 git 接线是否一致。")
                         .muted();
                 });
             return;

@@ -812,26 +812,23 @@ pub fn render(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
     render_toast(ui, view);
 }
 
-/// The bar across the top: what the panel is for, and which account is
-/// being edited.
+/// The bar across the top: which account is being edited.
 ///
-/// Every panel has one, so the application reads as one thing rather than
-/// three screens that happen to share a window (R8). The account is picked
-/// here rather than in a list beside the form: a second column inside the
-/// panel is a second sidebar, and one account is the common case the form
-/// is open for.
+/// The panel's name is in the head above; this row carries the account
+/// picker and the count, the functional part of what was a title bar. The
+/// account is picked here rather than in a list beside the form: a second
+/// column inside the panel is a second sidebar, and one account is the
+/// common case the form is open for.
 fn render_header(ui: &mut Ui<'_>, view: &mut AccountsView) {
     ui.row().w_fill().gap(10).items_center().children(|ui| {
-        ui.icon(cpui::IconName::User);
-        ui.text("账号").font_semibold();
-        ui.text("编辑 accounts.toml").muted().text_sm();
-
         let count = view.state.accounts.len();
         if count > 0 {
             if view.state.selected.is_none() && !view.is_dirty() {
                 let _ = view.select(0);
             }
-            ui.text(format_args!("{count} 个账号")).muted().text_sm();
+            ui.text(format_args!("{count} 个账号"))
+                .muted()
+                .text_sm();
             let options: Vec<(String, String)> = view
                 .state
                 .accounts

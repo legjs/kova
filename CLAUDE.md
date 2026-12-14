@@ -69,9 +69,14 @@ still *builds* elsewhere.
 
 ### The GUI: `gitwho-gui`
 
+**Visual design single source of truth: `docs/gitwho原型.html`.** Every UI
+change is checked against that prototype before it is called done — layout,
+colors, component shapes and copy style must match it; when this note and the
+prototype disagree, the prototype wins.
+
 The repo has a second entry point: a CPUI (pure-CPU rendering, no GPU
-context) desktop app in `gitwho-gui/`, with four panels -- accounts,
-resolution, repositories, doctor. Its interface is in Chinese; the CLI's is
+context) desktop app in `gitwho-gui/`, with five panels -- accounts,
+resolution, repositories, doctor, history. Its interface is in Chinese; the CLI's is
 in English, and that difference is deliberate.
 
 It is a **local tool**: not published, not in the dist release matrix, and

@@ -29,7 +29,13 @@ gitwho doctor                               # 只读集成检查，问题则非�
 
 ## GUI（`gitwho-gui`，CPUI）
 
-- 启动：`cargo run -p gitwho-gui`。四个面板 账号 / 解析 / 仓库 / 诊断，**界面是中文**（与 CLI 的英文输出不同，这是刻意的）。诊断面板只读（R12）。
+- **视觉设计唯一基准：[docs/gitwho原型.html](docs/gitwho原型.html)**。任何 UI 修改前先读它；改完自检布局/配色/文案是否与原型一致，不是只看"能不能跑"。以下 token 摘自原型，冲突时以原型文件为准：
+  - **五面板**：账号 / 解析 / 仓库 / 诊断 / 历史（侧边栏 196px + 顶栏 62px，标题随面板切换，每面板一个主按钮）。
+  - **配色**：bg `#f6f6f7`、侧栏 `#ececef`、卡片 `#fff`、线 `#e3e3e6`；文字 `#1d1d1f`/`#6e6e73`/`#9a9aa0`；语义色 blue `#0a6cff`、green `#1a9f4a`、orange `#d98300`、red `#d63b3b`。浅色主题，无暗色模式。
+  - **组件形态**：卡片圆角 10px + card-h/card-b 两段式（头部带 `em` 灰字说明）；胶囊 tag（绿=好/已克隆、灰=中性/未克隆、橙=警告、蓝=信息）；按钮 7px 圆角，主按钮纯 blue；doctor 用圆形 ✓/! 标记 + 顶部数字汇总（检查项/通过/警告/错误）；解析链路 = 4 节点箭头链 + 底部结果条；表格行 hover 淡蓝。
+  - **文案风格**：中文、克制、信息密度高；卡片头部 `em` 一句话说清机制（如"provider + login，不含任何 token"）；安全相关用 `🔒` note；历史/诊断页脚注明只读。原型里的文案模式照抄，不自创风格。
+  - **布局不变量**：`窗口 1120×740`、正文 13px/行高 1.5、mono 用于路径/URL/配置字段、muted 灰用于次要信息。
+- 启动：`cargo run -p gitwho-gui`。五个面板 账号 / 解析 / 仓库 / 诊断 / 历史（原型新增了历史面板），**界面是中文**（与 CLI 的英文输出不同，这是刻意的）。诊断、历史面板只读（R12）。
 - **框架是 CPUI 0.2.0**（`cpui` + `cpui-icons`，版本精确 pin）：纯 CPU 渲染、无 GPU context、**不需要 Xcode Metal toolchain**。immediate-mode —— `App::ui` 每帧重建界面，控件**返回结果**（`.clicked()`）而不是回调，别照 GPUI 的 `on_click` 写法套。
 - **只做 macOS**。CPUI 本身支持 Windows/Linux，但本项目不承诺、不验证、CI 也不测（Linux 侧要 wayland/x11 系统库）。
 - 测试全部离屏：`Context::new(Theme)` + `Offscreen::new(w,h,scale)` + `ctx.frame(&mut target, &mut app)`，不开窗口；`cargo test -p gitwho-gui`。面板不是 `App`，测试要用一个小 wrapper 宿主它（照 `accounts_view.rs` 的 `App` 结构）。

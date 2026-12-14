@@ -325,17 +325,10 @@ fn error_message(message: &str) -> String {
 /// The panel, drawn into `ui`.
 pub fn render(ui: &mut Ui<'_>, view: &mut ResolveView, config_path: Option<&Path>) {
     ui.column().w_fill().h_fill().gap(14).children(|ui| {
-        // The bar across the top, so the panel reads as the same kind of
-        // thing as the others (R8).
-        ui.row().w_fill().gap(10).items_center().children(|ui| {
-            ui.icon(cpui::IconName::Compass);
-            ui.text("解析").font_semibold();
-            ui.text("这个仓库属于哪个账号").muted().text_sm();
-        });
-
         // The path field and the button that acts on it, on a card: the
         // input and its action are one thing, and a bare input floating on
-        // the window reads as a search box that belongs to nothing.
+        // the window reads as a search box that belongs to nothing. The
+        // panel's own name is in the head above, so it is not repeated here.
         let theme = ui.theme();
         ui.column()
             .w_fill()

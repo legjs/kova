@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>gitwho · macOS GUI 原型</title>
+<style>
+  :root{
+    --bg:#f6f6f7; --side:#ececef; --card:#fff; --line:#e3e3e6;
+    --tx:#1d1d1f; --tx2:#6e6e73; --tx3:#9a9aa0;
+    --blue:#0a6cff; --green:#1a9f4a; --orange:#d98300; --red:#d63b3b;
+    --radius:10px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",sans-serif;
+    background:#d9d9de; color:var(--tx); font-size:13px; line-height:1.5;
+    display:flex; align-items:center; justify-content:center; min-height:100vh; padding:24px;
+  }
+  .window{
+    width:1120px; height:740px; background:var(--bg); border-radius:12px;
+    box-shadow:0 24px 70px rgba(0,0,0,.28), 0 0 0 1px rgba(0,0,0,.06);
+    display:flex; flex-direction:column; overflow:hidden;
+  }
+  .titlebar{
+    height:46px; flex:0 0 46px; background:var(--side); border-bottom:1px solid var(--line);
+    display:flex; align-items:center; padding:0 14px; gap:8px;
+  }
+  .lights{display:flex;gap:8px;margin-right:14px}
+  .light{width:12px;height:12px;border-radius:50%}
+  .l1{background:#ff5f57}.l2{background:#febc2e}.l3{background:#28c840}
+  .appname{font-weight:600;font-size:13px;letter-spacing:.2px}
+  .appname span{color:var(--tx3);font-weight:400;margin-left:8px;font-size:12px}
+  .body{display:flex;flex:1;min-height:0}
+  /* 侧边栏 */
+  .side{
+    width:196px;flex:0 0 196px;background:var(--side);border-right:1px solid var(--line);
+    padding:12px 10px;display:flex;flex-direction:column;gap:2px;
+  }
+  .nav{
+    display:flex;align-items:center;gap:9px;padding:7px 10px;border-radius:7px;
+    color:var(--tx2);cursor:pointer;user-select:none;font-size:13px;transition:.12s;
+  }
+  .nav:hover{background:rgba(0,0,0,.04)}
+  .nav.on{background:var(--blue);color:#fff;font-weight:500}
+  .nav .ico{width:16px;height:16px;flex:0 0 16px;opacity:.9}
+  .side-foot{margin-top:auto;padding:10px;border-top:1px solid var(--line);color:var(--tx3);font-size:11px;line-height:1.6}
+  .side-foot b{color:var(--tx2);font-weight:500}
+  /* 内容区 */
+  .main{flex:1;display:flex;flex-direction:column;min-width:0}
+  .head{
+    height:62px;flex:0 0 62px;padding:0 24px;background:var(--card);border-bottom:1px solid var(--line);
+    display:flex;align-items:center;justify-content:space-between;
+  }
+  .head h1{font-size:17px;font-weight:600;letter-spacing:.2px}
+  .head p{color:var(--tx3);font-size:12px;margin-top:2px}
+  .content{flex:1;overflow:auto;padding:20px 24px}
+  .page{display:none}
+  .page.on{display:block}
+  /* 通用 */
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);margin-bottom:16px}
+  .card-h{padding:11px 14px;border-bottom:1px solid var(--line);font-weight:600;font-size:12.5px;display:flex;justify-content:space-between;align-items:center}
+  .card-h em{font-style:normal;font-weight:400;color:var(--tx3);font-size:11.5px}
+  .card-b{padding:14px}
+  .btn{
+    display:inline-flex;align-items:center;justify-content:center;gap:6px;
+    padding:6px 13px;border-radius:7px;border:1px solid var(--line);background:#fff;
+    color:var(--tx);font-size:12.5px;cursor:pointer;font-family:inherit;transition:.12s;
+  }
+  .btn:hover{background:#f2f2f5}
+  .btn.pri{background:var(--blue);color:#fff;border-color:var(--blue)}
+  .btn.pri:hover{background:#005be0}
+  .btn.sm{padding:4px 10px;font-size:12px}
+  .tag{display:inline-block;padding:2px 8px;border-radius:20px;font-size:11px;font-weight:500}
+  .tg{background:#e4f6ea;color:var(--green)}
+  .tr{background:#f0f0f2;color:var(--tx2)}
+  .to{background:#fdf1dc;color:var(--orange)}
+  .tb{background:#e6f0ff;color:var(--blue)}
+  .mono{font-family:"SF Mono",Menlo,Consolas,monospace;font-size:11.5px}
+  .muted{color:var(--tx3)}
+  .dot{width:7px;height:7px;border-radius:50%;display:inline-block;background:var(--green)}
+  /* 账号行 */
+  .acct{display:flex;align-items:center;gap:12px;padding:12px 14px;border-bottom:1px solid var(--line)}
+  .acct:last-child{border-bottom:none}
+  .ava{width:30px;height:30px;border-radius:8px;background:#1d1d1f;color:#fff;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;flex:0 0 30px}
+  .ava.gt{background:#3b7d3b}
+  .acct .info{flex:1;min-width:0}
+  .acct .n{font-weight:600;font-size:13px}
+  .acct .s{color:var(--tx3);font-size:11.5px;margin-top:1px}
+  /* 三方合并 */
+  .merge{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+  .mcol{border:1px solid var(--line);border-radius:8px;overflow:hidden}
+  .mcol .t{padding:7px 10px;background:#f7f7f9;border-bottom:1px solid var(--line);font-size:11.5px;font-weight:600;color:var(--tx2)}
+  .mcol .r{padding:7px 10px;font-size:11.5px;border-bottom:1px solid #f0f0f2}
+  .mcol .r:last-child{border-bottom:none}
+  .mcol .k{color:var(--tx3)}
+  .add{background:#e4f6ea;color:#12632f;padding:0 3px;border-radius:3px}
+  .del{background:#fde7e7;color:#a52020;padding:0 3px;border-radius:3px;text-decoration:line-through}
+  /* 解析链路 */
+  .chain{display:flex;align-items:stretch;gap:0;padding:6px 0}
+  .node{
+    flex:1;background:#fff;border:1px solid var(--line);border-radius:9px;padding:12px;position:relative;
+  }
+  .node .st{font-size:11px;color:var(--tx3);margin-bottom:5px;font-weight:500}
+  .node .v{font-size:12.5px;font-weight:600;word-break:break-all}
+  .node .sub{font-size:11px;color:var(--tx2);margin-top:7px;padding-top:7px;border-top:1px dashed var(--line);line-height:1.8}
+  .arw{display:flex;align-items:center;color:var(--tx3);padding:0 7px;font-size:14px}
+  .bar{padding:10px 13px;border-radius:8px;font-size:12.5px;display:flex;align-items:center;gap:8px}
+  .bg{background:#e4f6ea;color:#12632f}
+  .bo{background:#fdf1dc;color:#8a5a00}
+  /* 表格 */
+  table{width:100%;border-collapse:collapse;font-size:12.5px}
+  th{text-align:left;padding:9px 14px;border-bottom:1px solid var(--line);font-weight:600;font-size:11.5px;color:var(--tx2);background:#fafafb}
+  td{padding:11px 14px;border-bottom:1px solid #f2f2f4}
+  tr:last-child td{border-bottom:none}
+  tbody tr:hover{background:#fafbfd}
+  .tabs{display:flex;gap:6px}
+  .tab{padding:5px 12px;border-radius:20px;border:1px solid var(--line);background:#fff;cursor:pointer;font-size:12px;color:var(--tx2)}
+  .tab.on{background:var(--tx);color:#fff;border-color:var(--tx)}
+  .prog{height:6px;background:#ececf0;border-radius:4px;overflow:hidden;margin-top:9px}
+  .prog i{display:block;height:100%;width:68%;background:var(--blue);border-radius:4px}
+  /* 诊断 */
+  .chk{display:flex;gap:11px;padding:10px 0;border-bottom:1px solid #f2f2f4;align-items:flex-start}
+  .chk:last-child{border-bottom:none}
+  .mark{width:17px;height:17px;border-radius:50%;flex:0 0 17px;display:flex;align-items:center;justify-content:center;font-size:10px;color:#fff;font-weight:700;margin-top:1px}
+  .mk-g{background:var(--green)}.mk-o{background:var(--orange)}
+  .sum{display:flex;gap:26px}
+  .sum div span{display:block;font-size:11px;color:var(--tx3);margin-bottom:2px}
+  .sum div b{font-size:19px;font-weight:600}
+  .note{padding:9px 13px;background:#f0f0f3;border-radius:8px;font-size:11.5px;color:var(--tx2)}
+  .foot-note{margin-top:4px;font-size:11px;color:var(--tx3);text-align:right}
+  ::-webkit-scrollbar{width:9px}
+  ::-webkit-scrollbar-thumb{background:#c9c9ce;border-radius:5px;border:2px solid var(--bg)}
+</style>
+</head>
+<body>
+<div class="window">
+  <div class="titlebar">
+    <div class="lights"><i class="light l1"></i><i class="light l2"></i><i class="light l3"></i></div>
+    <div class="appname">gitwho <span id="tbSub">账号</span></div>
+  </div>
+  <div class="body">
+    <div class="side">
+      <div class="nav on" data-p="acct"><svg class="ico" viewBox="0 0 16 16" fill="currentColor"><path d="M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0 1.5c-3 0-5.5 1.6-5.5 3.5v1h11v-1c0-1.9-2.5-3.5-5.5-3.5Z"/></svg>账号</div>
+      <div class="nav" data-p="resolve"><svg class="ico" viewBox="0 0 16 16" fill="currentColor"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h9A1.5 1.5 0 0 1 14 4.5v1a1.5 1.5 0 0 0 0 3v1a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 9.5v-1a1.5 1.5 0 0 0 0-3v-1Z"/></svg>解析</div>
+      <div class="nav" data-p="repos"><svg class="ico" viewBox="0 0 16 16" fill="currentColor"><path d="M3 2h7l3 3v9H3V2Zm1 1.5v9h6v-3H6V3.5H4Zm3 0v2.5h2.5L7 3.5Z"/></svg>仓库</div>
+      <div class="nav" data-p="doctor"><svg class="ico" viewBox="0 0 16 16" fill="currentColor"><path d="M8 1.2 14 3.5v4c0 3.6-2.4 6.5-6 7.3-3.6-.8-6-3.7-6-7.3v-4L8 1.2Zm-.6 4.3v3.6h1.3V5.5H7.4Zm0 4.8v1.3h1.3v-1.3H7.4Z"/></svg>诊断</div>
+      <div class="nav" data-p="history"><svg class="ico" viewBox="0 0 16 16" fill="currentColor"><path d="M8 1.5a6.5 6.5 0 1 1-6.4 7.7h1.5A5 5 0 1 0 4 4.9l1.8 1.8H1.5V2.4l1.6 1.6A6.5 6.5 0 0 1 8 1.5Zm-.8 3v3.3l2.6 1.6.7-1.1-1.9-1.1V4.5H7.2Z"/></svg>历史</div>
+      <div class="side-foot">
+        <b>gitwho-gui</b> · macOS<br>CLI 与 GUI 共用同一引擎<br>接线操作仅供 CLI
+      </div>
+    </div>
+    <div class="main">
+      <div class="head">
+        <div><h1 id="hTitle">账号</h1><p id="hSub">accounts.toml · 已原子写入 · 无变更</p></div>
+        <button class="btn" id="hBtn">打开配置文件</button>
+      </div>
+      <div class="content">
+
+        <!-- 账号 -->
+        <div class="page on" id="p-acct">
+          <div class="card">
+            <div class="card-h">账号列表 <em>3 个账号 · provider + login，不含任何 token</em></div>
+            <div class="acct">
+              <div class="ava">GH</div>
+              <div class="info"><div class="n">personal <span class="muted mono" style="font-weight:400"> github.com</span></div><div class="mono muted">match = ["github.com/personal/**"]</div></div>
+              <span class="tag tg"><span class="dot" style="margin-right:5px"></span>已连接</span>
+              <button class="btn sm">编辑</button>
+            </div>
+            <div class="acct">
+              <div class="ava">GH</div>
+              <div class="info"><div class="n">work <span class="muted mono" style="font-weight:400"> github.com</span></div><div class="mono muted">match = ["github.com/acme-corp/**"]</div></div>
+              <span class="tag tg"><span class="dot" style="margin-right:5px"></span>已连接</span>
+              <button class="btn sm">编辑</button>
+            </div>
+            <div class="acct">
+              <div class="ava gt">GT</div>
+              <div class="info"><div class="n">gitea <span class="muted mono" style="font-weight:400"> git.example.com</span></div><div class="mono muted">match = ["git.example.com/**"]</div></div>
+              <span class="tag tg"><span class="dot" style="margin-right:5px"></span>已连接</span>
+              <button class="btn sm">编辑</button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-h">逐字段三方合并 <em>双方同时改动，字段级保留，不冲突</em></div>
+            <div class="card-b">
+              <div class="merge">
+                <div class="mcol"><div class="t">你的修改</div><div class="r"><span class="k">provider</span> = "github.com"</div><div class="r"><span class="k">login</span> = <span class="add">"work-new"</span></div><div class="r"><span class="k">match</span> = ["github.com/acme-corp/**"]</div></div>
+                <div class="mcol"><div class="t">远端修改</div><div class="r"><span class="k">provider</span> = "github.com"</div><div class="r"><span class="k">login</span> = <span class="del">"work"</span></div><div class="r"><span class="k">match</span> = <span class="add">["github.com/acme-corp/**","github.com/acme-labs/**"]</span></div></div>
+                <div class="mcol"><div class="t">合并预览</div><div class="r"><span class="k">provider</span> = "github.com"</div><div class="r"><span class="k">login</span> = <span class="add">"work-new"</span></div><div class="r"><span class="k">match</span> = <span class="add">["github.com/acme-corp/**","github.com/acme-labs/**"]</span></div></div>
+              </div>
+              <div style="display:flex;gap:8px;margin-top:14px">
+                <button class="btn pri sm">接受合并并写入</button><button class="btn sm">放弃</button>
+                <span class="muted" style="font-size:11.5px;align-self:center;margin-left:6px">写入方式：临时文件 + 原子 rename，保留全部注释</span>
+              </div>
+            </div>
+          </div>
+          <div class="note">🔒 accounts.toml 只含 provider + login，永不存 token · token 按需从 gh / tea 现读，换 token 无需改配置</div>
+        </div>
+
+        <!-- 解析 -->
+        <div class="page" id="p-resolve">
+          <div class="card">
+            <div class="card-h">当前仓库 → 账号解析链路 <em>whoami · 只读，无编辑入口</em></div>
+            <div class="card-b">
+              <div class="chain">
+                <div class="node"><div class="st">① 当前仓库</div><div class="v mono">~/proj/acme-web</div><div class="sub">git 仓库已识别<br>非 worktree / 非裸库</div></div>
+                <div class="arw">›</div>
+                <div class="node"><div class="st">② remote origin</div><div class="v mono">git@github.com:acme-corp/web.git</div><div class="sub">provider 识别为 GitHub<br>host = github.com</div></div>
+                <div class="arw">›</div>
+                <div class="node"><div class="st">③ 匹配规则</div><div class="v mono">match = "github.com/acme-corp/**"</div><div class="sub">hasconfig:remote.*.url:<br>按 URL 注入，与路径无关</div></div>
+                <div class="arw">›</div>
+                <div class="node" style="border-color:var(--blue);box-shadow:0 0 0 2px rgba(10,108,255,.12)"><div class="st">④ 命中账号</div><div class="v">work <span class="muted mono" style="font-weight:400">(github.com)</span></div><div class="sub">git 身份 work@acme-corp.com<br>凭据 gh · work<br>ssh key ~/.ssh/id_ed25519_work</div></div>
+              </div>
+              <div class="bar bg" style="margin-top:14px">✓ matched the origin remote · 未回退到默认账号，身份全程显式</div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-h">解析前提 <em>环境不满足时 doctor 会直接报错</em></div>
+            <div class="card-b" style="display:flex;gap:10px;flex-wrap:wrap">
+              <span class="tag tb">git ≥ 2.36（hasconfig 支持）</span>
+              <span class="tag tb">credential.helper 已接线</span>
+              <span class="tag tb">core.sshcommand 指向 per-account key</span>
+              <span class="tag tb">https / ssh 双通道各自解析</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 仓库 -->
+        <div class="page" id="p-repos">
+          <div class="card">
+            <div class="card-h">账号筛选 <em>repos --local 标记本地已有克隆</em></div>
+            <div class="card-b" style="display:flex;align-items:center;gap:10px">
+              <div class="tabs"><div class="tab">全部</div><div class="tab">personal</div><div class="tab on">work</div><div class="tab">gitea</div></div>
+              <span class="muted" style="font-size:11.5px">共 4 个仓库 · 2 个已克隆</span>
+              <button class="btn pri sm" style="margin-left:auto">克隆选中</button>
+            </div>
+          </div>
+          <div class="card">
+            <table>
+              <thead><tr><th style="width:38%">仓库</th><th>可见性</th><th>本地克隆</th><th>最近更新</th></tr></thead>
+              <tbody>
+                <tr><td class="mono">acme-corp/web</td><td><span class="tag tr">私有</span></td><td><span class="tag tg">已克隆</span></td><td class="muted">2 小时前</td></tr>
+                <tr><td class="mono">acme-corp/api</td><td><span class="tag tr">私有</span></td><td><span class="tag tg">已克隆</span></td><td class="muted">昨天</td></tr>
+                <tr><td class="mono">acme-corp/design-system</td><td><span class="tag tr">私有</span></td><td><span class="tag tr">未克隆</span></td><td class="muted">3 天前</td></tr>
+                <tr><td class="mono">acme-corp/docs</td><td><span class="tag tr">私有</span></td><td><span class="tag tr">未克隆</span></td><td class="muted">上周</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="card">
+            <div class="card-h">克隆任务 <em>每账号独立 token，带进度，完成后打开</em></div>
+            <div class="card-b">
+              <div style="display:flex;justify-content:space-between;font-size:12.5px"><span class="mono">正在克隆 acme-corp/design-system</span><span class="muted mono">68%</span></div>
+              <div class="prog"><i></i></div>
+              <div class="muted" style="font-size:11.5px;margin-top:8px">凭据来源：work（gh CLI）· 不写入 accounts.toml · 任务结束后 token 从环境移除</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 诊断 -->
+        <div class="page" id="p-doctor">
+          <div class="card">
+            <div class="card-h">doctor 只读体检 <em>不修改任何接线 · 有问题只报告，不修复</em></div>
+            <div class="card-b">
+              <div class="sum">
+                <div><span>检查项</span><b>12</b></div>
+                <div><span>通过</span><b style="color:var(--green)">10</b></div>
+                <div><span>警告</span><b style="color:var(--orange)">2</b></div>
+                <div><span>错误</span><b>0</b></div>
+              </div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-b">
+              <div class="chk"><div class="mark mk-g">✓</div><div><b>git 版本 ≥ 2.36</b><div class="muted">支持 hasconfig:remote.*.url: 条件注入</div></div></div>
+              <div class="chk"><div class="mark mk-g">✓</div><div><b>includeIf 规则已生成</b><div class="muted mono">~/.config/git/config.d/gitwho-*.inc</div></div></div>
+              <div class="chk"><div class="mark mk-g">✓</div><div><b>credential helper 已接线</b><div class="muted">按 URL 给对应账号 token，克隆不存在的仓库也能选对</div></div></div>
+              <div class="chk"><div class="mark mk-g">✓</div><div><b>accounts.toml 格式校验通过</b><div class="muted">3 个账号 · 无重复 match · 无 secret 字段</div></div></div>
+              <div class="chk"><div class="mark mk-g">✓</div><div><b>gh / tea CLI 可读取 work 账号</b><div class="muted">token 现读现用，配置里没有副本</div></div></div>
+              <div class="chk"><div class="mark mk-o">!</div><div><b>环境变量 GITHUB_TOKEN 存在</b><div class="muted">疑似凭据泄漏，其他子进程可读到；建议清除后改用 gitwho exec 按调用注入</div></div></div>
+              <div class="chk"><div class="mark mk-o">!</div><div><b>仓库 /tmp/old-repo 未匹配任何规则</b><div class="muted">将回退默认身份，这是静默事故的高发场景</div></div></div>
+              <div class="chk"><div class="mark mk-g">✓</div><div><b>shim 已安装</b><div class="muted">gh / tea 进入仓库自动带对应账号 token</div></div></div>
+              <div class="chk"><div class="mark mk-g">✓</div><div><b>MCP 包装已同步</b><div class="muted">按调用注入单一账号凭据，用完即弃</div></div></div>
+            </div>
+          </div>
+          <div class="note">本面板只报告问题，不提供修改接线入口 · 修复请在 CLI 执行 <span class="mono">gitwho init</span> / <span class="mono">gitwho sync</span> · 全流程非零退出，可进 CI</div>
+        </div>
+
+        <!-- 历史 -->
+        <div class="page" id="p-history">
+          <div class="card">
+            <div class="card-h">本地操作日志 <em>只读 · 无删除与编辑入口</em></div>
+            <table>
+              <thead><tr><th style="width:110px">时间</th><th style="width:140px">操作</th><th>目标</th><th style="width:230px">结果</th></tr></thead>
+              <tbody>
+                <tr><td class="muted mono">12-14 10:32</td><td><span class="tag tb">init</span></td><td class="mono">~/proj/acme-web</td><td>已生成 2 条规则 <span class="tag tg">ok</span></td></tr>
+                <tr><td class="muted mono">12-14 10:31</td><td><span class="tag tb">resolve</span></td><td class="mono">~/proj/acme-web → work</td><td>matched origin remote <span class="tag tg">ok</span></td></tr>
+                <tr><td class="muted mono">12-14 09:58</td><td><span class="tag tb">publish</span></td><td class="mono">acme-corp/web</td><td>提交作者校验通过，已推送 <span class="tag tg">ok</span></td></tr>
+                <tr><td class="muted mono">12-13 18:20</td><td><span class="tag tb">sync</span></td><td class="mono">accounts.toml 变更</td><td>规则已重新生成 <span class="tag tg">ok</span></td></tr>
+                <tr><td class="muted mono">12-13 17:05</td><td><span class="tag tb">exec</span></td><td class="mono">claude · ~/proj/acme-web</td><td>注入 work 凭据，用时 4.2s <span class="tag tg">ok</span></td></tr>
+                <tr><td class="muted mono">12-13 16:44</td><td><span class="tag tb">doctor</span></td><td class="mono">全仓库</td><td>2 项警告，待处理 <span class="tag to">warn</span></td></tr>
+                <tr><td class="muted mono">12-13 11:12</td><td><span class="tag tb">init --discover</span></td><td class="mono">~/ 扫描 37 个仓库</td><td>生成 3 条账号提案 <span class="tag tg">ok</span></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="foot-note">1 / 8 · 共 76 条</div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+  var meta={
+    acct:['账号','accounts.toml · 已原子写入 · 无变更','打开配置文件'],
+    resolve:['解析','当前仓库 → 账号解析链路 · 只读','刷新'],
+    repos:['仓库','repos --local · 每账号独立凭据','克隆选中'],
+    doctor:['诊断','doctor · 只读体检 · 不修改任何接线','重新检查'],
+    history:['历史记录','本地操作日志 · 只读','筛选']
+  };
+  var navs=document.querySelectorAll('.nav');
+  navs.forEach(function(n){
+    n.addEventListener('click',function(){
+      var p=n.dataset.p;
+      navs.forEach(function(x){x.classList.remove('on')});
+      n.classList.add('on');
+      document.querySelectorAll('.page').forEach(function(x){x.classList.remove('on')});
+      document.getElementById('p-'+p).classList.add('on');
+      document.getElementById('hTitle').textContent=meta[p][0];
+      document.getElementById('hSub').textContent=meta[p][1];
+      document.getElementById('hBtn').textContent=meta[p][2];
+      document.getElementById('tbSub').textContent=meta[p][0];
+    });
+  });
+  document.querySelectorAll('.tab').forEach(function(t){
+    t.addEventListener('click',function(){
+      document.querySelectorAll('.tab').forEach(function(x){x.classList.remove('on')});
+      t.classList.add('on');
+    });
+  });
+</script>
+</body>
+</html>

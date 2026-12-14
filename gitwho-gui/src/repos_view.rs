@@ -189,12 +189,13 @@ pub fn render(
     opened
 }
 
-/// The bar across the top: the title, the counts, and the actions.
+/// The bar across the top: the counts, and the actions.
+///
+/// The panel's name is in the head above; the head's 刷新 is the same
+/// action as the one here, and both call [`refresh`] -- the action lives
+/// once (R8).
 fn render_toolbar(ui: &mut Ui<'_>, view: &mut ReposView, config_file: Option<&Path>) {
     ui.row().w_fill().gap(10).items_center().children(|ui| {
-        ui.icon(IconName::Folder);
-        ui.text("仓库").font_semibold();
-
         let (accounts, repos, cloned) = counts(&view.state);
         if view.state.listed {
             ui.text(format!("{accounts} 个账号 · {repos} 个仓库"))
@@ -244,39 +245,45 @@ fn render_toolbar(ui: &mut Ui<'_>, view: &mut ReposView, config_file: Option<&Pa
             None => "刷新".to_string(),
         };
         if ui.button(label).icon(IconName::Refresh).clicked() {
-            view.error = None;
-            match run_listing(config_file, view.selected.as_deref(), view.show_local) {
-                Ok(state) => {
-                    // A selected account that has gone is no longer selected:
-                    // leaving it selected would show an empty column with no
-                    // explanation.
-                    if view
-                        .selected
-                        .as_ref()
-                        .is_some_and(|name| !state.groups.iter().any(|g| &g.account == name))
-                    {
-                        view.selected = None;
-                    }
-                    view.state = state;
-                    // The fresh listing is what the next start shows
-                    // without asking the network again.
-                    if let Some(cache) = config_file
-                        .and_then(|path| path.parent())
-                        .map(|dir| dir.join("repos.cache"))
-                    {
-                        if let Err(message) = crate::repos_cache::save(&cache, &view.state) {
-                            view.error = Some(message);
-                        }
-                    }
-                }
-                Err(message) => view.error = Some(message),
-            }
+            refresh(view, config_file);
         }
 
         if let Some(error) = &view.error {
             ui.alert(error.clone()).danger();
         }
     });
+}
+
+/// Refreshes the listing: the head's 刷新 and the toolbar's are one action,
+/// so the action lives once and cannot drift (R8).
+pub fn refresh(view: &mut ReposView, config_file: Option<&Path>) {
+    view.error = None;
+    match run_listing(config_file, view.selected.as_deref(), view.show_local) {
+        Ok(state) => {
+            // A selected account that has gone is no longer selected:
+            // leaving it selected would show an empty column with no
+            // explanation.
+            if view
+                .selected
+                .as_ref()
+                .is_some_and(|name| !state.groups.iter().any(|g| &g.account == name))
+            {
+                view.selected = None;
+            }
+            view.state = state;
+            // The fresh listing is what the next start shows
+            // without asking the network again.
+            if let Some(cache) = config_file
+                .and_then(|path| path.parent())
+                .map(|dir| dir.join("repos.cache"))
+            {
+                if let Err(message) = crate::repos_cache::save(&cache, &view.state) {
+                    view.error = Some(message);
+                }
+            }
+        }
+        Err(message) => view.error = Some(message),
+    }
 }
 
 /// The counts the toolbar shows.

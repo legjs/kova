@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use cpui::{App, IconName, Options, Ui};
 
-use crate::accounts_view::{self, AccountsView, ACCENT_STRIPE};
+use crate::accounts_view::{self, AccountsView};
 use crate::doctor_view::{self, DoctorView};
 use crate::files_view;
 use crate::history_view::{self, HistorySignal, HistoryView};
@@ -153,20 +153,27 @@ impl App for GitwhoApp {
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
         ui.column().w_fill().h_fill().children(|ui| {
-            render_title_bar(ui);
+            render_title_bar(ui, self.page);
             ui.row().w_fill().h_fill().children(|ui| {
                 render_nav(ui, &mut self.page);
-                // Every panel sits in from the window's edges by the same
-                // margin: a panel that has to remember its own padding is a
-                // panel that eventually forgets it (R8).
-                ui.column()
-                    .w_fill()
-                    .h_fill()
-                    .p(16.0)
-                    .children(|ui| match self.page {
-                        Page::Accounts => {
-                            accounts_view::render(ui, &mut self.accounts, self.path.as_deref());
-                        }
+                // The main column: the 62px head the prototype gives every
+                // panel -- title, subtitle, the panel's one primary action
+                // -- and below it the panel's own content.
+                ui.column().w_fill().h_fill().children(|ui| {
+                    render_head(ui, self);
+                    ui.column()
+                        .w_fill()
+                        .h_fill()
+                        .px(24.0)
+                        .py(20.0)
+                        .children(|ui| match self.page {
+                            Page::Accounts => {
+                                accounts_view::render(
+                                    ui,
+                                    &mut self.accounts,
+                                    self.path.as_deref(),
+                                );
+                            }
                         Page::Resolve => {
                             resolve_view::render(ui, &mut self.resolve, self.path.as_deref());
                         }
@@ -217,82 +224,204 @@ impl App for GitwhoApp {
                                 self.page = Page::Repos;
                             }
                         }
-                    });
+                        });
+                });
             });
         });
     }
 }
 
-/// The bar across the top: the app's name, and the state legend.
+/// The title bar: traffic lights, the app's name, and the panel on screen.
 ///
-/// The three badges are the four states' colours, shown as a key. The
-/// colours are semantic -- they mean the same thing in every panel -- and a
-/// legend says so once instead of every panel repeating it (R8).
-fn render_title_bar(ui: &mut Ui<'_>) {
+/// 46px of the prototype's window, sidebar-grey, with the panel's name
+/// beside the app's so the title bar always says where you are.
+fn render_title_bar(ui: &mut Ui<'_>, page: Page) {
     let theme = ui.theme();
 
-    ui.row()
-        .w_fill()
-        .gap(10)
-        .px(16)
-        .py(10)
-        .bg(theme.muted)
-        .children(|ui| {
-            ui.icon(IconName::GitBranch);
-            ui.text("gitwho").font_semibold();
-
-            ui.spacer();
-
-            // The legend of the four states' colours, shown as a key. The
-            // colours are semantic -- they mean the same thing in every
-            // panel -- and a legend says so once instead of every panel
-            // repeating it (R8).
-            ui.text("图例").muted().text_sm();
-            ui.badge("已匹配").tone(cpui::Tone::Success);
-            ui.badge("未匹配").tone(cpui::Tone::Warning);
-            ui.badge("默认兜底").tone(cpui::Tone::Accent);
-        });
+    ui.column().w_fill().children(|ui| {
+        ui.row()
+            .w_fill()
+            .h(45.0)
+            .px(14)
+            .gap(14)
+            .items_center()
+            .bg(theme.muted)
+            .children(|ui| {
+                // The traffic lights, drawn as the marks they are. They are
+                // decorative: this window is not theirs.
+                ui.row().gap(8).children(|ui| {
+                    for color in [0xff5f57, 0xfebc2e, 0x28c840] {
+                        ui.canvas(12.0, 12.0).pointer_events_none().paint(|p| {
+                            p.rounded(
+                                cpui::Rect::new(0.0, 0.0, 12.0, 12.0),
+                                6.0,
+                                cpui::Color::hex(color),
+                            );
+                        });
+                    }
+                });
+                ui.text("whami").font_semibold();
+                ui.text(page.label()).muted().text_sm();
+            });
+        ui.row().w_fill().h(1.0).bg(theme.border);
+    });
 }
 
-/// The nav on the left: the app's name and the four panels.
+/// The panel head: the title, the subtitle, and the panel's one primary
+/// action, on 62px of white -- the prototype's `.head`, which every panel
+/// shares so the window reads as one thing (R8).
+fn render_head(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
+    let theme = ui.theme();
+
+    let (title, subtitle): (&str, String) = match app.page {
+        Page::Accounts => ("账号", "accounts.toml · 原子写入 · 不存任何 token".to_string()),
+        Page::Resolve => ("解析", "当前仓库 → 账号解析链路 · 只读".to_string()),
+        Page::Repos => ("仓库", "每账号独立凭据 · --local 标记本地克隆".to_string()),
+        Page::Doctor => ("诊断", "doctor · 只读体检 · 不修改任何接线".to_string()),
+        Page::History => (
+            "仓库",
+            app.files
+                .repo()
+                .map(|repo| repo.display().to_string())
+                .unwrap_or_else(|| "从仓库面板打开一个仓库".to_string()),
+        ),
+    };
+
+    ui.column().w_fill().children(|ui| {
+        ui.row()
+            .w_fill()
+            .h(61.0)
+            .px(24)
+            .bg(theme.surface)
+            .items_center()
+            .children(|ui| {
+                ui.column().gap(2).children(|ui| {
+                    ui.text(title).font_semibold().text_size(17.0);
+                    ui.text(subtitle).muted().text_sm();
+                });
+                ui.spacer();
+
+                // The head's button is the panel's own primary action, so
+                // it is declared here where the head can see the whole app
+                // -- and the panel below does not repeat it (R8).
+                match app.page {
+                    Page::Accounts => {
+                        if app.path.is_some()
+                            && ui
+                                .button("打开配置文件")
+                                .icon(IconName::FileText)
+                                .primary()
+                                .clicked()
+                        {
+                            if let Some(path) = app.path.as_ref() {
+                                // macOS only, as the GUI is: the file opens in
+                                // whatever the system has bound to it. A
+                                // failure to spawn is the OS's to say.
+                                std::process::Command::new("open")
+                                    .arg(path)
+                                    .spawn()
+                                    .ok();
+                            }
+                        }
+                    }
+                    Page::Resolve => {
+                        if ui
+                            .button("刷新")
+                            .icon(IconName::Refresh)
+                            .primary()
+                            .clicked()
+                        {
+                            resolve_view::resolve(&mut app.resolve, app.path.as_deref());
+                        }
+                    }
+                    Page::Repos => {
+                        if ui
+                            .button("刷新")
+                            .icon(IconName::Refresh)
+                            .primary()
+                            .clicked()
+                        {
+                            repos_view::refresh(&mut app.repos, app.path.as_deref());
+                        }
+                    }
+                    Page::Doctor => {
+                        if ui
+                            .button("重新检查")
+                            .icon(IconName::Heart)
+                            .primary()
+                            .clicked()
+                        {
+                            app.doctor.run(app.path.as_deref());
+                        }
+                    }
+                    // The repository browser's way out is its own back
+                    // button, inside the view; the head says where it is.
+                    Page::History => {}
+                }
+            });
+        ui.row().w_fill().h(1.0).bg(theme.border);
+    });
+}
+
+/// The nav on the left: 196px of the prototype's sidebar.
 ///
-/// The nav items are the framework's own sidebar items: they set the current
-/// page when they are clicked, which is the whole of what a nav does.
+/// The selected item is the prototype's blue pill: solid accent, white
+/// text, the 7px button radius. The unselected ones are ghost buttons, so
+/// they sit on the sidebar grey and light up only on hover -- and the
+/// history view, opened from 仓库, keeps 仓库 lit while it is on screen.
 ///
-/// The current item gets an accent-coloured stripe on its left, the same way
-/// the accounts list marks its selected row. CPUI's `Style::border` is the
-/// same on all four sides, so the stripe is a child column of its own.
+/// Below the items, the side-foot: what this app is and what it refuses to
+/// be, in three small lines.
 fn render_nav(ui: &mut Ui<'_>, page: &mut Page) {
     let theme = ui.theme();
-    ui.column()
-        .w(168.0)
-        .h_fill()
-        .p(10)
-        .gap(3)
-        .bg(theme.muted)
-        .children(|ui| {
-            ui.text("面板").muted().text_sm();
-            ui.spacer();
-            for candidate in [Page::Accounts, Page::Resolve, Page::Repos, Page::Doctor] {
-                // The history view is not a nav page; its way back is its own
-                // back button. The nav keeps 仓库 lit while it is open,
-                // because that is the panel the view was opened from.
-                let selected =
-                    *page == candidate || (*page == Page::History && candidate == Page::Repos);
-                let accent = theme.accent;
-                ui.row().w_fill().gap(0).children(|ui| {
+    ui.row().h_fill().children(|ui| {
+        ui.column()
+            .w(196.0)
+            .h_fill()
+            .px(10)
+            .py(12)
+            .gap(2)
+            .bg(theme.muted)
+            .children(|ui| {
+                for candidate in [
+                    Page::Accounts,
+                    Page::Resolve,
+                    Page::Repos,
+                    Page::Doctor,
+                ] {
+                    // The history view is not a nav page; its way back is its
+                    // own back button. The nav keeps 仓库 lit while it is
+                    // open, because that is the panel the view was opened
+                    // from.
+                    let selected =
+                        *page == candidate || (*page == Page::History && candidate == Page::Repos);
+                    let mut item = ui
+                        .button(candidate.label())
+                        .icon(candidate.icon())
+                        .w_fill();
                     if selected {
-                        ui.column()
-                            .w(ACCENT_STRIPE)
-                            .h_fill()
-                            .rounded(ACCENT_STRIPE / 2.0)
-                            .bg(accent);
+                        item = item.primary();
+                    } else {
+                        item = item.ghost();
                     }
-                    ui.sidebar_item(page, candidate, candidate.label())
-                        .icon(candidate.icon());
+                    if item.clicked() && *page != candidate {
+                        *page = candidate;
+                    }
+                }
+
+                // The side-foot: three lines, the last thing in the sidebar.
+                ui.spacer();
+                ui.column().w_fill().children(|ui| {
+                    ui.row().w_fill().h(1.0).bg(theme.border);
+                    ui.column().w_fill().p(10).gap(1).children(|ui| {
+                        ui.text("whami · macOS").text_sm().muted().font_semibold();
+                        ui.text("CLI 与 GUI 共用同一引擎").text_size(11.0).muted();
+                        ui.text("接线操作仅供 CLI").text_size(11.0).muted();
+                    });
                 });
-            }
-        });
+            });
+        ui.column().w(1.0).h_fill().bg(theme.border);
+    });
 }
 
 /// The panel of a page, drawn on its own.
@@ -330,13 +459,13 @@ pub fn render_panel_with(ui: &mut Ui<'_>, page: Page, path: Option<PathBuf>) {
 
 /// Opens the app's window and runs until it closes.
 pub fn run() -> Result<(), cpui::Error> {
-    // The app's own identity rather than the framework's default: phosphor
-    // amber by night and by day, Menlo for the monospaced parts, Han
-    // characters in their simplified forms. See `crate::theme`.
-    let mut options = Options::new("gitwho")
-        .size(1040, 680)
+    // The prototype's macOS-light tokens, Menlo for the monospaced parts,
+    // Han characters in their simplified forms. One theme: the prototype
+    // has no dark mode, so neither does the app. See `crate::theme`.
+    let mut options = Options::new("whami")
+        .size(1120, 740)
         .centered()
-        .themes(theme::phosphor_light(), theme::phosphor_dark())
+        .theme(theme::whami())
         .mono_font(cpui::FontSpec::Name("Menlo".into()));
     options.fonts = theme::fonts();
     cpui::run(options, GitwhoApp::with_accounts_path(accounts_path()))
@@ -407,10 +536,61 @@ mod tests {
         assert_eq!((snapshot.width, snapshot.height), (800, 600));
 
         let background = argb(theme.background);
+        // The nav strip: below the 46px title bar, inside the 196px sidebar.
         assert!(
-            (0..140).any(|x| (0..60).any(|y| pixel_at(snapshot, x as f32, y as f32) != background)),
+            (0..190).any(|x| {
+                (50..110).any(|y| pixel_at(snapshot, x as f32, y as f32) != background)
+            }),
             "the nav painted nothing in the strip it owns"
         );
+    }
+
+    /// The selected nav item is the prototype's blue pill: the theme's
+    /// accent, painted in the sidebar where the nav's selected item sits.
+    #[test]
+    fn the_selected_nav_item_is_the_blue_pill() {
+        let theme = theme::whami();
+        let mut ctx = Context::new(theme);
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::default();
+        ctx.frame(&mut target, &mut app);
+
+        let snapshot = target.snapshot();
+        let accent = argb(theme.accent);
+        // The sidebar, below the title bar, above the side-foot: the first
+        // (selected) item's pill is somewhere in this strip.
+        let strip: Vec<u32> = (46..600)
+            .flat_map(|y| (10..190).map(move |x| (x, y)))
+            .map(|(x, y)| pixel_at(snapshot, x as f32, y as f32))
+            .collect();
+        assert!(
+            strip.contains(&accent),
+            "the selected nav item must paint the accent colour"
+        );
+    }
+
+    /// The title bar: traffic lights, the app's name, and the panel on
+    /// screen. The lights are marks, not controls -- the test checks their
+    /// colours are painted, because a title bar without them is not the
+    /// prototype's window.
+    #[test]
+    fn the_title_bar_paints_the_traffic_lights() {
+        let mut ctx = Context::new(theme::whami());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::default();
+        ctx.frame(&mut target, &mut app);
+
+        let snapshot = target.snapshot();
+        for expected in [0xffff5f57u32, 0xfffebc2e, 0xff28c840] {
+            let bar: Vec<u32> = (0..46)
+                .flat_map(|y| (14..120).map(move |x| (x, y)))
+                .map(|(x, y)| pixel_at(snapshot, x as f32, y as f32))
+                .collect();
+            assert!(
+                bar.contains(&expected),
+                "the title bar must paint the traffic lights"
+            );
+        }
     }
 
     /// The nav names the four panels, in Chinese.
@@ -423,8 +603,41 @@ mod tests {
 
         for label in ["账号", "解析", "仓库", "诊断"] {
             assert!(
-                find(&ctx, Role::Link, label).label() == Some(label),
+                find(&ctx, Role::Button, label).label() == Some(label),
                 "the nav must offer {label}"
+            );
+        }
+    }
+
+    /// The head: every panel's title is on screen, and the head's button is
+    /// the panel's own primary action (R8: a button that is not the action
+    /// it names is a wrong button).
+    #[test]
+    fn the_head_offers_each_panels_title_and_action() {
+        let mut ctx = Context::new(theme::whami());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        // The accounts head's button needs a file to open, so the app is
+        // given one -- a temp file, never the real one.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("accounts.toml");
+        std::fs::write(&path, "[defaults]\naccount = \"Acme\"\n\n[[accounts]]\nname = \"Acme\"\nprovider = \"github\"\nlogin = \"acme-user\"\nemail = \"acme@example.com\"\nmatch = [\"example.com/acme/**\"]\n").expect("write sample");
+        let mut app = GitwhoApp::with_accounts_path(Some(path));
+
+        for (page, title, button) in [
+            (Page::Accounts, "账号", "打开配置文件"),
+            (Page::Resolve, "解析", "刷新"),
+            (Page::Repos, "仓库", "刷新"),
+            (Page::Doctor, "诊断", "重新检查"),
+        ] {
+            app.page = page;
+            ctx.frame(&mut target, &mut app);
+            assert!(
+                tree_has_text(&ctx.accessibility().nodes, title),
+                "the {title} panel's head must carry its title"
+            );
+            assert!(
+                find(&ctx, Role::Button, button).label() == Some(button),
+                "the {title} panel's head must offer {button}"
             );
         }
     }
@@ -455,26 +668,6 @@ mod tests {
             find(&ctx, Role::Button, "重新载入").label() == Some("重新载入"),
             "the panel must offer to try again"
         );
-    }
-
-    /// The state legend is on screen.
-    ///
-    /// The four states are told apart by colour, and the colours are
-    /// semantic -- they mean the same thing in every panel. The legend says
-    /// once which colour is which, so no panel has to (R8).
-    #[test]
-    fn the_state_legend_is_on_screen() {
-        let mut ctx = Context::new(Theme::light());
-        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
-        let mut app = GitwhoApp::default();
-        ctx.frame(&mut target, &mut app);
-
-        for label in ["已匹配", "未匹配", "默认兜底"] {
-            assert!(
-                tree_has_text(&ctx.accessibility().nodes, label),
-                "the legend must name {label}"
-            );
-        }
     }
 
     /// Every panel draws.
@@ -514,7 +707,7 @@ mod tests {
         ctx.frame(&mut target, &mut app);
 
         // The resolve item.
-        let item = find(&ctx, Role::Link, "解析");
+        let item = find(&ctx, Role::Button, "解析");
         let bounds = item.bounds().expect("the item has bounds");
         let at = (
             (bounds.x0 + bounds.x1) as f32 / 2.0,
@@ -838,10 +1031,7 @@ mod tests {
             (Page::Doctor, "doctor"),
             (Page::History, "history"),
         ];
-        for (appearance, theme_name) in [
-            (theme::phosphor_light(), "light"),
-            (theme::phosphor_dark(), "dark"),
-        ] {
+        for (appearance, theme_name) in [(theme::whami(), "light")] {
             for (page, name) in pages {
                 let mut ctx = Context::new(appearance);
                 let mut target = Offscreen::new(1040.0, 680.0, 2.0).expect("an offscreen target");
