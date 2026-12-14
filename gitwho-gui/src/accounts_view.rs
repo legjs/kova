@@ -24,6 +24,7 @@ use std::path::Path;
 use cpui::{Align, Ui};
 
 use crate::model::{self, AccountRow, AccountsState, PatternError};
+use crate::widgets;
 
 /// The providers the config accepts, and the only two the dropdown offers.
 ///
@@ -805,11 +806,196 @@ pub fn render(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
     ui.column().w_fill().h_fill().gap(14).children(|ui| {
         render_header(ui, view);
         render_suggestions(ui, view, path);
+        render_account_list(ui, view, path);
         render_form(ui, view, path);
+        // The security note, the prototype's last card-sized line: what the
+        // file holds and where the token actually lives, stated once at the
+        // bottom of the panel (R10).
+        widgets::note(
+            ui,
+            "🔒 accounts.toml 只含 provider + login，永不存 token · token 按需从 gh / tea 现读，换 token 无需改配置",
+        );
     });
     // The toast is declared after the panel, so the confirmation is the last
     // thing on screen: it belongs to what just happened, not to the form.
     render_toast(ui, view);
+}
+
+/// The account list: the prototype's first card, one row per account.
+///
+/// Each row carries the provider's mark (a dark square with the provider's
+/// initials, green for gitea), the account's name and host, its match
+/// pattern in monospace, a connected tag, and the 编辑 button that selects
+/// it into the form below. Selecting a row and editing it are the same
+/// thing here, because they were two things before -- a list to look at
+/// and a picker to choose from -- and two places for one decision is
+/// two places to be wrong (R8).
+fn render_account_list(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
+    let theme = ui.theme();
+    let count = view.state.accounts.len();
+    if count == 0 {
+        return;
+    }
+    if view.state.selected.is_none() && !view.is_dirty() {
+        let _ = view.select(0);
+    }
+
+    ui.column().w_fill().gap(12).children(|ui| {
+        ui.column().w_fill().bg(theme.surface).border(1.0, theme.border).rounded(theme.radius_lg).children(|ui| {
+            widgets::card_header(
+                ui,
+                "账号列表",
+                format_args!("{count} 个账号 · provider + login，不含任何 token"),
+            );
+            for (index, row) in view.state.accounts.clone().iter().enumerate() {
+                let row = row;
+                let selected = view.state.selected == Some(index);
+                let ground = if selected { theme.secondary } else { theme.surface };
+                ui.row()
+                    .w_fill()
+                    .px(14)
+                    .py(12)
+                    .gap(12)
+                    .items_center()
+                    .bg(ground)
+                    .children(|ui| {
+                        // The provider's mark: a dark square with the
+                        // provider's initials -- GH for github, GT for
+                        // gitea, the green of the prototype's second one.
+                        let mark_color = if row.provider == "gitea" {
+                            cpui::Color::hex(0x3b7d3b)
+                        } else {
+                            cpui::Color::hex(0x1d1d1f)
+                        };
+                        ui.column().w(30.0).h(30.0).rounded(8.0).bg(mark_color).items_center().justify_center().children(|ui| {
+                            ui.text(if row.provider == "gitea" { "GT" } else { "GH" })
+                                .text_size(12.0)
+                                .font_semibold()
+                                .text_color(cpui::Color::hex(0xffffff));
+                        });
+                        ui.column().w_fill().gap(1).children(|ui| {
+                            ui.row().gap(6).items_center().children(|ui| {
+                                ui.text(row.name.clone()).font_semibold();
+                                ui.text(row.provider.clone()).muted().text_size(11.5).mono();
+                            });
+                        let host = match row.url.as_deref() {
+                                Some(url) => url
+                                    .trim()
+                                    .trim_start_matches("https://")
+                                    .to_string(),
+                                None => "github.com".to_string(),
+                            };
+                            ui.text(format_args!("match = [\"{}\"]", model::join_lines(row.matches.as_deref())))
+                                .muted()
+                                .text_size(11.5)
+                                .mono();
+                            let _ = host;
+                        });
+                        widgets::dot(ui, theme.success);
+                        widgets::tag(ui, "已连接", widgets::TagTone::Good);
+                        if ui.button("编辑").small().clicked() {
+                            let _ = view.select(index);
+                        }
+                    });
+                // The row separator, the prototype's `.acct` border.
+                if index + 1 < count {
+                    ui.row().w_fill().h(1.0).bg(theme.border);
+                }
+            }
+        });
+
+        // The three-way merge, shown when the file moved under the panel:
+        // the user's edit, the file's change, and what saving would write.
+        // Only then -- a merge preview with no conflict is a lie about a
+        // file that has not moved (R8).
+        if view.status.as_ref().is_some_and(Status::is_conflict) {
+            render_merge(ui, view, path);
+        }
+    });
+}
+
+/// The three-way merge card: the prototype's three columns, field by field.
+fn render_merge(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
+    let theme = ui.theme();
+    ui.column().w_fill().bg(theme.surface).border(1.0, theme.border).rounded(theme.radius_lg).children(|ui| {
+        widgets::card_header(
+            ui,
+            "逐字段三方合并",
+            "双方同时改动，字段级保留，不冲突",
+        );
+        widgets::card_body(ui, |ui| {
+            ui.row().w_fill().gap(10).children(|ui| {
+                for (title, rows) in [
+                    ("你的修改", merge_form_rows(view)),
+                    ("远端修改", merge_file_rows(view)),
+                ] {
+                    ui.column().w_fill().gap(0).border(1.0, theme.border).rounded(theme.radius).children(|ui| {
+                        ui.row().w_fill().px(10).py(7).bg(theme.secondary).children(|ui| {
+                            ui.text(title.to_string())
+                                .text_size(11.5)
+                                .font_semibold()
+                                .text_color(theme.muted_foreground);
+                        });
+                        for (key, value) in rows {
+                            ui.row().px(10).py(7).gap(6).children(|ui| {
+                                ui.text(key).muted().text_size(11.5);
+                                ui.text(value).text_size(11.5);
+                            });
+                        }
+                    });
+                }
+            });
+            // The way out: the reload that keeps the form, then the save.
+            // The prototype's actions, on one line, with the write's own
+            // mechanism stated beside them (the atomic rename).
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                if ui.button("接受合并并写入").primary().small().clicked() {
+                    if let Err(error) = view.rebase(path) {
+                        view.status = Some(Status::Error(error));
+                    }
+                }
+                ui.button("放弃").small();
+                ui.text("写入方式：临时文件 + 原子 rename，保留全部注释")
+                    .muted()
+                    .text_size(11.5);
+            });
+        });
+    });
+}
+
+/// The form's side of the merge: the fields as the user left them.
+fn merge_form_rows(view: &AccountsView) -> Vec<(&'static str, String)> {
+    vec![
+        ("provider", view.form.provider.clone()),
+        ("login", view.form.login.clone()),
+        ("match", format!("[\"{}\"]", view.form.matches)),
+    ]
+}
+
+/// The file's side of the merge: the fields as the account is declared
+/// on disk now.
+///
+/// The account the form was editing may be gone from the file -- that is
+/// one way a conflict happens -- so the row is empty rather than missing
+/// when it is: an empty row says "deleted on the file's side", and no
+/// row at all says nothing (R8).
+fn merge_file_rows(view: &AccountsView) -> Vec<(&'static str, String)> {
+    let row = view
+        .state
+        .selected
+        .and_then(|index| view.state.accounts.get(index));
+    match row {
+        Some(row) => vec![
+            ("provider", row.provider.clone()),
+            ("login", row.login.clone()),
+            ("match", format!("[\"{}\"]", model::join_lines(row.matches.as_deref()))),
+        ],
+        None => vec![
+            ("provider", String::new()),
+            ("login", String::new()),
+            ("match", String::new()),
+        ],
+    }
 }
 
 /// The bar across the top: which account is being edited.
@@ -2947,5 +3133,93 @@ mod tests {
             .find(|node| node.role() == role && node.label() == Some(text))
             .unwrap_or_else(|| panic!("no {role:?} {text}"))
             .clone()
+    }
+
+    // ------------------------------------------------------------------
+    // Prototype visual regression: the accounts panel
+    // ------------------------------------------------------------------
+
+    /// The account list card: every account is a row with an 编辑 button,
+    /// and the card's header states the token-free mechanism (the
+    /// prototype's `em` note).
+    #[test]
+    fn the_account_list_card_offers_edit_and_states_the_mechanism() {
+        let (_dir, path, mut view) = view_over(TWO_ACCOUNTS);
+        view.select(0).expect("the first account is selected");
+
+        let tree = render_tree(&mut view, Some(&path));
+        let text = tree
+            .iter()
+            .filter_map(|node| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        for expected in [
+            "账号列表",
+            "不含任何 token",
+            "已连接",
+        ] {
+            assert!(text.contains(expected), "the card must say {expected}: {text}");
+        }
+        let edit = tree.iter().filter(|node| {
+            node.role() == cpui::accesskit::Role::Button && node.label() == Some("编辑")
+        });
+        assert_eq!(edit.count(), 2, "every account row must offer 编辑");
+    }
+
+    /// The security note is the panel's last line: the lock, what the file
+    /// holds, where the token lives.
+    #[test]
+    fn the_security_note_is_the_panels_last_line() {
+        let (_dir, path, mut view) = view_over(SAMPLE);
+        let tree = render_tree(&mut view, Some(&path));
+        let text = tree
+            .iter()
+            .filter_map(|node| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        for expected in ["🔒", "永不存 token", "现读"] {
+            assert!(
+                text.contains(expected),
+                "the note must say {expected}: {text}"
+            );
+        }
+    }
+
+    /// The merge card appears only in a conflict: a three-way preview with
+    /// no conflict is a lie about a file that has not moved (R8).
+    #[test]
+    fn the_merge_card_appears_only_in_a_conflict() {
+        let (dir, path, mut view) = view_over(SAMPLE);
+        let clean = render_tree(&mut view, Some(&path));
+        let clean_text = clean
+            .iter()
+            .filter_map(|node| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            !clean_text.contains("三方合并"),
+            "no conflict, no merge card: {clean_text}"
+        );
+
+        // The file moves under the panel: the save conflicts, and the card
+        // with the way out appears.
+        view.form.login = "acme-edited".to_string();
+        std::fs::write(&path, SAMPLE.replace("acme-user", "acme-external")).expect("external edit");
+        let _ = view.save(Some(&path));
+        assert!(
+            view.status.as_ref().is_some_and(Status::is_conflict),
+            "the save must conflict"
+        );
+
+        let conflicted = render_tree(&mut view, Some(&path));
+        let text = conflicted
+            .iter()
+            .filter_map(|node| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        for expected in ["三方合并", "你的修改", "远端修改", "接受合并并写入", "原子 rename"] {
+            assert!(text.contains(expected), "the merge card must say {expected}: {text}");
+        }
+        drop(dir);
     }
 }

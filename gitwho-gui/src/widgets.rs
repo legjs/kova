@@ -2,9 +2,15 @@
 //!
 //! The interface is Chinese while the library is English, and a panel that
 //! invents its own way of showing something is a panel the user has to learn
-//! twice. So the card, the badge and the dot live here, once, and the panels
+//! twice. So the card, the tag and the note live here, once, and the panels
 //! use them -- which is also what keeps them looking like one application
-//! rather than three (R8).
+//! rather than four (R8).
+//!
+//! Their shapes are the prototype's (`docs/gitwho原型.html`): the card is
+//! white with a 1px line and a 10px radius, in two sections -- a header
+//! with the title and an `em` grey note, and a body; the tag is the
+//! prototype's pill, in one of its four colours; the note is the grey bar
+//! that states a mechanism the panel relies on.
 //!
 //! Nothing here decides anything. These are shapes and colours; what a
 //! particular thing *means* is the caller's business, and the caller is the
@@ -12,11 +18,7 @@
 
 use cpui::{Color, Theme, Ui};
 
-/// The style of a raised surface: the card every panel's content sits on.
-///
-/// The border is the theme's own, so a card follows the theme rather than
-/// being painted with a fixed colour that would look wrong in the other
-/// one.
+/// The card: the prototype's white, 1px line, 10px radius, two sections.
 ///
 /// A style rather than a function that builds one: the caller is already
 /// inside a `ui.column().children(...)` and has to say what the card is
@@ -38,12 +40,111 @@ pub fn tile(theme: &Theme) -> cpui::Style {
         .rounded(theme.radius)
 }
 
+/// The card's header: the title on the left, the `em` note on the right.
+///
+/// The prototype's `.card-h`: 11px top padding, a bottom border, a 12.5px
+/// semibold title, and an 11.5px grey note that says what the card holds.
+/// The note is the card's mechanism in one line -- "provider + login，
+/// 不含任何 token" -- and a card without it is a card that makes the user
+/// guess what it is for (R8).
+pub fn card_header(
+    ui: &mut Ui<'_>,
+    title: impl std::fmt::Display,
+    note: impl std::fmt::Display,
+) {
+    let theme = ui.theme();
+    ui.row()
+        .w_fill()
+        .px(14)
+        .py(11)
+        .items_center()
+        .children(|ui| {
+            ui.text(title).font_semibold().text_size(12.5);
+            ui.spacer();
+            ui.text(note).muted().text_size(11.5);
+        });
+    // The header's own bottom border, drawn as a full-width rule below it.
+    ui.row().w_fill().h(1.0).bg(theme.border);
+}
+
+/// The card's body: the prototype's `.card-b`, 14px of padding.
+pub fn card_body(ui: &mut Ui<'_>, content: impl FnOnce(&mut Ui<'_>)) {
+    ui.column().w_fill().p(14).children(content);
+}
+
+/// The prototype's tag palette.
+///
+/// Green for a good state (已克隆/已连接/ok), grey for a neutral one
+/// (未克隆/私有), orange for a warning (warn), blue for information
+/// (the account a thing belongs to). The colours are the prototype's:
+/// e4f6ea/1a9f4a, f0f0f2/6e6e73, fdf1dc/d98300, e6f0ff/0a6cff -- pale
+/// grounds with the semantic colours' darker kin for text, at the 5px
+/// pill radius and an 11px size.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TagTone {
+    /// Green: a good state.
+    Good,
+    /// Grey: a neutral state.
+    Neutral,
+    /// Orange: a warning.
+    Warn,
+    /// Blue: information, usually an account.
+    Info,
+}
+
+/// The tag: a pill of text on a pale ground, in one of four tones.
+///
+/// A tag, not a badge: it states a fact about the thing it sits on, and
+/// facts do not need the weight a badge gives an alert.
+pub fn tag(ui: &mut Ui<'_>, text: impl std::fmt::Display, tone: TagTone) {
+    let theme = ui.theme();
+    let (ground, ink) = tag_colors(tone, &theme);
+    ui.row()
+        .rounded(theme.radius_sm)
+        .bg(ground)
+        .px(8)
+        .py(2)
+        .children(|ui| {
+            ui.text(text).text_size(11.0).text_color(ink).font_semibold();
+        });
+}
+
+/// The tag's ground and ink, in the theme's semantics.
+///
+/// The prototype's exact grounds are not part of the theme (CPUI has no
+/// slot for them), so they are mixed here from the semantic colours:
+/// the tone's colour at a low alpha over the card's white. The 12% ground
+/// and full-strength ink keep every tone legible on white, and a theme
+/// change moves them the way it moves everything else.
+fn tag_colors(tone: TagTone, theme: &Theme) -> (Color, Color) {
+    let semantic = match tone {
+        TagTone::Good => theme.success,
+        TagTone::Neutral => theme.muted_foreground,
+        TagTone::Warn => theme.warning,
+        TagTone::Info => theme.accent,
+    };
+    (semantic.alpha(0.12), semantic)
+}
+
+/// The note: the prototype's grey bar that states a mechanism.
+///
+/// `🔒 accounts.toml 只含 provider + login` -- one line, on a grey ground,
+/// 11.5px, that says why what the panel does is safe. A security claim the
+/// interface makes without stating its mechanism is a promise it has not
+/// made good on (R10).
+pub fn note(ui: &mut Ui<'_>, text: impl std::fmt::Display) {
+    let theme = ui.theme();
+    ui.row().w_fill().px(13).py(9).rounded(theme.radius).bg(theme.secondary).children(|ui| {
+        ui.text(text).text_size(11.5).text_color(theme.muted_foreground);
+    });
+}
+
 /// A coloured dot, for marking a provider or a state.
 ///
-/// A dot rather than a badge: it is a mark, not a word, and the word is
+/// A dot rather than a tag: it is a mark, not a word, and the word is
 /// beside it.
 pub fn dot(ui: &mut Ui<'_>, color: Color) {
-    let size = 8.0;
+    let size = 7.0;
     ui.canvas(size, size).pointer_events_none().paint(|p| {
         p.rounded(cpui::Rect::new(0.0, 0.0, size, size), size / 2.0, color);
     });
@@ -82,4 +183,15 @@ pub fn fact(ui: &mut Ui<'_>, key: &str, value: impl std::fmt::Display, key_width
             .text_align(cpui::Align::End);
         ui.text(value).w_fill();
     });
+}
+
+/// A cell of a table column: the text a `td` holds, at the table's size.
+pub fn cell(ui: &mut Ui<'_>, text: impl std::fmt::Display) {
+    ui.text(text).text_size(12.5);
+}
+
+/// A monospaced cell: paths, URLs and configuration fields, as the
+/// prototype's `.mono` does for them.
+pub fn mono_cell(ui: &mut Ui<'_>, text: impl std::fmt::Display) {
+    ui.text(text).text_size(11.5).mono();
 }
