@@ -23,10 +23,8 @@ use std::path::Path;
 use cpui::{Theme, Ui};
 
 use crate::model::{self, ResolveOutcome};
+use crate::widgets;
 use gitwho::resolve::Reason;
-
-/// The size of the status dot, in logical pixels.
-const DOT: f32 = 10.0;
 
 /// The width of the key column of the key/value table, in logical pixels.
 const KEY_WIDTH: f32 = 88.0;
@@ -367,18 +365,37 @@ pub fn render(ui: &mut Ui<'_>, view: &mut ResolveView, config_path: Option<&Path
                 .rounded(theme.radius_lg)
                 .children(|ui| {
                     ui.icon(cpui::IconName::Compass);
-                    ui.text("填入仓库路径，点「解析」看看这个仓库属于谁。")
+                    ui.text("填入仓库路径，点「解析」或右上角的「刷新」看看这个仓库属于谁。")
                         .muted();
                 });
             return;
         };
 
         render_card(ui, &outcome, &view.remotes, view.provider.as_deref());
+
+        // The prerequisites the answer rests on, the prototype's tag row:
+        // each one a fact the resolve needs, stated so the user can check
+        // it -- and doctor checks them too, which is said rather than
+        // repeated here.
+        ui.column().w_fill().bg(theme.surface).border(1.0, theme.border).rounded(theme.radius_lg).children(|ui| {
+            widgets::card_header(ui, "解析前提", "环境不满足时 doctor 会直接报错");
+            widgets::card_body(ui, |ui| {
+                ui.row().w_fill().gap(10).children(|ui| {
+                    for text in [
+                        "git ≥ 2.36（hasconfig 支持）",
+                        "credential.helper 已接线",
+                        "https / ssh 双通道各自解析",
+                    ] {
+                        widgets::tag(ui, text, widgets::TagTone::Info);
+                    }
+                });
+            });
+        });
     });
 }
 
-/// The result card: the coloured header, the key/value table, the
-/// explanation, and the remotes.
+/// The result card: the prototype's chain -- four nodes, arrow to arrow,
+/// the resolved account last -- and the result bar under it.
 fn render_card(
     ui: &mut Ui<'_>,
     outcome: &ResolveOutcome,
@@ -400,44 +417,88 @@ fn render_card(
         _ => remotes,
     };
 
-    ui.column()
-        .w_fill()
-        .gap(12)
-        .p(16)
-        .rounded(theme.radius)
-        .border(1, color.alpha(0.4))
-        .bg(theme.surface)
-        .children(|ui| {
-            // The header: the status dot and the title, both in the state's
-            // own colour. The dot is a filled circle drawn as a rounded
-            // square with a full radius.
-            ui.row().w_fill().gap(8).items_center().children(|ui| {
-                ui.canvas(DOT, DOT).pointer_events_none().paint(|p| {
-                    p.rounded(cpui::Rect::new(0.0, 0.0, DOT, DOT), DOT / 2.0, color);
-                });
-                ui.text(title).font_medium().text_color(color);
+    ui.column().w_fill().bg(theme.surface).border(1.0, theme.border).rounded(theme.radius_lg).children(|ui| {
+        widgets::card_header(ui, "当前仓库 → 账号解析链路", "whoami · 只读，无编辑入口");
+        widgets::card_body(ui, |ui| {
+            ui.row().w_fill().gap(7).items_stretch().children(|ui| {
+                // Node 1: the repository.
+                chain_node(
+                    ui,
+                    "① 当前仓库",
+                    "git 仓库已识别",
+                    outcome,
+                    |outcome| {
+                        Some(match outcome {
+                            ResolveOutcome::Error(_) => "—".to_string(),
+                            _ => "已识别".to_string(),
+                        })
+                    },
+                );
+                chain_arrow(ui);
+                // Node 2: the origin remote.
+                chain_node(
+                    ui,
+                    "② remote origin",
+                    "provider 从 URL 识别",
+                    outcome,
+                    |outcome| {
+                        remotes
+                            .iter()
+                            .find(|(name, _)| name == "origin")
+                            .or_else(|| remotes.first())
+                            .map(|(_, url)| redact_url(url))
+                            .or(match outcome {
+                                ResolveOutcome::Error(message) => {
+                                    Some(error_message(message))
+                                }
+                                _ => None,
+                            })
+                    },
+                );
+                chain_arrow(ui);
+                // Node 3: the rule that claims it.
+                chain_node(
+                    ui,
+                    "③ 匹配规则",
+                    "hasconfig:remote.*.url:",
+                    outcome,
+                    |outcome| {
+                        reason_of(outcome).map(|reason| {
+                            format!("{reason}\n按 URL 注入，与路径无关")
+                        })
+                    },
+                );
+                chain_arrow(ui);
+                // Node 4: the account it lands on.
+                let account_detail = provider
+                    .map(|provider| format!("git 身份与凭据 · {provider}"))
+                    .unwrap_or_else(|| "落到默认账号".to_string());
+                chain_node(
+                    ui,
+                    "④ 命中账号",
+                    &account_detail,
+                    outcome,
+                    |outcome| account_of(outcome).map(str::to_string),
+                );
             });
 
-            // The key/value table.
-            render_row(ui, "账号", account_of(outcome).unwrap_or("—"));
-            render_row(ui, "依据", reason_of(outcome).as_deref().unwrap_or("—"));
-            // The label and the value match the accounts panel: 提供方, and
-            // the provider's name rather than the raw config token. Two
-            // panels that name the same thing differently make the user
-            // wonder whether they are the same thing.
-            let provider_label = provider
-                .map(|provider| {
-                    crate::accounts_view::PROVIDERS
-                        .iter()
-                        .find(|(key, _)| *key == provider)
-                        .map(|(_, name)| *name)
-                        .unwrap_or(provider)
-                        .to_string()
-                })
-                .unwrap_or_else(|| "—".to_string());
-            render_row(ui, "提供方", &provider_label);
-
-            // The explanation: the wording the model settles on, verbatim.
+            // The result bar: the status, in the state's own colour, on the
+            // ground of the prototype's .bar -- pale colour, dark ink of the
+            // same hue.
+            ui.row()
+                .w_fill()
+                .px(13)
+                .py(10)
+                .gap(8)
+                .items_center()
+                .rounded(theme.radius)
+                .bg(color.alpha(0.12))
+                .children(|ui| {
+                    ui.text(format!("{title} · {}", reason_of(outcome).unwrap_or_default()))
+                        .text_color(color)
+                        .font_semibold()
+                        .text_size(12.5);
+                });
             ui.text(explanation).muted().text_sm();
 
             // The error state says what went wrong as well as what it means:
@@ -462,18 +523,57 @@ fn render_card(
                 }
             }
         });
+    });
 }
 
-/// One line of the key/value table: the key on the left, the value filling
-/// the rest.
-fn render_row(ui: &mut Ui<'_>, key: &str, value: &str) {
-    ui.row().w_fill().gap(12).items_start().children(|ui| {
-        ui.text(key)
-            .w(KEY_WIDTH)
-            .muted()
-            .text_sm()
-            .text_align(cpui::Align::End);
-        ui.text(value).w_fill();
+/// One node of the chain: the step's name, the value it holds, and the
+/// detail under the dashed rule -- the prototype's `.node`.
+///
+/// The value is taken as a function of the outcome, so a node that has
+/// nothing to say for this outcome shows an em dash rather than a stale
+/// value from the last one (R8).
+fn chain_node(
+    ui: &mut Ui<'_>,
+    step: &str,
+    detail: &str,
+    outcome: &ResolveOutcome,
+    value: impl FnOnce(&ResolveOutcome) -> Option<String>,
+) {
+    let theme = ui.theme();
+    // The resolved account's node is the chain's end: the prototype gives
+    // it the accent ring, so the eye lands there first.
+    let is_end = step.starts_with('④');
+    ui.column()
+        .w_fill()
+        .p(12)
+        .gap(5)
+        .border(1.0, if is_end { theme.accent } else { theme.border })
+        .rounded(9.0)
+        .children(|ui| {
+            ui.text(step).text_size(11.0).muted().font_semibold();
+            ui.text(value(outcome).unwrap_or_else(|| "—".to_string()))
+                .font_semibold()
+                .text_size(12.5)
+                .w_fill()
+                .mono()
+                .truncate();
+            ui.column()
+                .w_fill()
+                .pt(7)
+                .gap(4)
+                .border(1.0, theme.border)
+                .border_dashed()
+                .children(|ui| {
+                    ui.text(detail).text_size(11.0).muted();
+                });
+        });
+}
+
+/// The chain's arrow: the prototype's `›`, centred between two nodes.
+fn chain_arrow(ui: &mut Ui<'_>) {
+    let theme = ui.theme();
+    ui.column().items_center().justify_center().children(|ui| {
+        ui.text("›").text_color(theme.muted_foreground).text_size(14.0);
     });
 }
 
@@ -768,8 +868,8 @@ mod tests {
         }
     }
 
-    /// The card shows the key/value table: the account, the reason and the
-    /// provider.
+    /// The card shows the chain: the four steps, the account, the reason
+    /// and the provider, in the prototype's node-and-arrow form.
     #[test]
     fn the_card_shows_the_account_the_reason_and_the_provider() {
         let (_dir, path) = temp_file(SAMPLE);
@@ -787,29 +887,31 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" | ");
 
-        assert!(
-            text.contains("账号"),
-            "the table must name the account: {text}"
-        );
-        assert!(
-            text.contains("依据"),
-            "the table must name the reason: {text}"
-        );
-        assert!(
-            text.contains("提供方"),
-            "the table must name the provider: {text}"
-        );
+        for expected in [
+            "① 当前仓库",
+            "② remote origin",
+            "③ 匹配规则",
+            "④ 命中账号",
+            "已匹配 · 命中 origin 远程仓库",
+            "解析前提",
+        ] {
+            assert!(
+                text.contains(expected),
+                "the chain must show {expected}: {text}"
+            );
+        }
         assert!(
             text.contains("Personal"),
-            "the table must show the account: {text}"
+            "the chain must end on the account: {text}"
         );
         assert!(
             text.contains("命中 origin 远程仓库"),
-            "the table must show the reason: {text}"
+            "the chain must show the reason: {text}"
         );
+        // The provider is the detail of the chain's last node.
         assert!(
-            text.contains("GitHub"),
-            "the table must show the provider: {text}"
+            text.contains("git 身份与凭据 · github"),
+            "the chain must show the provider: {text}"
         );
     }
 
