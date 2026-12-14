@@ -215,10 +215,7 @@ fn render_toolbar(ui: &mut Ui<'_>, view: &mut ReposView, config_file: Option<&Pa
                         .iter()
                         .map(|g| g.account.clone())
                         .collect();
-                    let chosen = view
-                        .selected
-                        .clone()
-                        .or_else(|| groups.first().cloned());
+                    let chosen = view.selected.clone().or_else(|| groups.first().cloned());
                     for account in &groups {
                         let selected = chosen.as_deref() == Some(account.as_str());
                         let mut item = ui.button(account.clone()).w_fill().small();
@@ -907,13 +904,11 @@ mod tests {
     fn the_filter_card_offers_one_pill_per_account() {
         let theme = crate::theme::whami();
         let mut view = many_repos(3);
-        view.state
-            .groups
-            .push(model::RepoGroup {
-                account: "Work".to_string(),
-                provider: "github".to_string(),
-                repos: Vec::new(),
-            });
+        view.state.groups.push(model::RepoGroup {
+            account: "Work".to_string(),
+            provider: "github".to_string(),
+            repos: Vec::new(),
+        });
         view.selected = Some("Work".to_string());
 
         let mut ctx = Context::new(theme);
@@ -961,10 +956,7 @@ mod tests {
         ctx.frame(&mut target, &mut app);
 
         let tree = ctx.accessibility();
-        for (role, label) in [
-            (Role::Button, "刷新"),
-            (Role::CheckBox, "标记本地克隆"),
-        ] {
+        for (role, label) in [(Role::Button, "刷新"), (Role::CheckBox, "标记本地克隆")] {
             assert!(
                 tree.nodes
                     .iter()

@@ -377,20 +377,25 @@ pub fn render(ui: &mut Ui<'_>, view: &mut ResolveView, config_path: Option<&Path
         // each one a fact the resolve needs, stated so the user can check
         // it -- and doctor checks them too, which is said rather than
         // repeated here.
-        ui.column().w_fill().bg(theme.surface).border(1.0, theme.border).rounded(theme.radius_lg).children(|ui| {
-            widgets::card_header(ui, "解析前提", "环境不满足时 doctor 会直接报错");
-            widgets::card_body(ui, |ui| {
-                ui.row().w_fill().gap(10).children(|ui| {
-                    for text in [
-                        "git ≥ 2.36（hasconfig 支持）",
-                        "credential.helper 已接线",
-                        "https / ssh 双通道各自解析",
-                    ] {
-                        widgets::tag(ui, text, widgets::TagTone::Info);
-                    }
+        ui.column()
+            .w_fill()
+            .bg(theme.surface)
+            .border(1.0, theme.border)
+            .rounded(theme.radius_lg)
+            .children(|ui| {
+                widgets::card_header(ui, "解析前提", "环境不满足时 doctor 会直接报错");
+                widgets::card_body(ui, |ui| {
+                    ui.row().w_fill().gap(10).children(|ui| {
+                        for text in [
+                            "git ≥ 2.36（hasconfig 支持）",
+                            "credential.helper 已接线",
+                            "https / ssh 双通道各自解析",
+                        ] {
+                            widgets::tag(ui, text, widgets::TagTone::Info);
+                        }
+                    });
                 });
             });
-        });
     });
 }
 
@@ -417,113 +422,114 @@ fn render_card(
         _ => remotes,
     };
 
-    ui.column().w_fill().bg(theme.surface).border(1.0, theme.border).rounded(theme.radius_lg).children(|ui| {
-        widgets::card_header(ui, "当前仓库 → 账号解析链路", "whoami · 只读，无编辑入口");
-        widgets::card_body(ui, |ui| {
-            ui.row().w_fill().gap(7).items_stretch().children(|ui| {
-                // Node 1: the repository.
-                chain_node(
-                    ui,
-                    "① 当前仓库",
-                    "git 仓库已识别",
-                    outcome,
-                    |outcome| {
-                        Some(match outcome {
-                            ResolveOutcome::Error(_) => "—".to_string(),
-                            _ => "已识别".to_string(),
-                        })
-                    },
-                );
-                chain_arrow(ui);
-                // Node 2: the origin remote.
-                chain_node(
-                    ui,
-                    "② remote origin",
-                    "provider 从 URL 识别",
-                    outcome,
-                    |outcome| {
-                        remotes
-                            .iter()
-                            .find(|(name, _)| name == "origin")
-                            .or_else(|| remotes.first())
-                            .map(|(_, url)| redact_url(url))
-                            .or(match outcome {
-                                ResolveOutcome::Error(message) => {
-                                    Some(error_message(message))
-                                }
-                                _ => None,
+    ui.column()
+        .w_fill()
+        .bg(theme.surface)
+        .border(1.0, theme.border)
+        .rounded(theme.radius_lg)
+        .children(|ui| {
+            widgets::card_header(ui, "当前仓库 → 账号解析链路", "whoami · 只读，无编辑入口");
+            widgets::card_body(ui, |ui| {
+                ui.row().w_fill().gap(7).items_stretch().children(|ui| {
+                    // Node 1: the repository.
+                    chain_node(
+                        ui,
+                        "① 当前仓库",
+                        "git 仓库已识别",
+                        outcome,
+                        |outcome| {
+                            Some(match outcome {
+                                ResolveOutcome::Error(_) => "—".to_string(),
+                                _ => "已识别".to_string(),
                             })
-                    },
-                );
-                chain_arrow(ui);
-                // Node 3: the rule that claims it.
-                chain_node(
-                    ui,
-                    "③ 匹配规则",
-                    "hasconfig:remote.*.url:",
-                    outcome,
-                    |outcome| {
-                        reason_of(outcome).map(|reason| {
-                            format!("{reason}\n按 URL 注入，与路径无关")
-                        })
-                    },
-                );
-                chain_arrow(ui);
-                // Node 4: the account it lands on.
-                let account_detail = provider
-                    .map(|provider| format!("git 身份与凭据 · {provider}"))
-                    .unwrap_or_else(|| "落到默认账号".to_string());
-                chain_node(
-                    ui,
-                    "④ 命中账号",
-                    &account_detail,
-                    outcome,
-                    |outcome| account_of(outcome).map(str::to_string),
-                );
-            });
+                        },
+                    );
+                    chain_arrow(ui);
+                    // Node 2: the origin remote.
+                    chain_node(
+                        ui,
+                        "② remote origin",
+                        "provider 从 URL 识别",
+                        outcome,
+                        |outcome| {
+                            remotes
+                                .iter()
+                                .find(|(name, _)| name == "origin")
+                                .or_else(|| remotes.first())
+                                .map(|(_, url)| redact_url(url))
+                                .or(match outcome {
+                                    ResolveOutcome::Error(message) => Some(error_message(message)),
+                                    _ => None,
+                                })
+                        },
+                    );
+                    chain_arrow(ui);
+                    // Node 3: the rule that claims it.
+                    chain_node(
+                        ui,
+                        "③ 匹配规则",
+                        "hasconfig:remote.*.url:",
+                        outcome,
+                        |outcome| {
+                            reason_of(outcome)
+                                .map(|reason| format!("{reason}\n按 URL 注入，与路径无关"))
+                        },
+                    );
+                    chain_arrow(ui);
+                    // Node 4: the account it lands on.
+                    let account_detail = provider
+                        .map(|provider| format!("git 身份与凭据 · {provider}"))
+                        .unwrap_or_else(|| "落到默认账号".to_string());
+                    chain_node(ui, "④ 命中账号", &account_detail, outcome, |outcome| {
+                        account_of(outcome).map(str::to_string)
+                    });
+                });
 
-            // The result bar: the status, in the state's own colour, on the
-            // ground of the prototype's .bar -- pale colour, dark ink of the
-            // same hue.
-            ui.row()
-                .w_fill()
-                .px(13)
-                .py(10)
-                .gap(8)
-                .items_center()
-                .rounded(theme.radius)
-                .bg(color.alpha(0.12))
-                .children(|ui| {
-                    ui.text(format!("{title} · {}", reason_of(outcome).unwrap_or_default()))
+                // The result bar: the status, in the state's own colour, on the
+                // ground of the prototype's .bar -- pale colour, dark ink of the
+                // same hue.
+                ui.row()
+                    .w_fill()
+                    .px(13)
+                    .py(10)
+                    .gap(8)
+                    .items_center()
+                    .rounded(theme.radius)
+                    .bg(color.alpha(0.12))
+                    .children(|ui| {
+                        ui.text(format!(
+                            "{title} · {}",
+                            reason_of(outcome).unwrap_or_default()
+                        ))
                         .text_color(color)
                         .font_semibold()
                         .text_size(12.5);
-                });
-            ui.text(explanation).muted().text_sm();
-
-            // The error state says what went wrong as well as what it means:
-            // "there is no conclusion" on its own leaves the user with
-            // nothing to act on (R8).
-            if let ResolveOutcome::Error(message) = outcome {
-                ui.text(error_message(message)).text_color(color);
-            }
-
-            // The remotes of the repository that was resolved.
-            if !remotes.is_empty() {
-                ui.text("远端").muted().text_sm();
-                for (name, url) in remotes {
-                    ui.row().w_fill().gap(12).items_start().children(|ui| {
-                        ui.text(name)
-                            .w(KEY_WIDTH)
-                            .muted()
-                            .text_sm()
-                            .text_align(cpui::Align::End);
-                        ui.text(redact_url(url)).mono().text_sm();
                     });
+                ui.text(explanation).muted().text_sm();
+
+                // The error state says what went wrong as well as what it means:
+                // "there is no conclusion" on its own leaves the user with
+                // nothing to act on (R8).
+                if let ResolveOutcome::Error(message) = outcome {
+                    ui.text(error_message(message)).text_color(color);
                 }
-            }
+
+                // The remotes of the repository that was resolved.
+                if !remotes.is_empty() {
+                    ui.text("远端").muted().text_sm();
+                    for (name, url) in remotes {
+                        ui.row().w_fill().gap(12).items_start().children(|ui| {
+                            ui.text(name)
+                                .w(KEY_WIDTH)
+                                .muted()
+                                .text_sm()
+                                .text_align(cpui::Align::End);
+                            ui.text(redact_url(url)).mono().text_sm();
+                        });
+                    }
+                }
+            });
         });
-    });
 }
 
 /// One node of the chain: the step's name, the value it holds, and the
@@ -573,7 +579,9 @@ fn chain_node(
 fn chain_arrow(ui: &mut Ui<'_>) {
     let theme = ui.theme();
     ui.column().items_center().justify_center().children(|ui| {
-        ui.text("›").text_color(theme.muted_foreground).text_size(14.0);
+        ui.text("›")
+            .text_color(theme.muted_foreground)
+            .text_size(14.0);
     });
 }
 
@@ -623,7 +631,7 @@ mod tests {
     /// fallback account are exactly the two a user is most likely to confuse.
     #[test]
     fn the_four_states_have_distinct_colors() {
-        for theme in [Theme::light(), Theme::dark()] {
+        for theme in [crate::theme::whami()] {
             let colors: Vec<_> = the_four()
                 .iter()
                 .map(|outcome| color_for(outcome, &theme))

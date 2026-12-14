@@ -47,11 +47,7 @@ pub fn tile(theme: &Theme) -> cpui::Style {
 /// The note is the card's mechanism in one line -- "provider + login，
 /// 不含任何 token" -- and a card without it is a card that makes the user
 /// guess what it is for (R8).
-pub fn card_header(
-    ui: &mut Ui<'_>,
-    title: impl std::fmt::Display,
-    note: impl std::fmt::Display,
-) {
+pub fn card_header(ui: &mut Ui<'_>, title: impl std::fmt::Display, note: impl std::fmt::Display) {
     let theme = ui.theme();
     ui.row()
         .w_fill()
@@ -105,7 +101,10 @@ pub fn tag(ui: &mut Ui<'_>, text: impl std::fmt::Display, tone: TagTone) {
         .px(8)
         .py(2)
         .children(|ui| {
-            ui.text(text).text_size(11.0).text_color(ink).font_semibold();
+            ui.text(text)
+                .text_size(11.0)
+                .text_color(ink)
+                .font_semibold();
         });
 }
 
@@ -134,9 +133,17 @@ fn tag_colors(tone: TagTone, theme: &Theme) -> (Color, Color) {
 /// made good on (R10).
 pub fn note(ui: &mut Ui<'_>, text: impl std::fmt::Display) {
     let theme = ui.theme();
-    ui.row().w_fill().px(13).py(9).rounded(theme.radius).bg(theme.secondary).children(|ui| {
-        ui.text(text).text_size(11.5).text_color(theme.muted_foreground);
-    });
+    ui.row()
+        .w_fill()
+        .px(13)
+        .py(9)
+        .rounded(theme.radius)
+        .bg(theme.secondary)
+        .children(|ui| {
+            ui.text(text)
+                .text_size(11.5)
+                .text_color(theme.muted_foreground);
+        });
 }
 
 /// A coloured dot, for marking a provider or a state.

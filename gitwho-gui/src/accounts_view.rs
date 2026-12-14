@@ -841,68 +841,85 @@ fn render_account_list(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&P
     }
 
     ui.column().w_fill().gap(12).children(|ui| {
-        ui.column().w_fill().bg(theme.surface).border(1.0, theme.border).rounded(theme.radius_lg).children(|ui| {
-            widgets::card_header(
-                ui,
-                "账号列表",
-                format_args!("{count} 个账号 · provider + login，不含任何 token"),
-            );
-            for (index, row) in view.state.accounts.clone().iter().enumerate() {
-                let row = row;
-                let selected = view.state.selected == Some(index);
-                let ground = if selected { theme.secondary } else { theme.surface };
-                ui.row()
-                    .w_fill()
-                    .px(14)
-                    .py(12)
-                    .gap(12)
-                    .items_center()
-                    .bg(ground)
-                    .children(|ui| {
-                        // The provider's mark: a dark square with the
-                        // provider's initials -- GH for github, GT for
-                        // gitea, the green of the prototype's second one.
-                        let mark_color = if row.provider == "gitea" {
-                            cpui::Color::hex(0x3b7d3b)
-                        } else {
-                            cpui::Color::hex(0x1d1d1f)
-                        };
-                        ui.column().w(30.0).h(30.0).rounded(8.0).bg(mark_color).items_center().justify_center().children(|ui| {
-                            ui.text(if row.provider == "gitea" { "GT" } else { "GH" })
-                                .text_size(12.0)
-                                .font_semibold()
-                                .text_color(cpui::Color::hex(0xffffff));
-                        });
-                        ui.column().w_fill().gap(1).children(|ui| {
-                            ui.row().gap(6).items_center().children(|ui| {
-                                ui.text(row.name.clone()).font_semibold();
-                                ui.text(row.provider.clone()).muted().text_size(11.5).mono();
-                            });
-                        let host = match row.url.as_deref() {
-                                Some(url) => url
-                                    .trim()
-                                    .trim_start_matches("https://")
-                                    .to_string(),
-                                None => "github.com".to_string(),
+        ui.column()
+            .w_fill()
+            .bg(theme.surface)
+            .border(1.0, theme.border)
+            .rounded(theme.radius_lg)
+            .children(|ui| {
+                widgets::card_header(
+                    ui,
+                    "账号列表",
+                    format_args!("{count} 个账号 · provider + login，不含任何 token"),
+                );
+                for (index, row) in view.state.accounts.clone().iter().enumerate() {
+                    let selected = view.state.selected == Some(index);
+                    let ground = if selected {
+                        theme.secondary
+                    } else {
+                        theme.surface
+                    };
+                    ui.row()
+                        .w_fill()
+                        .px(14)
+                        .py(12)
+                        .gap(12)
+                        .items_center()
+                        .bg(ground)
+                        .children(|ui| {
+                            // The provider's mark: a dark square with the
+                            // provider's initials -- GH for github, GT for
+                            // gitea, the green of the prototype's second one.
+                            let mark_color = if row.provider == "gitea" {
+                                cpui::Color::hex(0x3b7d3b)
+                            } else {
+                                cpui::Color::hex(0x1d1d1f)
                             };
-                            ui.text(format_args!("match = [\"{}\"]", model::join_lines(row.matches.as_deref())))
+                            ui.column()
+                                .w(30.0)
+                                .h(30.0)
+                                .rounded(8.0)
+                                .bg(mark_color)
+                                .items_center()
+                                .justify_center()
+                                .children(|ui| {
+                                    ui.text(if row.provider == "gitea" { "GT" } else { "GH" })
+                                        .text_size(12.0)
+                                        .font_semibold()
+                                        .text_color(cpui::Color::hex(0xffffff));
+                                });
+                            ui.column().w_fill().gap(1).children(|ui| {
+                                ui.row().gap(6).items_center().children(|ui| {
+                                    ui.text(row.name.clone()).font_semibold();
+                                    ui.text(row.provider.clone()).muted().text_size(11.5).mono();
+                                });
+                                let host = match row.url.as_deref() {
+                                    Some(url) => {
+                                        url.trim().trim_start_matches("https://").to_string()
+                                    }
+                                    None => "github.com".to_string(),
+                                };
+                                ui.text(format_args!(
+                                    "match = [\"{}\"]",
+                                    model::join_lines(row.matches.as_deref())
+                                ))
                                 .muted()
                                 .text_size(11.5)
                                 .mono();
-                            let _ = host;
+                                let _ = host;
+                            });
+                            widgets::dot(ui, theme.success);
+                            widgets::tag(ui, "已连接", widgets::TagTone::Good);
+                            if ui.button("编辑").small().clicked() {
+                                let _ = view.select(index);
+                            }
                         });
-                        widgets::dot(ui, theme.success);
-                        widgets::tag(ui, "已连接", widgets::TagTone::Good);
-                        if ui.button("编辑").small().clicked() {
-                            let _ = view.select(index);
-                        }
-                    });
-                // The row separator, the prototype's `.acct` border.
-                if index + 1 < count {
-                    ui.row().w_fill().h(1.0).bg(theme.border);
+                    // The row separator, the prototype's `.acct` border.
+                    if index + 1 < count {
+                        ui.row().w_fill().h(1.0).bg(theme.border);
+                    }
                 }
-            }
-        });
+            });
 
         // The three-way merge, shown when the file moved under the panel:
         // the user's edit, the file's change, and what saving would write.
@@ -917,50 +934,61 @@ fn render_account_list(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&P
 /// The three-way merge card: the prototype's three columns, field by field.
 fn render_merge(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
     let theme = ui.theme();
-    ui.column().w_fill().bg(theme.surface).border(1.0, theme.border).rounded(theme.radius_lg).children(|ui| {
-        widgets::card_header(
-            ui,
-            "逐字段三方合并",
-            "双方同时改动，字段级保留，不冲突",
-        );
-        widgets::card_body(ui, |ui| {
-            ui.row().w_fill().gap(10).children(|ui| {
-                for (title, rows) in [
-                    ("你的修改", merge_form_rows(view)),
-                    ("远端修改", merge_file_rows(view)),
-                ] {
-                    ui.column().w_fill().gap(0).border(1.0, theme.border).rounded(theme.radius).children(|ui| {
-                        ui.row().w_fill().px(10).py(7).bg(theme.secondary).children(|ui| {
-                            ui.text(title.to_string())
-                                .text_size(11.5)
-                                .font_semibold()
-                                .text_color(theme.muted_foreground);
-                        });
-                        for (key, value) in rows {
-                            ui.row().px(10).py(7).gap(6).children(|ui| {
-                                ui.text(key).muted().text_size(11.5);
-                                ui.text(value).text_size(11.5);
+    ui.column()
+        .w_fill()
+        .bg(theme.surface)
+        .border(1.0, theme.border)
+        .rounded(theme.radius_lg)
+        .children(|ui| {
+            widgets::card_header(ui, "逐字段三方合并", "双方同时改动，字段级保留，不冲突");
+            widgets::card_body(ui, |ui| {
+                ui.row().w_fill().gap(10).children(|ui| {
+                    for (title, rows) in [
+                        ("你的修改", merge_form_rows(view)),
+                        ("远端修改", merge_file_rows(view)),
+                    ] {
+                        ui.column()
+                            .w_fill()
+                            .gap(0)
+                            .border(1.0, theme.border)
+                            .rounded(theme.radius)
+                            .children(|ui| {
+                                ui.row()
+                                    .w_fill()
+                                    .px(10)
+                                    .py(7)
+                                    .bg(theme.secondary)
+                                    .children(|ui| {
+                                        ui.text(title.to_string())
+                                            .text_size(11.5)
+                                            .font_semibold()
+                                            .text_color(theme.muted_foreground);
+                                    });
+                                for (key, value) in rows {
+                                    ui.row().px(10).py(7).gap(6).children(|ui| {
+                                        ui.text(key).muted().text_size(11.5);
+                                        ui.text(value).text_size(11.5);
+                                    });
+                                }
                             });
-                        }
-                    });
-                }
-            });
-            // The way out: the reload that keeps the form, then the save.
-            // The prototype's actions, on one line, with the write's own
-            // mechanism stated beside them (the atomic rename).
-            ui.row().w_fill().gap(8).items_center().children(|ui| {
-                if ui.button("接受合并并写入").primary().small().clicked() {
-                    if let Err(error) = view.rebase(path) {
-                        view.status = Some(Status::Error(error));
                     }
-                }
-                ui.button("放弃").small();
-                ui.text("写入方式：临时文件 + 原子 rename，保留全部注释")
-                    .muted()
-                    .text_size(11.5);
+                });
+                // The way out: the reload that keeps the form, then the save.
+                // The prototype's actions, on one line, with the write's own
+                // mechanism stated beside them (the atomic rename).
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    if ui.button("接受合并并写入").primary().small().clicked() {
+                        if let Err(error) = view.rebase(path) {
+                            view.status = Some(Status::Error(error));
+                        }
+                    }
+                    ui.button("放弃").small();
+                    ui.text("写入方式：临时文件 + 原子 rename，保留全部注释")
+                        .muted()
+                        .text_size(11.5);
+                });
             });
         });
-    });
 }
 
 /// The form's side of the merge: the fields as the user left them.
@@ -988,7 +1016,10 @@ fn merge_file_rows(view: &AccountsView) -> Vec<(&'static str, String)> {
         Some(row) => vec![
             ("provider", row.provider.clone()),
             ("login", row.login.clone()),
-            ("match", format!("[\"{}\"]", model::join_lines(row.matches.as_deref()))),
+            (
+                "match",
+                format!("[\"{}\"]", model::join_lines(row.matches.as_deref())),
+            ),
         ],
         None => vec![
             ("provider", String::new()),
@@ -1012,9 +1043,7 @@ fn render_header(ui: &mut Ui<'_>, view: &mut AccountsView) {
             if view.state.selected.is_none() && !view.is_dirty() {
                 let _ = view.select(0);
             }
-            ui.text(format_args!("{count} 个账号"))
-                .muted()
-                .text_sm();
+            ui.text(format_args!("{count} 个账号")).muted().text_sm();
             let options: Vec<(String, String)> = view
                 .state
                 .accounts
@@ -3153,12 +3182,11 @@ mod tests {
             .filter_map(|node| node.value().or(node.label()))
             .collect::<Vec<_>>()
             .join(" | ");
-        for expected in [
-            "账号列表",
-            "不含任何 token",
-            "已连接",
-        ] {
-            assert!(text.contains(expected), "the card must say {expected}: {text}");
+        for expected in ["账号列表", "不含任何 token", "已连接"] {
+            assert!(
+                text.contains(expected),
+                "the card must say {expected}: {text}"
+            );
         }
         let edit = tree.iter().filter(|node| {
             node.role() == cpui::accesskit::Role::Button && node.label() == Some("编辑")
@@ -3217,8 +3245,17 @@ mod tests {
             .filter_map(|node| node.value().or(node.label()))
             .collect::<Vec<_>>()
             .join(" | ");
-        for expected in ["三方合并", "你的修改", "远端修改", "接受合并并写入", "原子 rename"] {
-            assert!(text.contains(expected), "the merge card must say {expected}: {text}");
+        for expected in [
+            "三方合并",
+            "你的修改",
+            "远端修改",
+            "接受合并并写入",
+            "原子 rename",
+        ] {
+            assert!(
+                text.contains(expected),
+                "the merge card must say {expected}: {text}"
+            );
         }
         drop(dir);
     }

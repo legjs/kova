@@ -177,7 +177,11 @@ fn render_summary(ui: &mut Ui<'_>, state: &DoctorState) {
         .border(1.0, theme.border)
         .rounded(theme.radius_lg)
         .children(|ui| {
-            widgets::card_header(ui, "doctor 只读体检", "不修改任何接线 · 有问题只报告，不修复");
+            widgets::card_header(
+                ui,
+                "doctor 只读体检",
+                "不修改任何接线 · 有问题只报告，不修复",
+            );
             widgets::card_body(ui, |ui| {
                 ui.row().w_fill().gap(26).children(|ui| {
                     for (label, value, color) in [
@@ -283,14 +287,13 @@ mod tests {
     /// view -- so it is here, where the colour is.
     #[test]
     fn the_three_levels_have_distinct_colours() {
-        for theme in [Theme::light(), Theme::dark()] {
-            let ok = level_color(Level::Ok, &theme);
-            let warn = level_color(Level::Warn, &theme);
-            let problem = level_color(Level::Problem, &theme);
-            assert_ne!(ok, warn, "正常 and 警告 must look different");
-            assert_ne!(warn, problem, "警告 and 问题 must look different");
-            assert_ne!(ok, problem, "正常 and 问题 must look different");
-        }
+        let theme = crate::theme::whami();
+        let ok = level_color(Level::Ok, &theme);
+        let warn = level_color(Level::Warn, &theme);
+        let problem = level_color(Level::Problem, &theme);
+        assert_ne!(ok, warn, "正常 and 警告 must look different");
+        assert_ne!(warn, problem, "警告 and 问题 must look different");
+        assert_ne!(ok, problem, "正常 and 问题 must look different");
     }
 
     /// The panel renders before anything has been run.
@@ -366,7 +369,8 @@ mod tests {
         let text = text_of(&ctx);
         // The summary counts all four: total, ok, warn, problem -- the
         // numbers the findings below are the detail of.
-        for (label, count) in [("检查项", "3"), ("通过", "1"), ("警告", "1"), ("错误", "1")] {
+        for (label, count) in [("检查项", "3"), ("通过", "1"), ("警告", "1"), ("错误", "1")]
+        {
             assert!(
                 text.contains(label) && text.contains(count),
                 "the summary must count {label} {count}: {text}"

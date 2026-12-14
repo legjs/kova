@@ -168,62 +168,62 @@ impl App for GitwhoApp {
                         .py(20.0)
                         .children(|ui| match self.page {
                             Page::Accounts => {
-                                accounts_view::render(
+                                accounts_view::render(ui, &mut self.accounts, self.path.as_deref());
+                            }
+                            Page::Resolve => {
+                                resolve_view::render(ui, &mut self.resolve, self.path.as_deref());
+                            }
+                            Page::Repos => {
+                                // A local card's 「浏览」 button hands the app a
+                                // path; the repos panel opens onto the browser
+                                // of that repository.
+                                if let Some(repo) = repos_view::render(
                                     ui,
-                                    &mut self.accounts,
+                                    &mut self.repos,
                                     self.path.as_deref(),
-                                );
-                            }
-                        Page::Resolve => {
-                            resolve_view::render(ui, &mut self.resolve, self.path.as_deref());
-                        }
-                        Page::Repos => {
-                            // A local card's 「浏览」 button hands the app a
-                            // path; the repos panel opens onto the browser
-                            // of that repository.
-                            if let Some(repo) = repos_view::render(
-                                ui,
-                                &mut self.repos,
-                                self.path.as_deref(),
-                                self.waker.as_ref(),
-                            ) {
-                                self.files.open(&repo);
-                                self.repo_tab = RepoTab::Files;
-                                self.page = Page::History;
-                            }
-                        }
-                        Page::Doctor => {
-                            doctor_view::render(ui, &mut self.doctor, self.path.as_deref());
-                        }
-                        Page::History => {
-                            // The way out is the view's own back button; the
-                            // nav stays, with 仓库 highlighted (see
-                            // render_nav), because that is where this came
-                            // from.
-                            //
-                            // The history is loaded when its tab is first
-                            // shown, not when the repository is opened: a
-                            // repository opened to look at its files should
-                            // not pay for a log it has not asked to see.
-                            let back = match self.repo_tab {
-                                RepoTab::Files => {
-                                    files_view::render(ui, &mut self.files, &mut self.repo_tab)
+                                    self.waker.as_ref(),
+                                ) {
+                                    self.files.open(&repo);
+                                    self.repo_tab = RepoTab::Files;
+                                    self.page = Page::History;
                                 }
-                                RepoTab::History => {
-                                    if let Some(repo) = self
-                                        .files
-                                        .repo()
-                                        .filter(|repo| !self.history.is_open_for(repo))
-                                    {
-                                        self.history.open(repo);
+                            }
+                            Page::Doctor => {
+                                doctor_view::render(ui, &mut self.doctor, self.path.as_deref());
+                            }
+                            Page::History => {
+                                // The way out is the view's own back button; the
+                                // nav stays, with 仓库 highlighted (see
+                                // render_nav), because that is where this came
+                                // from.
+                                //
+                                // The history is loaded when its tab is first
+                                // shown, not when the repository is opened: a
+                                // repository opened to look at its files should
+                                // not pay for a log it has not asked to see.
+                                let back = match self.repo_tab {
+                                    RepoTab::Files => {
+                                        files_view::render(ui, &mut self.files, &mut self.repo_tab)
                                     }
-                                    history_view::render(ui, &mut self.history, &mut self.repo_tab)
+                                    RepoTab::History => {
+                                        if let Some(repo) = self
+                                            .files
+                                            .repo()
+                                            .filter(|repo| !self.history.is_open_for(repo))
+                                        {
+                                            self.history.open(repo);
+                                        }
+                                        history_view::render(
+                                            ui,
+                                            &mut self.history,
+                                            &mut self.repo_tab,
+                                        )
+                                    }
+                                };
+                                if let HistorySignal::Back = back {
+                                    self.page = Page::Repos;
                                 }
-                            };
-                            if let HistorySignal::Back = back {
-                                self.page = Page::Repos;
                             }
-                        }
                         });
                 });
             });
@@ -274,7 +274,10 @@ fn render_head(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
     let theme = ui.theme();
 
     let (title, subtitle): (&str, String) = match app.page {
-        Page::Accounts => ("账号", "accounts.toml · 原子写入 · 不存任何 token".to_string()),
+        Page::Accounts => (
+            "账号",
+            "accounts.toml · 原子写入 · 不存任何 token".to_string(),
+        ),
         Page::Resolve => ("解析", "当前仓库 → 账号解析链路 · 只读".to_string()),
         Page::Repos => ("仓库", "每账号独立凭据 · --local 标记本地克隆".to_string()),
         Page::Doctor => ("诊断", "doctor · 只读体检 · 不修改任何接线".to_string()),
@@ -317,10 +320,7 @@ fn render_head(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                                 // macOS only, as the GUI is: the file opens in
                                 // whatever the system has bound to it. A
                                 // failure to spawn is the OS's to say.
-                                std::process::Command::new("open")
-                                    .arg(path)
-                                    .spawn()
-                                    .ok();
+                                std::process::Command::new("open").arg(path).spawn().ok();
                             }
                         }
                     }
@@ -383,22 +383,14 @@ fn render_nav(ui: &mut Ui<'_>, page: &mut Page) {
             .gap(2)
             .bg(theme.muted)
             .children(|ui| {
-                for candidate in [
-                    Page::Accounts,
-                    Page::Resolve,
-                    Page::Repos,
-                    Page::Doctor,
-                ] {
+                for candidate in [Page::Accounts, Page::Resolve, Page::Repos, Page::Doctor] {
                     // The history view is not a nav page; its way back is its
                     // own back button. The nav keeps 仓库 lit while it is
                     // open, because that is the panel the view was opened
                     // from.
                     let selected =
                         *page == candidate || (*page == Page::History && candidate == Page::Repos);
-                    let mut item = ui
-                        .button(candidate.label())
-                        .icon(candidate.icon())
-                        .w_fill();
+                    let mut item = ui.button(candidate.label()).icon(candidate.icon()).w_fill();
                     if selected {
                         item = item.primary();
                     } else {
