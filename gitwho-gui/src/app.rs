@@ -383,11 +383,7 @@ fn render_nav(ui: &mut Ui<'_>, page: &mut Page, collapsed: &mut bool) {
     // between them -- a sidebar that snapped would feel like a different
     // window, and the prototype's whole manner is calm (R8).
     let slide = cpui::Motion::new(0.22).cubic_bezier(0.2, 0.0, 0.0, 1.0);
-    let t = ui.animate_with(
-        "nav",
-        if *collapsed { 1.0 } else { 0.0 },
-        slide,
-    );
+    let t = ui.animate_with("nav", if *collapsed { 1.0 } else { 0.0 }, slide);
     // The eased width, and how much of the labels' width is shown: at 48px
     // only the icons fit, and the label truncates to nothing rather than
     // wrapping mid-fade.
@@ -406,7 +402,11 @@ fn render_nav(ui: &mut Ui<'_>, page: &mut Page, collapsed: &mut bool) {
                 // The fold button, at the sidebar's own foot level so it is
                 // the same corner every time. Its icon turns with the fold.
                 let fold = ui
-                    .button(if *collapsed { "展开侧栏" } else { "折叠侧栏" })
+                    .button(if *collapsed {
+                        "展开侧栏"
+                    } else {
+                        "折叠侧栏"
+                    })
                     .icon(if *collapsed {
                         IconName::ChevronRight
                     } else {
@@ -414,7 +414,11 @@ fn render_nav(ui: &mut Ui<'_>, page: &mut Page, collapsed: &mut bool) {
                     })
                     .icon_only()
                     .ghost()
-                    .tooltip(if *collapsed { "展开侧栏" } else { "折叠侧栏" });
+                    .tooltip(if *collapsed {
+                        "展开侧栏"
+                    } else {
+                        "折叠侧栏"
+                    });
                 if fold.clicked() {
                     *collapsed = !*collapsed;
                 }
@@ -426,10 +430,7 @@ fn render_nav(ui: &mut Ui<'_>, page: &mut Page, collapsed: &mut bool) {
                     // from.
                     let selected =
                         *page == candidate || (*page == Page::History && candidate == Page::Repos);
-                    let mut item = ui
-                        .button(candidate.label())
-                        .icon(candidate.icon())
-                        .w_fill();
+                    let mut item = ui.button(candidate.label()).icon(candidate.icon()).w_fill();
                     if selected {
                         item = item.primary();
                     } else {
@@ -1240,7 +1241,11 @@ mod tests {
         // Icon-only buttons keep the label as the accessible name, so the
         // click helper still finds them.
         click(&mut ctx, &mut target, &mut app, Role::Button, "解析");
-        assert_eq!(app.page, Page::Resolve, "the folded nav must still navigate");
+        assert_eq!(
+            app.page,
+            Page::Resolve,
+            "the folded nav must still navigate"
+        );
 
         // And the fold opens again.
         click(&mut ctx, &mut target, &mut app, Role::Button, "展开侧栏");

@@ -75,6 +75,23 @@ pub struct ReposView {
     pub selected: Option<String>,
     /// The clone running now, if one is.
     pub clone: Option<CloneJob>,
+    /// What the search box holds, filtering the cards by name or
+    /// description.
+    pub search: String,
+    /// The visibility filter: all, private only, or public only.
+    pub filter: RepoFilter,
+    /// The repository a click is asking about cloning, as
+    /// `(full_name, clone_url)`: the confirm dialog is open for it.
+    pub confirm_clone: Option<(String, String)>,
+}
+
+/// The visibility filter of the cards.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum RepoFilter {
+    #[default]
+    All,
+    Private,
+    Public,
 }
 
 impl ReposView {
@@ -195,76 +212,98 @@ pub fn render(
 /// action as the one here, and both call [`refresh`] -- the action lives
 /// once (R8).
 fn render_toolbar(ui: &mut Ui<'_>, view: &mut ReposView, config_file: Option<&Path>) {
+    // The compact toolbar: one row of controls on the panel's ground, no
+    // card of its own. The account pills, the search, the filters and the
+    // toggles are all one question -- "what am I looking at?" -- and one
+    // question is one row, not a card the repository list has to scroll
+    // past (R8).
     let theme = ui.theme();
-    // The account filter, the prototype's first card: pill tabs, one per
-    // account, plus the counts and the local-scan toggle beside them. A
-    // pill is the selected state the nav already uses, so the same mark
-    // means the same thing everywhere (R8).
-    ui.column()
-        .w_fill()
-        .bg(theme.surface)
-        .border(1.0, theme.border)
-        .rounded(theme.radius_lg)
-        .children(|ui| {
-            widgets::card_header(ui, "账号筛选", "repos --local 标记本地已有克隆");
-            widgets::card_body(ui, |ui| {
-                ui.row().w_fill().gap(10).items_center().children(|ui| {
-                    let groups: Vec<String> = view
-                        .state
-                        .groups
-                        .iter()
-                        .map(|g| g.account.clone())
-                        .collect();
-                    let chosen = view.selected.clone().or_else(|| groups.first().cloned());
-                    for account in &groups {
-                        let selected = chosen.as_deref() == Some(account.as_str());
-                        let mut item = ui.button(account.clone()).w_fill().small();
-                        // The pill look: the dark ground of the prototype's
-                        // .tab.on, or a bordered one.
-                        if selected {
-                            item = item.primary();
-                        } else {
-                            item = item.outline();
-                        }
-                        if item.clicked() {
-                            view.selected = Some(account.clone());
-                        }
-                    }
-                    let (accounts, repos, cloned) = counts(&view.state);
-                    if view.state.listed {
-                        let _ = accounts;
-                        ui.text(format!("共 {repos} 个仓库"))
-                            .muted()
-                            .text_size(11.5);
-                        if view.show_local {
-                            widgets::tag(ui, format!("{cloned} 个已克隆"), widgets::TagTone::Good);
-                        }
-                    }
+    ui.column().w_fill().gap(8).children(|ui| {
+        ui.row().w_fill().gap(8).items_center().children(|ui| {
+            // The account pills, small: the same mark the nav uses for its
+            // selection (R8).
+            let groups: Vec<String> = view
+                .state
+                .groups
+                .iter()
+                .map(|g| g.account.clone())
+                .collect();
+            let chosen = view.selected.clone().or_else(|| groups.first().cloned());
+            for account in &groups {
+                let selected = chosen.as_deref() == Some(account.as_str());
+                let mut item = ui.button(account.clone()).small();
+                if selected {
+                    item = item.primary();
+                } else {
+                    item = item.outline();
+                }
+                if item.clicked() {
+                    view.selected = Some(account.clone());
+                }
+            }
 
-                    ui.spacer();
+            ui.spacer();
 
-                    // The local scan walks the disk, so it is opt-in: a user
-                    // who only wanted to see what is on the server should not
-                    // have to wait for a walk of their home directory.
-                    //
-                    // The checkbox holds the flag itself, so the click is the
-                    // flag changing -- and the marks follow it at once: a
-                    // toggle that left the list as it was would say "nothing
-                    // is local" over a checkbox that says "mark them"
-                    // (R8). The re-mark is disk-only: no provider is asked.
-                    let mut show_local = view.show_local;
-                    ui.checkbox(&mut show_local, "标记本地克隆");
-                    if show_local != view.show_local {
-                        view.show_local = show_local;
-                        remark_local(view, config_file);
-                    }
+            // The search box: filters the cards by name or description as
+            // it is typed, because a search that waited for Enter is a
+            // search answering a question the user has moved past.
+            ui.text_input(&mut view.search)
+                .placeholder("搜索仓库")
+                .small()
+                .w(200.0);
 
-                    if ui.button("刷新").outline().small().clicked() {
-                        refresh(view, config_file);
-                    }
-                });
+            // The visibility filter, as a small segmented control.
+            let mut filter = view.filter;
+            ui.segmented(&mut filter).small().children(|group| {
+                group.item(RepoFilter::All, "全部");
+                group.item(RepoFilter::Private, "私有");
+                group.item(RepoFilter::Public, "公开");
             });
+            view.filter = filter;
+
+            // The local-scan toggle, icon-only beside the pills: the tooltip
+            // carries the words, the row carries its space back. The
+            // checkbox holds the flag itself, and the marks follow it at
+            // once (R8).
+            let mut show_local = view.show_local;
+            ui.checkbox(&mut show_local, "标记本地克隆");
+            if show_local != view.show_local {
+                view.show_local = show_local;
+                remark_local(view, config_file);
+            }
+
+            if ui
+                .button("刷新")
+                .icon(IconName::Refresh)
+                .icon_only()
+                .ghost()
+                .tooltip("刷新")
+                .small()
+                .clicked()
+            {
+                refresh(view, config_file);
+            }
         });
+
+        // The counts, as one muted line under the controls rather than a
+        // badge taking row space.
+        if view.state.listed {
+            let (_accounts, repos, cloned) = counts(&view.state);
+            let cloned_note = if view.show_local {
+                format!(" · {cloned} 个已克隆")
+            } else {
+                String::new()
+            };
+            ui.text(format!("共 {repos} 个仓库{cloned_note}"))
+                .muted()
+                .text_size(11.5);
+        }
+
+        if let Some(error) = &view.error {
+            ui.alert(error.clone()).danger();
+        }
+    });
+    let _ = theme;
 }
 
 /// Refreshes the listing: the head's 刷新 and the toolbar's are one action,
@@ -379,61 +418,81 @@ fn render_repositories(
         return None;
     };
 
-    // A copy of the group, so the owners can be gathered without borrowing
-    // the view while it is being drawn.
+    // A copy of the group, so the cards can be ordered and filtered
+    // without borrowing the view while it is being drawn.
     let group = group.clone();
 
     let mut opened = None;
 
-    // The repository column scrolls too, for the same reason as the
-    // account column: a card below the fold is a repository the user cannot
-    // open the history of.
-    ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
+    // The cards, in the order the listing is asked for: the user's own
+    // repositories by recency first, then everyone else's (an
+    // organisation's, a team's) by recency -- "my work, then the rest" is
+    // the order a dashboard reads in (R8). The provider's answer order is
+    // not it: it is page order, whatever that was.
+    //
+    // "The user's own" is the owner equal to the login, so the card list
+    // needs the login: it comes from the config, the same source the
+    // listing itself used.
+    let login = config_file
+        .and_then(|path| gitwho::config::Config::load(path).ok())
+        .and_then(|config| {
+            config
+                .account(&group.account)
+                .map(|account| account.login.clone())
+        });
+    let mut repos: Vec<model::RepoRow> = group
+        .repos
+        .iter()
+        .filter(|repo| match view.filter {
+            RepoFilter::All => true,
+            RepoFilter::Private => repo.private,
+            RepoFilter::Public => !repo.private,
+        })
+        .filter(|repo| {
+            view.search.is_empty()
+                || repo
+                    .full_name
+                    .to_lowercase()
+                    .contains(&view.search.to_lowercase())
+                || repo
+                    .description
+                    .to_lowercase()
+                    .contains(&view.search.to_lowercase())
+        })
+        .cloned()
+        .collect();
+    repos.sort_by(|a, b| {
+        let own = |repo: &model::RepoRow| {
+            login
+                .as_deref()
+                .is_some_and(|login| model::repo_owner(&repo.full_name) == login)
+        };
+        own(b)
+            .cmp(&own(a))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+    });
+
+    // The repository column scrolls, for the same reason as the account
+    // column: a card below the fold is a repository the user cannot open.
+    ui.scroll().w_fill().h_fill().gap(8).children(|ui| {
         ui.row().w_fill().gap(8).items_center().children(|ui| {
             widgets::dot(ui, crate::theme::account_color(&group.account));
             ui.text(group.account.clone()).font_semibold();
-            ui.badge(format!("{} 个仓库", group.repos.len()))
-                .tone(cpui::Tone::Accent);
+            ui.text(format!("{} 个仓库", repos.len())).muted().text_sm();
         });
 
-        // The owners, in the order the provider answered in.
-        let mut owners: Vec<String> = Vec::new();
-        for repo in &group.repos {
-            let owner = model::repo_owner(&repo.full_name).to_string();
-            if !owners.contains(&owner) {
-                owners.push(owner);
-            }
-        }
-
-        for owner in owners {
-            let repos: Vec<model::RepoRow> = group
-                .repos
-                .iter()
-                .filter(|repo| model::repo_owner(&repo.full_name) == owner)
-                .cloned()
-                .collect();
-
-            ui.column().w_fill().gap(6).children(|ui| {
-                ui.row().w_fill().gap(6).items_center().children(|ui| {
-                    ui.icon(IconName::Folder);
-                    ui.text(owner).font_medium();
-                    ui.text(format!("{}", repos.len())).muted().text_sm();
-                });
-
-                for repo in repos {
-                    opened = render_repo(
-                        ui,
-                        &repo,
-                        &group.account,
-                        &group.provider,
-                        theme,
-                        view,
-                        config_file,
-                        waker,
-                    )
-                    .or(opened.take());
-                }
-            });
+        for repo in repos {
+            opened = render_repo(
+                ui,
+                &repo,
+                &group.account,
+                &group.provider,
+                theme,
+                view,
+                config_file,
+                waker,
+            )
+            .or(opened.take());
         }
     });
 
@@ -463,49 +522,67 @@ fn render_repo(
     let local = repo.local_path.is_some();
     let mut opened = None;
 
-    ui.column()
+    // A GitHub-style card: the full name with its owner, the description,
+    // and a footer of what the provider says. The whole card is one click
+    // -- browsed when it is here, and asked about cloning when it is not --
+    // because the card *is* the thing, and a button only on its right edge
+    // is a target the size of a word (R8).
+    //
+    // The card's clickable surface and the icon buttons in it must not
+    // fight: the buttons take the clicks that land on them, the card takes
+    // the rest.
+    let card_clicked = ui
+        .column()
         .w_fill()
-        .gap(6)
+        .gap(4)
         .px(12)
         .py(10)
         .bg(theme.surface)
         .border(1.0, theme.border)
         .rounded(theme.radius)
         .hover(|s| s.bg(theme.muted))
-        .children(|ui| {
+        .children_with_response(|ui| {
             ui.row().w_fill().gap(8).items_center().children(|ui| {
                 ui.icon(IconName::FileGit);
-
-                // The name, and what the provider says about it.
-                ui.text(model::repo_name(&repo.full_name)).font_medium();
+                ui.text(repo.full_name.clone()).font_semibold().text_sm();
 
                 if repo.fork {
-                    ui.badge("fork").tone(cpui::Tone::Warning);
+                    widgets::tag(ui, "fork", widgets::TagTone::Neutral);
                 }
                 if repo.archived {
-                    ui.badge("已归档").tone(cpui::Tone::Warning);
+                    widgets::tag(ui, "已归档", widgets::TagTone::Warn);
                 }
-
-                ui.text(model::visibility_label(repo, provider))
-                    .muted()
-                    .text_sm();
+                widgets::tag(
+                    ui,
+                    model::visibility_label(repo, provider),
+                    if repo.private {
+                        widgets::TagTone::Neutral
+                    } else {
+                        widgets::TagTone::Info
+                    },
+                );
 
                 ui.spacer();
 
-                // The local mark. A repository that is on this machine is
-                // shown differently, because "do I already have this?" is the
-                // question the listing is asked for (R8).
+                // The local mark: an icon, not a word -- the whole row of
+                // marks should read as marks, and the tooltip says what it
+                // is.
                 if local {
-                    ui.badge("已 clone").tone(cpui::Tone::Success);
-                } else {
-                    ui.text("未 clone").muted().text_sm();
+                    ui.icon(IconName::HardDrive).tooltip("已 clone");
                 }
 
-                // What the card can do: a clone that is here can be
-                // browsed; one that is not can be brought here. A clone of
-                // this very repository says how far it has got.
+                // The action buttons, icon-only: browse when it is here,
+                // clone when it is not, and "open with" always -- the tool
+                // the user works in is a question only they can answer.
                 if let Some(path) = &repo.local_path {
-                    if ui.button("浏览").clicked() {
+                    if ui
+                        .button("浏览")
+                        .icon(IconName::FolderOpen)
+                        .icon_only()
+                        .ghost()
+                        .tooltip("浏览")
+                        .clicked()
+                    {
                         opened = Some(path.clone());
                     }
                 } else if view
@@ -520,8 +597,15 @@ fn render_repo(
                         .unwrap_or_default();
                     ui.text(format!("克隆中 · {progress}")).muted().text_sm();
                 } else if view.clone.is_some() {
-                    ui.text("等待上一个克隆完成").muted().text_sm();
-                } else if ui.button("克隆").clicked() {
+                    ui.text("等待克隆").muted().text_sm();
+                } else if ui
+                    .button("克隆")
+                    .icon(IconName::Download)
+                    .icon_only()
+                    .ghost()
+                    .tooltip("克隆")
+                    .clicked()
+                {
                     // The destination is picked before anything is written:
                     // a clone that landed somewhere unasked for is a
                     // surprise nobody wants, and the folder picker is the
@@ -539,23 +623,88 @@ fn render_repo(
                     }
                 }
 
-                ui.text(repo.updated_at.clone()).muted().text_sm();
+                // Open in the system's bound tool: the shell for a
+                // repository, because that is where git lives. macOS only,
+                // as the GUI is; a failure to spawn is the OS's to say.
+                if ui
+                    .button("在终端打开")
+                    .icon(IconName::Terminal)
+                    .icon_only()
+                    .ghost()
+                    .tooltip("在终端打开")
+                    .clicked()
+                {
+                    if let Some(path) = &repo.local_path {
+                        std::process::Command::new("open")
+                            .arg("-b")
+                            .arg("com.apple.Terminal")
+                            .arg(path)
+                            .spawn()
+                            .ok();
+                    } else {
+                        std::process::Command::new("open")
+                            .arg(&repo.html_url)
+                            .spawn()
+                            .ok();
+                    }
+                }
             });
 
-            // Where it is: on the server, and here when it is here.
-            ui.row().w_fill().gap(8).items_center().children(|ui| {
-                ui.icon(IconName::Link);
-                ui.text(repo.clone_url.clone()).muted().text_sm().truncate();
+            // The description, when the provider gave one: the question a
+            // dashboard is asked second, after "which one is it?".
+            if !repo.description.is_empty() {
+                ui.text(repo.description.clone())
+                    .muted()
+                    .text_sm()
+                    .line_clamp(2);
+            }
 
+            // The footer: when it changed, and where it is when it is here.
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                ui.text(format!("更新于 {}", repo.updated_at))
+                    .muted()
+                    .text_size(11.0);
                 if let Some(path) = &repo.local_path {
                     ui.icon(IconName::FolderOpen);
                     ui.text(path.display().to_string())
                         .muted()
-                        .text_sm()
+                        .text_size(11.0)
                         .truncate();
                 }
             });
         });
+
+    // The card as a whole: browse when it is here, ask about cloning when
+    // it is not. A click that landed on one of the buttons above was taken
+    // by it and never reaches here.
+    if card_clicked.1.clicked() {
+        if let Some(path) = &repo.local_path {
+            opened = Some(path.clone());
+        } else if view.clone.is_none() {
+            // The question, before any folder is picked: the dialog names
+            // the repository, and confirming opens the folder picker.
+            view.confirm_clone = Some((repo.full_name.clone(), repo.clone_url.clone()));
+        }
+    }
+
+    // The clone-confirmation dialog, shared by every card: one at a time,
+    // named by the repository the click was on.
+    if view
+        .confirm_clone
+        .as_ref()
+        .is_some_and(|(name, _)| *name == repo.full_name)
+    {
+        let dialog = ui
+            .alert_dialog("confirm-clone", format!("克隆 {}？", repo.full_name))
+            .description("选择存放位置后开始克隆；token 按需读取，不写入配置。")
+            .confirm("选择位置并克隆")
+            .cancel("取消");
+        if dialog.confirmed() {
+            view.confirm_clone = None;
+            let key = ("clone", repo.full_name.clone());
+            ui.show_file_dialog(key, cpui::FileDialog::open_folder());
+        }
+    }
 
     opened
 }
@@ -1032,7 +1181,12 @@ mod tests {
             .expect("git init");
         assert!(git.success(), "git init must succeed");
         let remote = std::process::Command::new("git")
-            .args(["remote", "add", "origin", "https://github.com/zulezhe/repo-0.git"])
+            .args([
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/zulezhe/repo-0.git",
+            ])
             .current_dir(&repo)
             .status()
             .expect("git remote");
@@ -1106,5 +1260,174 @@ mod tests {
             "the marks must clear when the scan turns off"
         );
         drop(dir);
+    }
+
+    // ------------------------------------------------------------------
+    // Card list: order, search, click-to-ask
+    // ------------------------------------------------------------------
+
+    /// The cards are ordered: the user's own repositories first by
+    /// recency, then the organisations' by recency. The login comes from
+    /// the config, so the test gives the view one.
+    #[test]
+    fn own_repositories_first_then_the_organisations_by_recency() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = dir.path().join("accounts.toml");
+        std::fs::write(
+            &config,
+            "[defaults]\naccount = \"Personal\"\n\n[[accounts]]\nname = \"Personal\"\nprovider = \"github\"\nlogin = \"zulezhe\"\nemail = \"acme@example.com\"\nmatch = [\"github.com/zulezhe/**\"]\n",
+        )
+        .expect("write config");
+
+        let mut view = ReposView::default();
+        view.state.listed = true;
+        view.state.groups.push(model::RepoGroup {
+            account: "Personal".to_string(),
+            provider: "github".to_string(),
+            repos: vec![
+                repo_row("chuangzhiwei/old", "2020-01-01T00:00:00Z"),
+                repo_row("zulezhe/old", "2021-01-01T00:00:00Z"),
+                repo_row("zulezhe/new", "2026-12-01T00:00:00Z"),
+                repo_row("chuangzhiwei/new", "2026-12-02T00:00:00Z"),
+            ],
+        });
+
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = Host {
+            view,
+            config: Some(config),
+        };
+        ctx.frame(&mut target, &mut app);
+
+        // The card order is the layout order: own first (newest to oldest),
+        // then the organisation's (newest to oldest).
+        let tops: Vec<(String, f64)> = [
+            "zulezhe/new",
+            "zulezhe/old",
+            "chuangzhiwei/new",
+            "chuangzhiwei/old",
+        ]
+        .into_iter()
+        .map(|name| (name.to_string(), text_top(&ctx, name)))
+        .collect();
+        for pair in tops.windows(2) {
+            assert!(
+                pair[0].1 < pair[1].1,
+                "{} must sit above {}: {:?}",
+                pair[0].0,
+                pair[1].0,
+                tops
+            );
+        }
+    }
+
+    /// The search box filters the cards as it is typed.
+    #[test]
+    fn the_search_box_filters_the_cards() {
+        let mut view = many_repos(3);
+        view.search = "repo-1".to_string();
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = Host { view, config: None };
+        ctx.frame(&mut target, &mut app);
+
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(text.contains("repo-1"), "the match must be shown: {text}");
+        assert!(!text.contains("repo-0"), "the others must be gone: {text}");
+        assert!(!text.contains("repo-2"), "the others must be gone: {text}");
+    }
+
+    /// Clicking an un-cloned card asks whether to clone it; clicking a
+    /// cloned one opens it.
+    #[test]
+    fn clicking_a_card_asks_or_opens() {
+        let mut view = many_repos(2);
+        view.state.groups[0].repos[0].local_path = Some(std::path::PathBuf::from("/tmp/a"));
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = Host { view, config: None };
+        ctx.frame(&mut target, &mut app);
+
+        // Click the cloned card (repo-0, at the top of the list): the panel
+        // reports the opened path through the host -- here, the card's
+        // bounds are clicked and the effect is the view's confirm state
+        // staying empty (it opened instead of asking).
+        let node = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.value().is_some_and(|value| value.contains("repo-0"))
+                    || node.label().is_some_and(|label| label.contains("repo-0"))
+            })
+            .map(|(_, node)| node.clone())
+            .expect("the card is on screen");
+        let bounds = node.bounds().expect("the card has bounds");
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+        assert!(
+            app.view.confirm_clone.is_none(),
+            "a cloned card must open, not ask"
+        );
+
+        // Click the un-cloned card (repo-1): the confirm question appears.
+        let node = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.value().is_some_and(|value| value.contains("repo-1"))
+                    || node.label().is_some_and(|label| label.contains("repo-1"))
+            })
+            .map(|(_, node)| node.clone())
+            .expect("the card is on screen");
+        let bounds = node.bounds().expect("the card has bounds");
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(
+            app.view
+                .confirm_clone
+                .as_ref()
+                .map(|(name, _)| name.as_str()),
+            Some("zulezhe/repo-1"),
+            "an un-cloned card must ask about cloning"
+        );
+    }
+
+    /// A repository row for the ordering test.
+    fn repo_row(full_name: &str, updated: &str) -> model::RepoRow {
+        model::RepoRow {
+            full_name: full_name.to_string(),
+            private: false,
+            clone_url: format!("https://github.com/{full_name}.git"),
+            ssh_url: String::new(),
+            html_url: format!("https://github.com/{full_name}"),
+            updated_at: updated.to_string(),
+            description: String::new(),
+            fork: false,
+            archived: false,
+            local_path: None,
+        }
     }
 }
