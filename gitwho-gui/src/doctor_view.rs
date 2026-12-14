@@ -287,7 +287,7 @@ mod tests {
     /// view -- so it is here, where the colour is.
     #[test]
     fn the_three_levels_have_distinct_colours() {
-        let theme = crate::theme::idra();
+        let theme = crate::theme::kova();
         let ok = level_color(Level::Ok, &theme);
         let warn = level_color(Level::Warn, &theme);
         let problem = level_color(Level::Problem, &theme);

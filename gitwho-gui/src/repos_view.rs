@@ -628,19 +628,23 @@ fn render_repo(
                     }
                 }
 
-                // Open with: a menu of the tools a repository is opened
-                // in, not a single one -- "which app" is a question with
-                // more than one answer, and a button that only ever says
-                // Terminal answers it before it is asked (R8).
+                // Open with: a labelled button with a menu of the tools a
+                // repository is opened in. "Which app" is a question with
+                // more than one answer, and the button says what the menu
+                // is for before it is opened -- an icon alone made the user
+                // hover to find out (R8).
                 let open_with = ui
-                    .button("用其他应用打开")
-                    .icon(IconName::ExternalLink)
-                    .icon_only()
-                    .ghost()
-                    .tooltip("用其他应用打开")
+                    .button("打开方式")
+                    .icon_end(IconName::ChevronDown)
+                    .outline()
+                    .small()
                     .response();
                 ui.dropdown_menu(&open_with).children(|ui| {
-                    if ui.menu_item("在终端打开").clicked() {
+                    if ui
+                        .menu_item("在终端打开")
+                        .icon(IconName::Terminal)
+                        .clicked()
+                    {
                         if let Some(path) = &repo.local_path {
                             std::process::Command::new("open")
                                 .arg("-b")
@@ -650,7 +654,11 @@ fn render_repo(
                                 .ok();
                         }
                     }
-                    if ui.menu_item("在访达中显示").clicked() {
+                    if ui
+                        .menu_item("在访达中显示")
+                        .icon(IconName::FolderOpen)
+                        .clicked()
+                    {
                         if let Some(path) = &repo.local_path {
                             std::process::Command::new("open")
                                 .arg("-R")
@@ -659,7 +667,11 @@ fn render_repo(
                                 .ok();
                         }
                     }
-                    if ui.menu_item("用 VS Code 打开").clicked() {
+                    if ui
+                        .menu_item("用 VS Code 打开")
+                        .icon(IconName::Code)
+                        .clicked()
+                    {
                         if let Some(path) = &repo.local_path {
                             std::process::Command::new("open")
                                 .arg("-b")
@@ -669,7 +681,11 @@ fn render_repo(
                                 .ok();
                         }
                     }
-                    if ui.menu_item("用 Cursor 打开").clicked() {
+                    if ui
+                        .menu_item("用 Cursor 打开")
+                        .icon(IconName::Code)
+                        .clicked()
+                    {
                         if let Some(path) = &repo.local_path {
                             std::process::Command::new("open")
                                 .arg("-b")
@@ -679,13 +695,21 @@ fn render_repo(
                                 .ok();
                         }
                     }
-                    if ui.menu_item("用默认编辑器打开").clicked() {
+                    if ui
+                        .menu_item("用默认编辑器打开")
+                        .icon(IconName::FileText)
+                        .clicked()
+                    {
                         if let Some(path) = &repo.local_path {
                             std::process::Command::new("open").arg(path).spawn().ok();
                         }
                     }
                     ui.menu_separator();
-                    if ui.menu_item("在浏览器打开仓库页").clicked() {
+                    if ui
+                        .menu_item("在浏览器打开仓库页")
+                        .icon(IconName::Globe)
+                        .clicked()
+                    {
                         std::process::Command::new("open")
                             .arg(&repo.html_url)
                             .spawn()
@@ -1140,7 +1164,7 @@ mod tests {
     /// note; the selected account's pill paints the accent colour.
     #[test]
     fn the_filter_card_offers_one_pill_per_account() {
-        let theme = crate::theme::idra();
+        let theme = crate::theme::kova();
         let mut view = many_repos(3);
         view.state.groups.push(model::RepoGroup {
             account: "Work".to_string(),

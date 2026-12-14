@@ -33,6 +33,17 @@ enum Block {
     Quote(String),
     /// A fenced code block: its lines, and the language after the fence.
     Code(String, Vec<String>),
+    /// A table: its header row, its alignment per column, and its body
+    /// rows. Rendered with a rule under the header, as GitHub does.
+    Table {
+        header: Vec<String>,
+        rows: Vec<Vec<String>>,
+    },
+    /// An image: its alt text and its source. A local path is shown as
+    /// the picture; a remote url is shown as the link it is, because a
+    /// preview that fetches the network is a preview that reaches out
+    /// with credentials it was never given (R10).
+    Image { alt: String, source: String },
     /// `---`, the rule.
     Rule,
 }
@@ -55,6 +66,12 @@ pub fn render(ui: &mut Ui<'_>, lines: &[String]) {
                         inline(t, &text, true);
                     })
                     .text_size(size);
+                    // GitHub's own underline: h1 and h2 carry a rule under
+                    // them, which is what makes a README's sections read as
+                    // sections rather than large text.
+                    if level <= 2 {
+                        ui.row().w_fill().h(1.0).bg(theme.border);
+                    }
                 }
                 Block::Paragraph(text) => {
                     render_linked(ui, &text);
@@ -100,6 +117,12 @@ pub fn render(ui: &mut Ui<'_>, lines: &[String]) {
                 Block::Code(language, code) => {
                     render_code(ui, &language, &code);
                 }
+                Block::Table { header, rows } => {
+                    render_table(ui, &header, &rows);
+                }
+                Block::Image { alt, source } => {
+                    render_image(ui, &alt, &source);
+                }
                 Block::Rule => {
                     ui.row().w_fill().h(1.0).bg(theme.border);
                 }
@@ -124,9 +147,9 @@ fn render_linked(ui: &mut Ui<'_>, text: &str) {
 }
 
 /// A code block: the highlighter's answer, line by line, on the paper,
-/// with the language named at its top right -- GitHub names it, and a
-/// block whose language is a guess the reader cannot check is a block
-/// that cannot be trusted to be the right colour (R8).
+/// with the language named at its top right and the line numbers in a
+/// gutter -- the preview is a viewer, and a viewer that counts lines is
+/// one that can be pointed at ("look at line 40").
 fn render_code(ui: &mut Ui<'_>, language: &str, code: &[String]) {
     let theme = ui.theme();
     let paper = crate::highlight::background();
@@ -146,20 +169,95 @@ fn render_code(ui: &mut Ui<'_>, language: &str, code: &[String]) {
             }
             for (index, line) in code.iter().enumerate() {
                 let highlighted = crate::highlight::line(&file_name, index, code);
-                match highlighted {
-                    Some(styled) => {
-                        ui.rich_text::<()>(|t| {
-                            for (text, colour) in styled.runs {
-                                t.text(text).text_color(colour).mono();
-                            }
-                        });
+                ui.row().w_fill().gap(10).children(|ui| {
+                    ui.text(format!("{:>3}", index + 1))
+                        .mono()
+                        .muted()
+                        .text_size(11.0);
+                    match highlighted {
+                        Some(styled) => {
+                            ui.rich_text::<()>(|t| {
+                                for (text, colour) in styled.runs {
+                                    t.text(text).text_color(colour).mono();
+                                }
+                            });
+                        }
+                        None => {
+                            ui.text(line.as_str()).mono().text_sm();
+                        }
                     }
-                    None => {
-                        ui.text(line.as_str()).mono().text_sm();
-                    }
-                }
+                });
             }
         });
+}
+
+/// A table: the header row on the muted ground, a rule under it, and the
+/// body rows separated by hairlines -- GitHub's own table, which is the
+/// one a README's reader has already learned.
+fn render_table(ui: &mut Ui<'_>, header: &[String], rows: &[Vec<String>]) {
+    let theme = ui.theme();
+    let columns = header.len();
+    ui.column()
+        .w_fill()
+        .border(1.0, theme.border)
+        .rounded(theme.radius)
+        .children(|ui| {
+            for (row_index, row) in std::iter::once(&header.to_vec())
+                .chain(rows.iter())
+                .enumerate()
+            {
+                if row_index == 1 {
+                    // The rule under the header.
+                    ui.row().w_fill().h(2.0).bg(theme.border);
+                }
+                ui.row().w_fill().children(|ui| {
+                    for column in 0..columns {
+                        let cell = row.get(column).map(String::as_str).unwrap_or("");
+                        let is_header = row_index == 0;
+                        ui.column().w_fill().p(8).children(|ui| {
+                            ui.rich_text::<String>(|t| {
+                                inline(t, cell, is_header);
+                            })
+                            .text_sm();
+                        });
+                        if column + 1 < columns {
+                            ui.column().w(1.0).h_fill().bg(theme.border);
+                        }
+                    }
+                });
+            }
+        });
+}
+
+/// An image: a local path is decoded and shown; a remote url is the link
+/// it is, opened in the browser on a click.
+fn render_image(ui: &mut Ui<'_>, alt: &str, source: &str) {
+    let theme = ui.theme();
+    // A relative path is read against the repository the preview is of;
+    // the caller passes it as an absolute path when there is one.
+    let shown = std::fs::read(source)
+        .ok()
+        .and_then(|bytes| cpui::Bitmap::from_png(&bytes).ok());
+    match shown {
+        Some(bitmap) => {
+            ui.image(&bitmap).w(480.0);
+        }
+        None => {
+            ui.row().w_fill().gap(6).items_center().children(|ui| {
+                ui.icon(cpui::IconName::Image)
+                    .text_color(theme.muted_foreground);
+                let opened = ui
+                    .rich_text::<String>(|t| {
+                        t.link(format!("{alt}（{source}）"), source.to_string());
+                    })
+                    .clicked_key();
+                if let Some(url) = opened {
+                    std::process::Command::new("open").arg(&url).spawn().ok();
+                }
+                let _ = theme;
+            });
+        }
+    }
 }
 
 /// The inline constructs of one line: `` `code` ``, `**bold**`,
@@ -257,12 +355,58 @@ fn find_link(text: &str) -> Option<(&str, &str, &str)> {
     Some((label, url, &url_rest[url_end + 1..]))
 }
 
+/// `![alt](source)` at the start of `text`, or `None`.
+///
+/// Returns the alt, the source, and the text after the construct.
+fn find_image(text: &str) -> Option<(&str, &str, &str)> {
+    let rest = text.strip_prefix("![")?;
+    let alt_end = rest.find(']')?;
+    let alt = &rest[..alt_end];
+    let after_alt = &rest[alt_end + 1..];
+    let source_rest = after_alt.strip_prefix('(')?;
+    let source_end = source_rest.find(')')?;
+    let source = &source_rest[..source_end];
+    Some((alt, source, &source_rest[source_end + 1..]))
+}
+
 /// The blocks of `lines`.
 fn parse(lines: &[String]) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut paragraph: Vec<&str> = Vec::new();
     let mut quote: Vec<&str> = Vec::new();
     let mut code: Option<(String, Vec<String>)> = None;
+    // A table being gathered: its header cells, and its body rows. A
+    // table is recognized by its second line -- the `| --- | --- |` rule
+    // -- and ends at the first line that is not a `|` row.
+    let mut table: Option<(Vec<String>, Vec<Vec<String>>)> = None;
+
+    /// The cells of a table row: split on `|`, trimmed, empties at the
+    /// ends dropped (the leading and trailing pipes are spelling, not
+    /// cells).
+    fn cells(line: &str) -> Vec<String> {
+        line.trim()
+            .trim_start_matches('|')
+            .trim_end_matches('|')
+            .split('|')
+            .map(|cell| cell.trim().to_string())
+            .collect()
+    }
+
+    /// Whether a line is a table's rule row: `| --- | :---: |`.
+    fn is_table_rule(line: &str) -> bool {
+        let trimmed = line.trim();
+        trimmed.starts_with('|')
+            && trimmed.ends_with('|')
+            && trimmed
+                .trim_start_matches('|')
+                .trim_end_matches('|')
+                .split('|')
+                .all(|cell| {
+                    let cell = cell.trim();
+                    cell.starts_with('-')
+                        && cell.trim_start_matches('-').trim_matches(':').is_empty()
+                })
+    }
 
     /// A paragraph or quote that was gathering is a block now.
     fn flush(paragraph: &mut Vec<&str>, quote: &mut Vec<&str>, blocks: &mut Vec<Block>) {
@@ -355,9 +499,50 @@ fn parse(lines: &[String]) -> Vec<Block> {
             });
             continue;
         }
+
+        // A table: its rule row is what starts one (the header was the
+        // line above, still in the paragraph), and `|` rows continue it.
+        if is_table_rule(trimmed) && !paragraph.is_empty() {
+            let header = paragraph
+                .pop()
+                .expect("the header is the last paragraph line")
+                .to_string();
+            flush(&mut paragraph, &mut quote, &mut blocks);
+            table = Some((cells(&header), Vec::new()));
+            continue;
+        }
+        if let Some((_header, rows)) = table.as_mut() {
+            if trimmed.starts_with('|') {
+                rows.push(cells(trimmed));
+                continue;
+            }
+            // The table ended: it is a block now.
+            let (header, rows) = table.take().expect("checked above");
+            blocks.push(Block::Table { header, rows });
+        }
+
+        // An image alone on its line: `![alt](source)`.
+        if trimmed.starts_with("![") {
+            if let Some((alt, source, rest)) = find_image(trimmed) {
+                flush(&mut paragraph, &mut quote, &mut blocks);
+                blocks.push(Block::Image {
+                    alt: alt.to_string(),
+                    source: source.to_string(),
+                });
+                if !rest.trim().is_empty() {
+                    paragraph.push(rest.trim());
+                }
+                continue;
+            }
+        }
+
         paragraph.push(trimmed);
     }
     flush(&mut paragraph, &mut quote, &mut blocks);
+    // A table that ran to the end of the file is still a table.
+    if let Some((header, rows)) = table {
+        blocks.push(Block::Table { header, rows });
+    }
     if let Some((language, code_lines)) = code {
         // A fence that never closed: the block is still a block, and its
         // lines are still code -- an unclosed fence is a typo, not a
@@ -445,5 +630,41 @@ mod tests {
             found.file_name().map(|name| name.to_string_lossy()),
             Some("Readme.md".into())
         );
+    }
+
+    /// A table parses: the header from the line above the rule, the
+    /// body rows from the `|` lines, and it ends where the pipes do.
+    #[test]
+    fn a_table_parses_header_rows_and_end() {
+        let lines = vec![
+            "| 命令 | 作用 |".to_string(),
+            "| --- | --- |".to_string(),
+            "| whoami | 我是谁 |".to_string(),
+            "| doctor | 体检 |".to_string(),
+            "".to_string(),
+            "after the table".to_string(),
+        ];
+        let blocks = parse(&lines);
+        assert_eq!(
+            blocks[0],
+            Block::Table {
+                header: vec!["命令".to_string(), "作用".to_string()],
+                rows: vec![
+                    vec!["whoami".to_string(), "我是谁".to_string()],
+                    vec!["doctor".to_string(), "体检".to_string()],
+                ],
+            }
+        );
+        assert_eq!(blocks[1], Block::Paragraph("after the table".to_string()));
+    }
+
+    /// An image parses: its alt, its source, and what follows it.
+    #[test]
+    fn an_image_parses_whole() {
+        let (alt, source, rest) =
+            find_image("![logo](docs/logo.png) and then").expect("the image is found");
+        assert_eq!(alt, "logo");
+        assert_eq!(source, "docs/logo.png");
+        assert_eq!(rest, " and then");
     }
 }

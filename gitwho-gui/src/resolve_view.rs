@@ -631,7 +631,7 @@ mod tests {
     /// fallback account are exactly the two a user is most likely to confuse.
     #[test]
     fn the_four_states_have_distinct_colors() {
-        for theme in [crate::theme::idra()] {
+        for theme in [crate::theme::kova()] {
             let colors: Vec<_> = the_four()
                 .iter()
                 .map(|outcome| color_for(outcome, &theme))

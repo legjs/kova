@@ -50,7 +50,7 @@ pub fn account_color(name: &str) -> Color {
 /// blue `#0a6cff` for selection and primary action, green `#1a9f4a`,
 /// orange `#d98300`, red `#d63b3b` for semantics. Radii: 5 / 7 / 10, the
 /// prototype's tags / buttons / cards.
-pub fn idra() -> Theme {
+pub fn kova() -> Theme {
     let mut theme = Theme::light();
     theme.background = Color::hex(0xf6f6f7);
     theme.foreground = Color::hex(0x1d1d1f);
@@ -125,7 +125,7 @@ mod tests {
     /// colour that mimicked either would read as what it is not.
     #[test]
     fn no_account_color_is_a_semantic_colour() {
-        let theme = idra();
+        let theme = kova();
         for name in ["Personal", "Work", "Acme", "Side", "Old", "New"] {
             let color = account_color(name);
             for semantic in [theme.accent, theme.warning] {
@@ -143,7 +143,7 @@ mod tests {
     /// moves, the prototype moved, and the snapshot tests move with it.
     #[test]
     fn the_theme_is_the_prototypes_tokens() {
-        let theme = idra();
+        let theme = kova();
         assert_eq!(theme.background, Color::hex(0xf6f6f7));
         assert_eq!(theme.muted, Color::hex(0xececef));
         assert_eq!(theme.surface, Color::hex(0xffffff));
@@ -164,7 +164,7 @@ mod tests {
     /// theme cannot get wrong and stay readable.
     #[test]
     fn text_contrasts_with_the_background() {
-        let theme = idra();
+        let theme = kova();
         let contrast = luminance(theme.foreground) - luminance(theme.background);
         assert!(
             contrast.abs() > 0.6,

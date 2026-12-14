@@ -260,7 +260,7 @@ fn render_title_bar(ui: &mut Ui<'_>, page: Page) {
             .bg(theme.muted)
             .drag_window()
             .children(|ui| {
-                ui.text("idra").font_semibold();
+                ui.text("kova").font_semibold();
                 ui.text(page.label()).muted().text_sm();
             });
         ui.row().w_fill().h(1.0).bg(theme.border);
@@ -431,7 +431,7 @@ fn render_nav(ui: &mut Ui<'_>, page: &mut Page, collapsed: &mut bool) {
                             if *collapsed {
                                 ui.text("w").text_size(11.0).muted().font_semibold();
                             } else {
-                                ui.text("idra · macOS").text_sm().muted().font_semibold();
+                                ui.text("kova · macOS").text_sm().muted().font_semibold();
                             }
                         });
                     if !*collapsed {
@@ -442,37 +442,30 @@ fn render_nav(ui: &mut Ui<'_>, page: &mut Page, collapsed: &mut bool) {
                     }
                 });
             });
-        // The fold button, on the seam between the sidebar and the
-        // content -- where a collapse affordance belongs: it acts on the
-        // boundary, so it sits on the boundary, not inside either side.
-        // It is centred vertically, and stays put while the sidebar eases
-        // under it.
-        ui.column().w(0.0).h_fill().children(|ui| {
-            ui.spacer();
-            let fold = ui
-                .button(if *collapsed {
-                    "展开侧栏"
-                } else {
-                    "折叠侧栏"
-                })
-                .icon(if *collapsed {
-                    IconName::ChevronRight
-                } else {
-                    IconName::ChevronLeft
-                })
-                .icon_only()
-                .outline()
-                .tooltip(if *collapsed {
-                    "展开侧栏"
-                } else {
-                    "折叠侧栏"
-                });
-            if fold.clicked() {
-                *collapsed = !*collapsed;
-            }
-            ui.spacer();
-        });
-        ui.column().w(1.0).h_fill().bg(theme.border);
+        // The fold: a handle on the seam between the sidebar and the
+        // content -- the whole height, a narrow strip that lights up under
+        // the pointer and collapses the sidebar on a click. A handle, not
+        // a button: it acts on the boundary, so it *is* the boundary, and
+        // there is no icon to read the wrong way (the chevron-as-back
+        // confusion this replaces).
+        let hover = ui.local("nav-handle-hover", || false);
+        let handle = ui
+            .column()
+            .w(6.0)
+            .h_fill()
+            .bg(if hover { theme.accent } else { theme.border })
+            .children_with_response(|ui| {
+                let _ = ui;
+            });
+        let response = handle.1;
+        ui.local_mut(
+            "nav-handle-hover",
+            || false,
+            |value| *value = response.hovered(),
+        );
+        if response.clicked() {
+            *collapsed = !*collapsed;
+        }
     });
     let _ = label_visible;
 }
@@ -515,11 +508,11 @@ pub fn run() -> Result<(), cpui::Error> {
     // The prototype's macOS-light tokens, Menlo for the monospaced parts,
     // Han characters in their simplified forms. One theme: the prototype
     // has no dark mode, so neither does the app. See `crate::theme`.
-    let mut options = Options::new("idra")
+    let mut options = Options::new("kova")
         .size(1120, 740)
         .centered()
         .integrated_title_bar(true)
-        .theme(theme::idra())
+        .theme(theme::kova())
         .mono_font(cpui::FontSpec::Name("Menlo".into()));
     options.fonts = theme::fonts();
     cpui::run(options, GitwhoApp::with_accounts_path(accounts_path()))
@@ -603,7 +596,7 @@ mod tests {
     /// accent, painted in the sidebar where the nav's selected item sits.
     #[test]
     fn the_selected_nav_item_is_the_blue_pill() {
-        let theme = theme::idra();
+        let theme = theme::kova();
         let mut ctx = Context::new(theme);
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
         let mut app = GitwhoApp::default();
@@ -633,7 +626,7 @@ mod tests {
     /// and the panel are there, on the sidebar grey.
     #[test]
     fn the_title_bar_draws_no_lights_of_its_own() {
-        let mut ctx = Context::new(theme::idra());
+        let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
         let mut app = GitwhoApp::default();
         ctx.frame(&mut target, &mut app);
@@ -675,7 +668,7 @@ mod tests {
     /// it names is a wrong button).
     #[test]
     fn the_head_offers_each_panels_title_and_action() {
-        let mut ctx = Context::new(theme::idra());
+        let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
         // The accounts head's button needs a file to open, so the app is
         // given one -- a temp file, never the real one.
@@ -1092,7 +1085,7 @@ mod tests {
             (Page::Doctor, "doctor"),
             (Page::History, "history"),
         ];
-        for (appearance, theme_name) in [(theme::idra(), "light")] {
+        for (appearance, theme_name) in [(theme::kova(), "light")] {
             for (page, name) in pages {
                 let mut ctx = Context::new(appearance);
                 let mut target = Offscreen::new(1040.0, 680.0, 2.0).expect("an offscreen target");
@@ -1236,18 +1229,28 @@ mod tests {
         ctx.frame(target, app);
     }
 
-    /// The nav folds: the button collapses the sidebar, the items keep
-    /// their icons, and the nav still navigates while folded.
+    /// The nav folds: the seam handle collapses the sidebar, the items
+    /// keep their icons, and the nav still navigates while folded. The
+    /// handle is not a button -- it is the seam itself -- so the test
+    /// clicks where the seam is: at the sidebar's right edge.
     #[test]
     fn the_nav_folds_and_still_navigates() {
-        let mut ctx = Context::new(theme::idra());
+        let theme = theme::kova();
+        let mut ctx = Context::new(theme);
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
         let mut app = GitwhoApp::default();
         ctx.frame(&mut target, &mut app);
         assert!(!app.nav_collapsed, "the nav starts expanded");
 
-        click(&mut ctx, &mut target, &mut app, Role::Button, "折叠侧栏");
-        assert!(app.nav_collapsed, "the fold button must fold the nav");
+        // The handle: the strip at x = 196..202 (the sidebar plus the
+        // handle's 6px), mid-height.
+        let handle_at = (199.0, 370.0);
+        ctx.input.pointer = Some(handle_at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+        assert!(app.nav_collapsed, "the handle must fold the nav");
 
         // A later frame settles the animation; the nav must still draw and
         // still navigate from the icon-only items.
@@ -1263,8 +1266,19 @@ mod tests {
             "the folded nav must still navigate"
         );
 
-        // And the fold opens again.
-        click(&mut ctx, &mut target, &mut app, Role::Button, "展开侧栏");
-        assert!(!app.nav_collapsed, "the fold button must reopen the nav");
+        // And the handle opens again. The offscreen animation advances
+        // slowly (~1.6px a frame), so the frames are pumped until it has
+        // fully settled, and the handle is then at the collapsed sidebar's
+        // right edge: 48px + the 6px strip.
+        for _ in 0..300 {
+            ctx.frame(&mut target, &mut app);
+        }
+        let handle_at = (51.0, 370.0);
+        ctx.input.pointer = Some(handle_at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+        assert!(!app.nav_collapsed, "the handle must reopen the nav");
     }
 }
