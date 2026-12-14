@@ -472,8 +472,10 @@ fn render_repositories(
             .then_with(|| b.updated_at.cmp(&a.updated_at))
     });
 
-    // The repository column scrolls, for the same reason as the account
-    // column: a card below the fold is a repository the user cannot open.
+    // The repository cards in a two-column grid, as GitHub's own dashboard
+    // lays them: a full-width list of small cards wastes the right half of
+    // a wide window, and two to a row is the density a browsing list reads
+    // at (R8).
     ui.scroll().w_fill().h_fill().gap(8).children(|ui| {
         ui.row().w_fill().gap(8).items_center().children(|ui| {
             widgets::dot(ui, crate::theme::account_color(&group.account));
@@ -481,19 +483,21 @@ fn render_repositories(
             ui.text(format!("{} 个仓库", repos.len())).muted().text_sm();
         });
 
-        for repo in repos {
-            opened = render_repo(
-                ui,
-                &repo,
-                &group.account,
-                &group.provider,
-                theme,
-                view,
-                config_file,
-                waker,
-            )
-            .or(opened.take());
-        }
+        ui.grid(440.0).gap(8).children(|ui| {
+            for repo in repos {
+                opened = render_repo(
+                    ui,
+                    &repo,
+                    &group.account,
+                    &group.provider,
+                    theme,
+                    view,
+                    config_file,
+                    waker,
+                )
+                .or(opened.take());
+            }
+        });
     });
 
     opened
@@ -564,11 +568,12 @@ fn render_repo(
 
                 ui.spacer();
 
-                // The local mark: an icon, not a word -- the whole row of
-                // marks should read as marks, and the tooltip says what it
-                // is.
+                // The local mark: a check in the prototype's green, not a
+                // word -- the whole row of marks should read as marks.
                 if local {
-                    ui.icon(IconName::HardDrive).tooltip("已 clone");
+                    ui.icon(IconName::Check)
+                        .tooltip("已克隆")
+                        .text_color(theme.success);
                 }
 
                 // The action buttons, icon-only: browse when it is here,
@@ -623,31 +628,70 @@ fn render_repo(
                     }
                 }
 
-                // Open in the system's bound tool: the shell for a
-                // repository, because that is where git lives. macOS only,
-                // as the GUI is; a failure to spawn is the OS's to say.
-                if ui
-                    .button("在终端打开")
-                    .icon(IconName::Terminal)
+                // Open with: a menu of the tools a repository is opened
+                // in, not a single one -- "which app" is a question with
+                // more than one answer, and a button that only ever says
+                // Terminal answers it before it is asked (R8).
+                let open_with = ui
+                    .button("用其他应用打开")
+                    .icon(IconName::ExternalLink)
                     .icon_only()
                     .ghost()
-                    .tooltip("在终端打开")
-                    .clicked()
-                {
-                    if let Some(path) = &repo.local_path {
-                        std::process::Command::new("open")
-                            .arg("-b")
-                            .arg("com.apple.Terminal")
-                            .arg(path)
-                            .spawn()
-                            .ok();
-                    } else {
+                    .tooltip("用其他应用打开")
+                    .response();
+                ui.dropdown_menu(&open_with).children(|ui| {
+                    if ui.menu_item("在终端打开").clicked() {
+                        if let Some(path) = &repo.local_path {
+                            std::process::Command::new("open")
+                                .arg("-b")
+                                .arg("com.apple.Terminal")
+                                .arg(path)
+                                .spawn()
+                                .ok();
+                        }
+                    }
+                    if ui.menu_item("在访达中显示").clicked() {
+                        if let Some(path) = &repo.local_path {
+                            std::process::Command::new("open")
+                                .arg("-R")
+                                .arg(path)
+                                .spawn()
+                                .ok();
+                        }
+                    }
+                    if ui.menu_item("用 VS Code 打开").clicked() {
+                        if let Some(path) = &repo.local_path {
+                            std::process::Command::new("open")
+                                .arg("-b")
+                                .arg("com.microsoft.VSCode")
+                                .arg(path)
+                                .spawn()
+                                .ok();
+                        }
+                    }
+                    if ui.menu_item("用 Cursor 打开").clicked() {
+                        if let Some(path) = &repo.local_path {
+                            std::process::Command::new("open")
+                                .arg("-b")
+                                .arg("com.todesktop.230313mzl4w4u92")
+                                .arg(path)
+                                .spawn()
+                                .ok();
+                        }
+                    }
+                    if ui.menu_item("用默认编辑器打开").clicked() {
+                        if let Some(path) = &repo.local_path {
+                            std::process::Command::new("open").arg(path).spawn().ok();
+                        }
+                    }
+                    ui.menu_separator();
+                    if ui.menu_item("在浏览器打开仓库页").clicked() {
                         std::process::Command::new("open")
                             .arg(&repo.html_url)
                             .spawn()
                             .ok();
                     }
-                }
+                });
             });
 
             // The description, when the provider gave one: the question a
@@ -1096,7 +1140,7 @@ mod tests {
     /// note; the selected account's pill paints the accent colour.
     #[test]
     fn the_filter_card_offers_one_pill_per_account() {
-        let theme = crate::theme::whami();
+        let theme = crate::theme::idra();
         let mut view = many_repos(3);
         view.state.groups.push(model::RepoGroup {
             account: "Work".to_string(),
@@ -1300,26 +1344,44 @@ mod tests {
         };
         ctx.frame(&mut target, &mut app);
 
-        // The card order is the layout order: own first (newest to oldest),
-        // then the organisation's (newest to oldest).
-        let tops: Vec<(String, f64)> = [
-            "zulezhe/new",
-            "zulezhe/old",
-            "chuangzhiwei/new",
-            "chuangzhiwei/old",
-        ]
-        .into_iter()
-        .map(|name| (name.to_string(), text_top(&ctx, name)))
-        .collect();
-        for pair in tops.windows(2) {
-            assert!(
-                pair[0].1 < pair[1].1,
-                "{} must sit above {}: {:?}",
-                pair[0].0,
-                pair[1].0,
-                tops
-            );
-        }
+        // The grid's order: the user's own two on the first row (newest
+        // to the left), the organisation's two on the second row. Same row
+        // means the same top; left means the smaller x.
+        let position = |ctx: &Context, name: &str| {
+            let node = ctx
+                .accessibility()
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.value().is_some_and(|value| value.contains(name))
+                        || node.label().is_some_and(|label| label.contains(name))
+                })
+                .map(|(_, node)| node.clone())
+                .unwrap_or_else(|| panic!("{name} is on screen"));
+            let bounds = node.bounds().expect("the card has bounds");
+            (bounds.x0, bounds.y0)
+        };
+        let own_new = position(&ctx, "zulezhe/new");
+        let own_old = position(&ctx, "zulezhe/old");
+        let org_new = position(&ctx, "chuangzhiwei/new");
+        let org_old = position(&ctx, "chuangzhiwei/old");
+
+        assert_eq!(
+            own_new.1, own_old.1,
+            "the own repositories share the first row"
+        );
+        assert!(
+            own_new.0 < own_old.0,
+            "the newer own repository sits left: {own_new:?} vs {own_old:?}"
+        );
+        assert_eq!(
+            org_new.1, org_old.1,
+            "the organisation's repositories share the second row"
+        );
+        assert!(
+            own_new.1 < org_new.1,
+            "the own row sits above the organisation's"
+        );
     }
 
     /// The search box filters the cards as it is typed.

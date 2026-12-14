@@ -260,7 +260,7 @@ fn render_title_bar(ui: &mut Ui<'_>, page: Page) {
             .bg(theme.muted)
             .drag_window()
             .children(|ui| {
-                ui.text("whami").font_semibold();
+                ui.text("idra").font_semibold();
                 ui.text(page.label()).muted().text_sm();
             });
         ui.row().w_fill().h(1.0).bg(theme.border);
@@ -418,10 +418,7 @@ fn render_nav(ui: &mut Ui<'_>, page: &mut Page, collapsed: &mut bool) {
                     }
                 }
 
-                // The side-foot: the fold button on the right of its own
-                // line -- the sidebar's last control, where a collapse
-                // affordance belongs (a chevron at the top reads as "back",
-                // which it is not) -- then the notes when there is room.
+                // The side-foot: the notes, the sidebar's last thing.
                 ui.spacer();
                 ui.column().w_fill().children(|ui| {
                     ui.row().w_fill().h(1.0).bg(theme.border);
@@ -434,29 +431,7 @@ fn render_nav(ui: &mut Ui<'_>, page: &mut Page, collapsed: &mut bool) {
                             if *collapsed {
                                 ui.text("w").text_size(11.0).muted().font_semibold();
                             } else {
-                                ui.text("whami · macOS").text_sm().muted().font_semibold();
-                            }
-                            ui.spacer();
-                            let fold = ui
-                                .button(if *collapsed {
-                                    "展开侧栏"
-                                } else {
-                                    "折叠侧栏"
-                                })
-                                .icon(if *collapsed {
-                                    IconName::ChevronRight
-                                } else {
-                                    IconName::ChevronLeft
-                                })
-                                .icon_only()
-                                .ghost()
-                                .tooltip(if *collapsed {
-                                    "展开侧栏"
-                                } else {
-                                    "折叠侧栏"
-                                });
-                            if fold.clicked() {
-                                *collapsed = !*collapsed;
+                                ui.text("idra · macOS").text_sm().muted().font_semibold();
                             }
                         });
                     if !*collapsed {
@@ -467,6 +442,36 @@ fn render_nav(ui: &mut Ui<'_>, page: &mut Page, collapsed: &mut bool) {
                     }
                 });
             });
+        // The fold button, on the seam between the sidebar and the
+        // content -- where a collapse affordance belongs: it acts on the
+        // boundary, so it sits on the boundary, not inside either side.
+        // It is centred vertically, and stays put while the sidebar eases
+        // under it.
+        ui.column().w(0.0).h_fill().children(|ui| {
+            ui.spacer();
+            let fold = ui
+                .button(if *collapsed {
+                    "展开侧栏"
+                } else {
+                    "折叠侧栏"
+                })
+                .icon(if *collapsed {
+                    IconName::ChevronRight
+                } else {
+                    IconName::ChevronLeft
+                })
+                .icon_only()
+                .outline()
+                .tooltip(if *collapsed {
+                    "展开侧栏"
+                } else {
+                    "折叠侧栏"
+                });
+            if fold.clicked() {
+                *collapsed = !*collapsed;
+            }
+            ui.spacer();
+        });
         ui.column().w(1.0).h_fill().bg(theme.border);
     });
     let _ = label_visible;
@@ -510,11 +515,11 @@ pub fn run() -> Result<(), cpui::Error> {
     // The prototype's macOS-light tokens, Menlo for the monospaced parts,
     // Han characters in their simplified forms. One theme: the prototype
     // has no dark mode, so neither does the app. See `crate::theme`.
-    let mut options = Options::new("whami")
+    let mut options = Options::new("idra")
         .size(1120, 740)
         .centered()
         .integrated_title_bar(true)
-        .theme(theme::whami())
+        .theme(theme::idra())
         .mono_font(cpui::FontSpec::Name("Menlo".into()));
     options.fonts = theme::fonts();
     cpui::run(options, GitwhoApp::with_accounts_path(accounts_path()))
@@ -598,7 +603,7 @@ mod tests {
     /// accent, painted in the sidebar where the nav's selected item sits.
     #[test]
     fn the_selected_nav_item_is_the_blue_pill() {
-        let theme = theme::whami();
+        let theme = theme::idra();
         let mut ctx = Context::new(theme);
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
         let mut app = GitwhoApp::default();
@@ -628,7 +633,7 @@ mod tests {
     /// and the panel are there, on the sidebar grey.
     #[test]
     fn the_title_bar_draws_no_lights_of_its_own() {
-        let mut ctx = Context::new(theme::whami());
+        let mut ctx = Context::new(theme::idra());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
         let mut app = GitwhoApp::default();
         ctx.frame(&mut target, &mut app);
@@ -670,7 +675,7 @@ mod tests {
     /// it names is a wrong button).
     #[test]
     fn the_head_offers_each_panels_title_and_action() {
-        let mut ctx = Context::new(theme::whami());
+        let mut ctx = Context::new(theme::idra());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
         // The accounts head's button needs a file to open, so the app is
         // given one -- a temp file, never the real one.
@@ -1087,7 +1092,7 @@ mod tests {
             (Page::Doctor, "doctor"),
             (Page::History, "history"),
         ];
-        for (appearance, theme_name) in [(theme::whami(), "light")] {
+        for (appearance, theme_name) in [(theme::idra(), "light")] {
             for (page, name) in pages {
                 let mut ctx = Context::new(appearance);
                 let mut target = Offscreen::new(1040.0, 680.0, 2.0).expect("an offscreen target");
@@ -1235,7 +1240,7 @@ mod tests {
     /// their icons, and the nav still navigates while folded.
     #[test]
     fn the_nav_folds_and_still_navigates() {
-        let mut ctx = Context::new(theme::whami());
+        let mut ctx = Context::new(theme::idra());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
         let mut app = GitwhoApp::default();
         ctx.frame(&mut target, &mut app);

@@ -12,7 +12,7 @@
 //! a CommonMark conformance test, and a dependency that pulls in a full
 //! AST for six constructs is weight the preview does not need.
 
-use cpui::Ui;
+use cpui::{IconName, Ui};
 
 /// A block of the document: one thing the renderer draws on its own.
 #[derive(Debug, PartialEq)]
@@ -21,8 +21,14 @@ enum Block {
     Heading(u8, String),
     /// A paragraph, of lines joined.
     Paragraph(String),
-    /// A list item, `- ` or `* ` or `1. `.
-    ListItem(String),
+    /// A list item: its indent level, its marker (· or the number), and
+    /// its text. A task item carries its checkbox state.
+    ListItem {
+        level: usize,
+        marker: String,
+        task: Option<bool>,
+        text: String,
+    },
     /// `> quote`, of lines joined.
     Quote(String),
     /// A fenced code block: its lines, and the language after the fence.
@@ -53,9 +59,31 @@ pub fn render(ui: &mut Ui<'_>, lines: &[String]) {
                 Block::Paragraph(text) => {
                     render_linked(ui, &text);
                 }
-                Block::ListItem(text) => {
+                Block::ListItem {
+                    level,
+                    marker,
+                    task,
+                    text,
+                } => {
                     ui.row().w_fill().gap(8).items_start().children(|ui| {
-                        ui.text("·").text_color(theme.accent);
+                        // The indent: one step per level, in from the
+                        // list's own edge.
+                        ui.column().w((level * 16) as f32);
+                        // The task's checkbox, drawn as a mark -- a
+                        // README's task list is a status, not a form.
+                        match task {
+                            Some(done) => {
+                                let (icon, colour) = if done {
+                                    (IconName::Check, theme.success)
+                                } else {
+                                    (IconName::Circle, theme.muted_foreground)
+                                };
+                                ui.icon(icon).text_color(colour);
+                            }
+                            None => {
+                                ui.text(marker.clone()).text_color(theme.accent).text_sm();
+                            }
+                        }
                         render_linked(ui, &text);
                     });
                 }
@@ -95,7 +123,10 @@ fn render_linked(ui: &mut Ui<'_>, text: &str) {
     }
 }
 
-/// A code block: the highlighter's answer, line by line, on the paper.
+/// A code block: the highlighter's answer, line by line, on the paper,
+/// with the language named at its top right -- GitHub names it, and a
+/// block whose language is a guess the reader cannot check is a block
+/// that cannot be trusted to be the right colour (R8).
 fn render_code(ui: &mut Ui<'_>, language: &str, code: &[String]) {
     let theme = ui.theme();
     let paper = crate::highlight::background();
@@ -107,6 +138,12 @@ fn render_code(ui: &mut Ui<'_>, language: &str, code: &[String]) {
         .rounded(theme.radius)
         .bg(paper)
         .children(|ui| {
+            if !language.is_empty() {
+                ui.row().w_fill().children(|ui| {
+                    ui.spacer();
+                    ui.text(language).text_size(11.0).muted().mono();
+                });
+            }
             for (index, line) in code.iter().enumerate() {
                 let highlighted = crate::highlight::line(&file_name, index, code);
                 match highlighted {
@@ -279,20 +316,43 @@ fn parse(lines: &[String]) -> Vec<Block> {
             quote.push(rest.trim());
             continue;
         }
-        let list = ["- ", "* ", "+ "]
+        // A list item: its indent (two spaces per level), its marker, and
+        // its task state when it is `- [ ]` or `- [x]`.
+        let list_marker = ["- ", "* ", "+ "]
             .iter()
             .find_map(|marker| trimmed.strip_prefix(marker))
-            .or_else(|| {
+            .map(|rest| ("·".to_string(), rest));
+        let list = match list_marker {
+            Some((marker, rest)) => Some((marker, rest)),
+            None => {
                 let digits = trimmed.chars().take_while(|c| c.is_ascii_digit()).count();
                 if digits > 0 && trimmed[digits..].starts_with(". ") {
-                    Some(&trimmed[digits + 2..])
+                    Some((format!("{}. ", &trimmed[..digits]), &trimmed[digits + 2..]))
                 } else {
                     None
                 }
-            });
-        if let Some(rest) = list {
+            }
+        };
+        if let Some((marker, rest)) = list {
             flush(&mut paragraph, &mut quote, &mut blocks);
-            blocks.push(Block::ListItem(rest.trim().to_string()));
+            // The indent level: leading spaces on the *original* line,
+            // two per level, as the writer wrote it.
+            let level = line.len() - line.trim_start().len();
+            let level = level / 2;
+            // The task: `[ ]` unchecked, `[x]` checked.
+            let (task, text) = if let Some(after) = rest.strip_prefix("[ ] ") {
+                (Some(false), after)
+            } else if let Some(after) = rest.strip_prefix("[x] ") {
+                (Some(true), after)
+            } else {
+                (None, rest)
+            };
+            blocks.push(Block::ListItem {
+                level,
+                marker,
+                task,
+                text: text.trim().to_string(),
+            });
             continue;
         }
         paragraph.push(trimmed);
@@ -333,8 +393,18 @@ mod tests {
             vec![
                 Block::Heading(1, "gitwho".to_string()),
                 Block::Paragraph("Pick the right git identity. **Automatically.**".to_string()),
-                Block::ListItem("one".to_string()),
-                Block::ListItem("two".to_string()),
+                Block::ListItem {
+                    level: 0,
+                    marker: "·".to_string(),
+                    task: None,
+                    text: "one".to_string(),
+                },
+                Block::ListItem {
+                    level: 0,
+                    marker: "·".to_string(),
+                    task: None,
+                    text: "two".to_string(),
+                },
                 Block::Quote("a quote".to_string()),
                 Block::Code("toml".to_string(), vec!["name = \"gitwho\"".to_string()]),
             ]
