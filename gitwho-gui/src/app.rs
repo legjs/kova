@@ -239,31 +239,27 @@ impl App for GitwhoApp {
 ///
 /// 46px of the prototype's window, sidebar-grey, with the panel's name
 /// beside the app's so the title bar always says where you are.
+/// The title bar: the system's own, with the content drawn up into it.
+///
+/// The window's traffic lights are the system's -- the app draws none of
+/// its own (two sets is the bug this replaced). What the bar holds is the
+/// app's name and the panel on screen, clear of the lights on the left,
+/// and the bar drags the window as a title bar should.
 fn render_title_bar(ui: &mut Ui<'_>, page: Page) {
     let theme = ui.theme();
+    let bar = ui.title_bar_insets();
 
     ui.column().w_fill().children(|ui| {
         ui.row()
             .w_fill()
-            .h(45.0)
-            .px(14)
+            .min_h(bar.height.max(45.0))
+            .pl(bar.left)
+            .pr(bar.right)
             .gap(14)
             .items_center()
             .bg(theme.muted)
+            .drag_window()
             .children(|ui| {
-                // The traffic lights, drawn as the marks they are. They are
-                // decorative: this window is not theirs.
-                ui.row().gap(8).children(|ui| {
-                    for color in [0xff5f57, 0xfebc2e, 0x28c840] {
-                        ui.canvas(12.0, 12.0).pointer_events_none().paint(|p| {
-                            p.rounded(
-                                cpui::Rect::new(0.0, 0.0, 12.0, 12.0),
-                                6.0,
-                                cpui::Color::hex(color),
-                            );
-                        });
-                    }
-                });
                 ui.text("whami").font_semibold();
                 ui.text(page.label()).muted().text_sm();
             });
@@ -399,30 +395,6 @@ fn render_nav(ui: &mut Ui<'_>, page: &mut Page, collapsed: &mut bool) {
             .gap(2)
             .bg(theme.muted)
             .children(|ui| {
-                // The fold button, at the sidebar's own foot level so it is
-                // the same corner every time. Its icon turns with the fold.
-                let fold = ui
-                    .button(if *collapsed {
-                        "展开侧栏"
-                    } else {
-                        "折叠侧栏"
-                    })
-                    .icon(if *collapsed {
-                        IconName::ChevronRight
-                    } else {
-                        IconName::ChevronLeft
-                    })
-                    .icon_only()
-                    .ghost()
-                    .tooltip(if *collapsed {
-                        "展开侧栏"
-                    } else {
-                        "折叠侧栏"
-                    });
-                if fold.clicked() {
-                    *collapsed = !*collapsed;
-                }
-
                 for candidate in [Page::Accounts, Page::Resolve, Page::Repos, Page::Doctor] {
                     // The history view is not a nav page; its way back is its
                     // own back button. The nav keeps 仓库 lit while it is
@@ -446,18 +418,49 @@ fn render_nav(ui: &mut Ui<'_>, page: &mut Page, collapsed: &mut bool) {
                     }
                 }
 
-                // The side-foot: three lines when there is room, the app's
-                // name alone when there is not.
+                // The side-foot: the fold button on the right of its own
+                // line -- the sidebar's last control, where a collapse
+                // affordance belongs (a chevron at the top reads as "back",
+                // which it is not) -- then the notes when there is room.
                 ui.spacer();
                 ui.column().w_fill().children(|ui| {
                     ui.row().w_fill().h(1.0).bg(theme.border);
-                    if *collapsed {
-                        ui.column().w_fill().p(10).children(|ui| {
-                            ui.text("w").text_size(11.0).muted().font_semibold();
+                    ui.row()
+                        .w_fill()
+                        .p(10)
+                        .gap(8)
+                        .items_center()
+                        .children(|ui| {
+                            if *collapsed {
+                                ui.text("w").text_size(11.0).muted().font_semibold();
+                            } else {
+                                ui.text("whami · macOS").text_sm().muted().font_semibold();
+                            }
+                            ui.spacer();
+                            let fold = ui
+                                .button(if *collapsed {
+                                    "展开侧栏"
+                                } else {
+                                    "折叠侧栏"
+                                })
+                                .icon(if *collapsed {
+                                    IconName::ChevronRight
+                                } else {
+                                    IconName::ChevronLeft
+                                })
+                                .icon_only()
+                                .ghost()
+                                .tooltip(if *collapsed {
+                                    "展开侧栏"
+                                } else {
+                                    "折叠侧栏"
+                                });
+                            if fold.clicked() {
+                                *collapsed = !*collapsed;
+                            }
                         });
-                    } else {
-                        ui.column().w_fill().p(10).gap(1).children(|ui| {
-                            ui.text("whami · macOS").text_sm().muted().font_semibold();
+                    if !*collapsed {
+                        ui.column().w_fill().px(10).pb(10).gap(1).children(|ui| {
                             ui.text("CLI 与 GUI 共用同一引擎").text_size(11.0).muted();
                             ui.text("接线操作仅供 CLI").text_size(11.0).muted();
                         });
@@ -510,6 +513,7 @@ pub fn run() -> Result<(), cpui::Error> {
     let mut options = Options::new("whami")
         .size(1120, 740)
         .centered()
+        .integrated_title_bar(true)
         .theme(theme::whami())
         .mono_font(cpui::FontSpec::Name("Menlo".into()));
     options.fonts = theme::fonts();
@@ -618,22 +622,29 @@ mod tests {
     /// screen. The lights are marks, not controls -- the test checks their
     /// colours are painted, because a title bar without them is not the
     /// prototype's window.
+    /// The title bar draws no traffic lights of its own: the system's are
+    /// the window's, and a second set is two windows pretending to be one
+    /// (the bug this test pins). The bar still paints -- the app's name
+    /// and the panel are there, on the sidebar grey.
     #[test]
-    fn the_title_bar_paints_the_traffic_lights() {
+    fn the_title_bar_draws_no_lights_of_its_own() {
         let mut ctx = Context::new(theme::whami());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
         let mut app = GitwhoApp::default();
         ctx.frame(&mut target, &mut app);
 
+        // Offscreen has no system lights, so the bar's strip must hold none
+        // of the three colours at all: any pixel of them would be a second
+        // set drawn by the app.
         let snapshot = target.snapshot();
-        for expected in [0xffff5f57u32, 0xfffebc2e, 0xff28c840] {
+        for forbidden in [0xffff5f57u32, 0xfffebc2e, 0xff28c840] {
             let bar: Vec<u32> = (0..46)
-                .flat_map(|y| (14..120).map(move |x| (x, y)))
+                .flat_map(|y| (0..1120).map(move |x| (x, y)))
                 .map(|(x, y)| pixel_at(snapshot, x as f32, y as f32))
                 .collect();
             assert!(
-                bar.contains(&expected),
-                "the title bar must paint the traffic lights"
+                !bar.contains(&forbidden),
+                "the title bar must not paint its own traffic lights"
             );
         }
     }

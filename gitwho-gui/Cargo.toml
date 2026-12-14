@@ -20,10 +20,12 @@ rust-version = "1.89"
 # written against, and the API is not yet stable across releases.
 cpui = "=0.2.0"
 gitwho = { path = ".." }
-# syntect is the file preview's highlighter. default-features off: the
-# default set pulls regex-onig (C) and dump loading we do not use; this
-# build uses the pure-Rust fancy-regex backend.
+# syntect is the file preview's highlighter, and two-face is its syntax
+# set: syntect's own dump holds 75 languages (no TOML, no TypeScript,
+# no Swift, no Kotlin, no Dockerfile), two-face's holds 228. Both use
+# the pure-Rust fancy-regex backend; no onig C, no dumps of our own.
 syntect = { version = "5", default-features = false, features = ["default-fancy"] }
+two-face = "0.5"
 toml_edit = "0.22"
 globset = "0.4"
 

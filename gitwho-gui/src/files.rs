@@ -140,6 +140,48 @@ pub const MAX_BYTES: u64 = 1024 * 1024;
 /// A file longer than this is cut at it, and said so.
 pub const MAX_LINES: usize = 5000;
 
+/// The repository's README, as GitHub's own page opens on: the first
+/// `README` (any case, any extension) at the top level, or `None`.
+///
+/// The top level only, as GitHub's is: a README in a subdirectory belongs
+/// to that directory's page, not the repository's.
+pub fn find_readme(repo: &Path) -> Option<std::path::PathBuf> {
+    let entries = std::fs::read_dir(repo).ok()?;
+    let mut candidates: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    let lower = name.to_lowercase();
+                    lower.starts_with("readme") && (lower == "readme" || lower.contains('.'))
+                })
+        })
+        .collect();
+    // README.md over README.txt over plain README: the rendered formats
+    // first, and among them the later letters (md > rst > txt) read as
+    // richer, so the sort is by name descending within the same stem.
+    candidates.sort_by_key(|path| std::cmp::Reverse(readme_rank(path)));
+    candidates.into_iter().next()
+}
+
+/// A README's preference: markdown first, then rst, then the rest.
+fn readme_rank(path: &Path) -> u8 {
+    let lower = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_lowercase();
+    if lower.ends_with(".md") || lower.ends_with(".markdown") {
+        3
+    } else if lower.ends_with(".rst") {
+        2
+    } else {
+        1
+    }
+}
+
 /// Reads the file, as much of it as the pane shows.
 pub fn read_file(path: &Path) -> FileContent {
     use std::io::Read;

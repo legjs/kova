@@ -19,6 +19,7 @@ mod files_view;
 pub mod highlight;
 pub mod history;
 mod history_view;
+pub mod markdown;
 pub mod messages;
 pub mod model;
 pub mod repos_cache;

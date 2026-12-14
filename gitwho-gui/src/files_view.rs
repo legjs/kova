@@ -47,11 +47,26 @@ impl FilesView {
     }
 
     /// Opens `repo`'s working tree, starting from its top level.
+    ///
+    /// A repository opens on its README, as GitHub's own page does: the
+    /// first question about a repository is "what is it?", and the README
+    /// is where its author answered it. No README, no preselection -- the
+    /// tree is the answer then.
     pub fn open(&mut self, repo: &Path) {
         self.repo = Some(repo.to_path_buf());
         self.expanded.clear();
         self.selected = None;
         self.content = None;
+        if let Some(readme) = files::find_readme(repo) {
+            self.selected = Some(readme.clone());
+            self.content = Some((
+                readme
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+                files::read_file(&readme),
+            ));
+        }
     }
 }
 
@@ -150,6 +165,23 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                         ui.text("二进制文件").muted();
                     }
                     Some((name, FileContent::Text { lines, truncated })) => {
+                        // A README (or any markdown) renders, as GitHub's own
+                        // page does; everything else is code, highlighted.
+                        let is_markdown = {
+                            let lower = name.to_lowercase();
+                            lower.ends_with(".md") || lower.ends_with(".markdown")
+                        };
+                        if is_markdown {
+                            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                ui.text(name).font_semibold();
+                                if truncated {
+                                    ui.badge("已截断").tone(cpui::Tone::Warning);
+                                }
+                                ui.text(format!("{} 行", lines.len())).muted().text_sm();
+                            });
+                            crate::markdown::render(ui, &lines);
+                            return;
+                        }
                         let file_name = name.clone();
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
                             ui.text(name).font_semibold();
@@ -380,5 +412,43 @@ mod tests {
         ctx.frame(target, app);
         (ctx.input.released, ctx.input.down) = (true, false);
         ctx.frame(target, app);
+    }
+
+    /// A repository opens on its README, as GitHub's own page does: the
+    /// content is the README's, and the markdown is rendered (the heading
+    /// is a heading block, not a line of `#` text).
+    #[test]
+    fn a_repository_opens_on_its_readme() {
+        let dir = repo();
+        let mut view = FilesView::new();
+        view.open(dir.path());
+
+        let (mut ctx, mut target, mut app) = host(view);
+        ctx.frame(&mut target, &mut app);
+
+        // The README is the selected file.
+        assert_eq!(
+            app.view
+                .selected
+                .as_ref()
+                .and_then(|path| path.file_name().map(|n| n.to_string_lossy())),
+            Some("README.md".into()),
+            "the README must be the preselection"
+        );
+        // And its markdown is rendered: the heading's text is on screen as
+        // a heading, which the accessibility tree reports as its own node
+        // with the text, not as a line beginning '#'.
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(text.contains("hello"), "the README must be shown: {text}");
+        assert!(
+            !text.contains("# hello"),
+            "the markdown must be rendered, not shown raw: {text}"
+        );
     }
 }

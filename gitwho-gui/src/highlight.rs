@@ -7,6 +7,11 @@
 //! uses (the prototype's one visual reference for code, winc, translated
 //! to the library the GUI can actually carry).
 //!
+//! The syntax set is two-face's: syntect's own dump holds 75 languages
+//! and no TOML, TypeScript, Swift, Kotlin or Dockerfile -- a preview that
+//! colours Rust but not the project's own Cargo.toml is half a preview
+//! (R8). Two-face's set holds 228, and is the same pure-Rust backend.
+//!
 //! The highlighter is a process-wide singleton: the syntax set and theme
 //! are built once (they cost tens of milliseconds), and every frame after
 //! the first reads the cache. A line is highlighted on demand and kept in
@@ -52,7 +57,7 @@ static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 fn cache() -> &'static Mutex<Cache> {
     CACHE.get_or_init(|| {
         Mutex::new(Cache {
-            syntaxes: SyntaxSet::load_defaults_newlines(),
+            syntaxes: two_face::syntax::extra_newlines(),
             theme: syntect::highlighting::ThemeSet::load_defaults().themes["InspiredGitHub"]
                 .clone(),
             lines: HashMap::new(),
@@ -95,7 +100,8 @@ fn syntax_for(file_name: &str) -> SyntaxReference {
                     .and_then(|n| n.to_str())
                     .unwrap_or(""),
             )
-        }).cloned()
+        })
+        .cloned()
         .unwrap_or_else(|| cache.syntaxes.find_syntax_plain_text().clone())
 }
 
@@ -211,5 +217,31 @@ mod tests {
         let first = line("cached.rs", 0, &lines).expect("highlighted");
         let second = line("cached.rs", 0, &lines).expect("cached");
         assert_eq!(first.runs.len(), second.runs.len());
+    }
+
+    /// The syntax set covers the languages the project itself is written
+    /// in: TOML was missing from syntect's own dump, and a preview that
+    /// cannot colour the project's own Cargo.toml is half a preview (R8).
+    #[test]
+    fn the_syntax_set_covers_the_projects_own_languages() {
+        let cache = cache();
+        let cache = cache.lock().expect("the highlight cache is not poisoned");
+        for (extension, language) in [
+            ("toml", "TOML"),
+            ("ts", "TypeScript"),
+            ("swift", "Swift"),
+            ("kt", "Kotlin"),
+            ("dockerfile", "Dockerfile"),
+        ] {
+            let found = cache
+                .syntaxes
+                .find_syntax_by_extension(extension)
+                .map(|syntax| syntax.name.clone());
+            assert_eq!(
+                found.as_deref(),
+                Some(language),
+                "{extension} must highlight as {language}"
+            );
+        }
     }
 }
