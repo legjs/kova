@@ -14,6 +14,7 @@ use cpui::{Color, Theme, Ui};
 use gitwho::doctor::Level;
 
 use crate::model::{self, DoctorState};
+use crate::widgets;
 
 /// The doctor's findings, and which groups the user has opened.
 ///
@@ -94,77 +95,118 @@ pub fn render(ui: &mut Ui<'_>, view: &mut DoctorView, _config_file: Option<&Path
             return;
         }
 
-        // The status bar: what the run found, at a glance.
-        if let Some(state) = &view.state {
-            render_status_bar(ui, state);
+        let state = view.state.as_ref().expect("checked above");
+
+        // The summary card: the prototype's four numbers, at a glance.
+        render_summary(ui, state);
+
+        // The findings, worst news first, every one a row with its mark.
+        for level in model::LEVELS {
+            let findings: Vec<&model::DoctorFinding> =
+                state.findings.iter().filter(|f| f.level == level).collect();
+            if findings.is_empty() {
+                continue;
+            }
+            let label = format!("{} {}", model::level_label(level), findings.len());
+            let colour = level_color(level, &theme);
+            // The group header is drawn here rather than by the
+            // framework's own collapsible, because the framework's
+            // header takes a plain title and the severity's colour is
+            // the point of the group: a 问题 that looked like a 正常
+            // would make the grouping a lie (R8).
+            ui.row().w_fill().gap(6).children(|ui| {
+                ui.text(label.clone())
+                    .font_weight(cpui::FontWeight::SEMIBOLD);
+                mark(ui, level);
+                let _ = colour;
+            });
+            let mut open = match level {
+                Level::Problem => view.problem_open,
+                Level::Warn => view.warn_open,
+                Level::Ok => view.ok_open,
+            };
+            ui.collapsible("　").open(&mut open).children(|ui| {
+                for finding in findings {
+                    render_finding(ui, finding, &theme);
+                }
+            });
+            let state_open = match level {
+                Level::Problem => &mut view.problem_open,
+                Level::Warn => &mut view.warn_open,
+                Level::Ok => &mut view.ok_open,
+            };
+            *state_open = open;
         }
 
-        // The findings, worst news first.
-        if let Some(state) = &view.state {
-            for level in model::LEVELS {
-                let findings: Vec<&model::DoctorFinding> =
-                    state.findings.iter().filter(|f| f.level == level).collect();
-                if findings.is_empty() {
-                    continue;
-                }
-                let open = match level {
-                    Level::Problem => &mut view.problem_open,
-                    Level::Warn => &mut view.warn_open,
-                    Level::Ok => &mut view.ok_open,
-                };
-                let label = format!("{} {}", model::level_label(level), findings.len());
-                let colour = level_color(level, &theme);
-                // The group header is drawn here rather than by the
-                // framework's own collapsible, because the framework's
-                // header takes a plain title and the severity's colour is
-                // the point of the group: a 问题 that looked like a 正常
-                // would make the grouping a lie (R8).
-                ui.row().w_fill().gap(6).children(|ui| {
-                    ui.text(label.clone())
-                        .font_weight(cpui::FontWeight::SEMIBOLD);
-                    // The severity's dot: a filled circle, drawn as a
-                    // rounded square with a full radius.
-                    ui.canvas(8.0, 8.0).pointer_events_none().paint(|p| {
-                        p.rounded(cpui::Rect::new(0.0, 0.0, 8.0, 8.0), 4.0, colour);
-                    });
-                });
-                ui.collapsible("　").open(open).children(|ui| {
-                    for finding in findings {
-                        render_finding(ui, finding, &theme);
-                    }
-                });
-            }
-        }
+        // The read-only note: what this panel refuses to do, and where the
+        // fixes are. The prototype's last line of the doctor page.
+        widgets::note(
+            ui,
+            "本面板只报告问题，不提供修改接线入口 · 修复请在 CLI 执行 gitwho init / gitwho sync · 全流程非零退出，可进 CI",
+        );
     });
 }
 
-/// The bar that says what the run found.
-fn render_status_bar(ui: &mut Ui<'_>, state: &DoctorState) {
-    let problems = state
+/// The summary card: the prototype's four numbers.
+///
+/// 检查项 / 通过 / 警告 / 错误, the through line the findings below are
+/// the detail of. A summary that counted something other than the findings
+/// below would be two claims about one run (R8).
+fn render_summary(ui: &mut Ui<'_>, state: &DoctorState) {
+    let theme = ui.theme();
+    let ok = state
         .findings
         .iter()
-        .filter(|f| f.level == Level::Problem)
+        .filter(|f| f.level == Level::Ok)
         .count();
-    let warnings = state
+    let warn = state
         .findings
         .iter()
         .filter(|f| f.level == Level::Warn)
         .count();
+    let problem = state
+        .findings
+        .iter()
+        .filter(|f| f.level == Level::Problem)
+        .count();
+    let total = state.findings.len();
 
-    let (text, tone) = if problems > 0 {
-        (format!("{problems} 个问题"), cpui::Tone::Danger)
-    } else if warnings > 0 {
-        (format!("{warnings} 个警告"), cpui::Tone::Warning)
-    } else {
-        ("全部检查通过".to_string(), cpui::Tone::Success)
-    };
+    ui.column()
+        .w_fill()
+        .bg(theme.surface)
+        .border(1.0, theme.border)
+        .rounded(theme.radius_lg)
+        .children(|ui| {
+            widgets::card_header(ui, "doctor 只读体检", "不修改任何接线 · 有问题只报告，不修复");
+            widgets::card_body(ui, |ui| {
+                ui.row().w_fill().gap(26).children(|ui| {
+                    for (label, value, color) in [
+                        ("检查项", total, theme.foreground),
+                        ("通过", ok, theme.success),
+                        ("警告", warn, theme.warning),
+                        ("错误", problem, theme.danger),
+                    ] {
+                        ui.column().gap(2).children(|ui| {
+                            ui.text(label).muted().text_size(11.0);
+                            ui.text(value.to_string())
+                                .text_size(19.0)
+                                .font_semibold()
+                                .text_color(color);
+                        });
+                    }
+                });
+            });
+        });
+}
 
-    // The bar is a badge, so the framework tints the severity's colour into
-    // the background and picks a text colour that can be read on it. A bar
-    // painted with the full-strength colour and the ordinary foreground was
-    // measured at 1.95:1 in the dark theme -- below the floor for readable
-    // text, on the one bar a user most needs to read (R8).
-    ui.badge(text).tone(tone);
+/// The finding's mark: the prototype's round ✓ / !, in the severity's
+/// colour.
+fn mark(ui: &mut Ui<'_>, level: Level) {
+    let theme = ui.theme();
+    let color = level_color(level, &theme);
+    ui.canvas(17.0, 17.0).pointer_events_none().paint(move |p| {
+        p.rounded(cpui::Rect::new(0.0, 0.0, 17.0, 17.0), 17.0 / 2.0, color);
+    });
 }
 
 /// One finding: the check's name, and what it said.
@@ -322,9 +364,17 @@ mod tests {
         assert!(output.drawn, "the panel must draw");
 
         let text = text_of(&ctx);
+        // The summary counts all four: total, ok, warn, problem -- the
+        // numbers the findings below are the detail of.
+        for (label, count) in [("检查项", "3"), ("通过", "1"), ("警告", "1"), ("错误", "1")] {
+            assert!(
+                text.contains(label) && text.contains(count),
+                "the summary must count {label} {count}: {text}"
+            );
+        }
         assert!(
-            text.contains("1 个问题"),
-            "the bar must count the problems: {text}"
+            text.contains("本面板只报告问题"),
+            "the read-only note must be the panel's last line: {text}"
         );
     }
 
