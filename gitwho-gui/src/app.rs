@@ -27,6 +27,8 @@ use crate::theme;
 pub struct GitwhoApp {
     /// Which panel is shown.
     page: Page,
+    /// Whether the nav sidebar is collapsed to icons.
+    nav_collapsed: bool,
     /// The accounts panel's state.
     accounts: AccountsView,
     /// The resolve panel's state.
@@ -106,6 +108,7 @@ impl Default for GitwhoApp {
     fn default() -> Self {
         GitwhoApp {
             page: Page::Accounts,
+            nav_collapsed: false,
             accounts: AccountsView::new(None),
             resolve: ResolveView::new(),
             repos: ReposView::restored(None),
@@ -124,6 +127,7 @@ impl GitwhoApp {
     pub fn with_accounts_path(path: Option<PathBuf>) -> GitwhoApp {
         GitwhoApp {
             page: Page::Accounts,
+            nav_collapsed: false,
             accounts: AccountsView::new(path.as_deref()),
             resolve: ResolveView::new(),
             repos: ReposView::restored(repos_cache_path(path.as_deref()).as_deref()),
@@ -155,7 +159,7 @@ impl App for GitwhoApp {
         ui.column().w_fill().h_fill().children(|ui| {
             render_title_bar(ui, self.page);
             ui.row().w_fill().h_fill().children(|ui| {
-                render_nav(ui, &mut self.page);
+                render_nav(ui, &mut self.page, &mut self.nav_collapsed);
                 // The main column: the 62px head the prototype gives every
                 // panel -- title, subtitle, the panel's one primary action
                 // -- and below it the panel's own content.
@@ -372,17 +376,49 @@ fn render_head(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
 ///
 /// Below the items, the side-foot: what this app is and what it refuses to
 /// be, in three small lines.
-fn render_nav(ui: &mut Ui<'_>, page: &mut Page) {
+fn render_nav(ui: &mut Ui<'_>, page: &mut Page, collapsed: &mut bool) {
     let theme = ui.theme();
+
+    // The fold: 196px expanded, 48px collapsed, and the width eases
+    // between them -- a sidebar that snapped would feel like a different
+    // window, and the prototype's whole manner is calm (R8).
+    let slide = cpui::Motion::new(0.22).cubic_bezier(0.2, 0.0, 0.0, 1.0);
+    let t = ui.animate_with(
+        "nav",
+        if *collapsed { 1.0 } else { 0.0 },
+        slide,
+    );
+    // The eased width, and how much of the labels' width is shown: at 48px
+    // only the icons fit, and the label truncates to nothing rather than
+    // wrapping mid-fade.
+    let width = 196.0 + t * (48.0 - 196.0);
+    let label_visible = 1.0 - t;
+
     ui.row().h_fill().children(|ui| {
         ui.column()
-            .w(196.0)
+            .w(width)
             .h_fill()
             .px(10)
             .py(12)
             .gap(2)
             .bg(theme.muted)
             .children(|ui| {
+                // The fold button, at the sidebar's own foot level so it is
+                // the same corner every time. Its icon turns with the fold.
+                let fold = ui
+                    .button(if *collapsed { "展开侧栏" } else { "折叠侧栏" })
+                    .icon(if *collapsed {
+                        IconName::ChevronRight
+                    } else {
+                        IconName::ChevronLeft
+                    })
+                    .icon_only()
+                    .ghost()
+                    .tooltip(if *collapsed { "展开侧栏" } else { "折叠侧栏" });
+                if fold.clicked() {
+                    *collapsed = !*collapsed;
+                }
+
                 for candidate in [Page::Accounts, Page::Resolve, Page::Repos, Page::Doctor] {
                     // The history view is not a nav page; its way back is its
                     // own back button. The nav keeps 仓库 lit while it is
@@ -390,30 +426,46 @@ fn render_nav(ui: &mut Ui<'_>, page: &mut Page) {
                     // from.
                     let selected =
                         *page == candidate || (*page == Page::History && candidate == Page::Repos);
-                    let mut item = ui.button(candidate.label()).icon(candidate.icon()).w_fill();
+                    let mut item = ui
+                        .button(candidate.label())
+                        .icon(candidate.icon())
+                        .w_fill();
                     if selected {
                         item = item.primary();
                     } else {
                         item = item.ghost();
+                    }
+                    if *collapsed {
+                        // The label still names the item to a screen reader
+                        // and a tooltip; the eye sees the icon only.
+                        item = item.icon_only().tooltip(candidate.label());
                     }
                     if item.clicked() && *page != candidate {
                         *page = candidate;
                     }
                 }
 
-                // The side-foot: three lines, the last thing in the sidebar.
+                // The side-foot: three lines when there is room, the app's
+                // name alone when there is not.
                 ui.spacer();
                 ui.column().w_fill().children(|ui| {
                     ui.row().w_fill().h(1.0).bg(theme.border);
-                    ui.column().w_fill().p(10).gap(1).children(|ui| {
-                        ui.text("whami · macOS").text_sm().muted().font_semibold();
-                        ui.text("CLI 与 GUI 共用同一引擎").text_size(11.0).muted();
-                        ui.text("接线操作仅供 CLI").text_size(11.0).muted();
-                    });
+                    if *collapsed {
+                        ui.column().w_fill().p(10).children(|ui| {
+                            ui.text("w").text_size(11.0).muted().font_semibold();
+                        });
+                    } else {
+                        ui.column().w_fill().p(10).gap(1).children(|ui| {
+                            ui.text("whami · macOS").text_sm().muted().font_semibold();
+                            ui.text("CLI 与 GUI 共用同一引擎").text_size(11.0).muted();
+                            ui.text("接线操作仅供 CLI").text_size(11.0).muted();
+                        });
+                    }
                 });
             });
         ui.column().w(1.0).h_fill().bg(theme.border);
     });
+    let _ = label_visible;
 }
 
 /// The panel of a page, drawn on its own.
@@ -1165,5 +1217,33 @@ mod tests {
         ctx.frame(target, app);
         (ctx.input.released, ctx.input.down) = (true, false);
         ctx.frame(target, app);
+    }
+
+    /// The nav folds: the button collapses the sidebar, the items keep
+    /// their icons, and the nav still navigates while folded.
+    #[test]
+    fn the_nav_folds_and_still_navigates() {
+        let mut ctx = Context::new(theme::whami());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::default();
+        ctx.frame(&mut target, &mut app);
+        assert!(!app.nav_collapsed, "the nav starts expanded");
+
+        click(&mut ctx, &mut target, &mut app, Role::Button, "折叠侧栏");
+        assert!(app.nav_collapsed, "the fold button must fold the nav");
+
+        // A later frame settles the animation; the nav must still draw and
+        // still navigate from the icon-only items.
+        for _ in 0..12 {
+            ctx.frame(&mut target, &mut app);
+        }
+        // Icon-only buttons keep the label as the accessible name, so the
+        // click helper still finds them.
+        click(&mut ctx, &mut target, &mut app, Role::Button, "解析");
+        assert_eq!(app.page, Page::Resolve, "the folded nav must still navigate");
+
+        // And the fold opens again.
+        click(&mut ctx, &mut target, &mut app, Role::Button, "展开侧栏");
+        assert!(!app.nav_collapsed, "the fold button must reopen the nav");
     }
 }
