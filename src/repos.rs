@@ -334,7 +334,18 @@ pub fn list(account: &Account, runner: &dyn crate::sources::Runner) -> Result<Li
 /// clone, or a server this account cannot see -- and reporting it as one of
 /// this account's repositories would be a claim the listing does not make.
 pub fn mark_local(listed: &mut Listed, local: &[crate::local::LocalRepo]) {
-    for repo in &mut listed.repos {
+    mark_repos(&mut listed.repos, local);
+}
+
+/// Marks a bare list of repositories against the local scan.
+///
+/// The same matching [`mark_local`] uses, on a list without the account
+/// wrapper: the GUI holds an already-listed set and re-marks it when the
+/// user turns the local scan on, without asking the provider again. One
+/// function, so the two callers cannot disagree about what counts as local
+/// (R8).
+pub fn mark_repos(repos: &mut [Repo], local: &[crate::local::LocalRepo]) {
+    for repo in repos {
         let Some(local) = local.iter().find(|candidate| {
             candidate
                 .full_name()

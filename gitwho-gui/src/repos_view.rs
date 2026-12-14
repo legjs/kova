@@ -246,9 +246,18 @@ fn render_toolbar(ui: &mut Ui<'_>, view: &mut ReposView, config_file: Option<&Pa
                     // The local scan walks the disk, so it is opt-in: a user
                     // who only wanted to see what is on the server should not
                     // have to wait for a walk of their home directory.
+                    //
+                    // The checkbox holds the flag itself, so the click is the
+                    // flag changing -- and the marks follow it at once: a
+                    // toggle that left the list as it was would say "nothing
+                    // is local" over a checkbox that says "mark them"
+                    // (R8). The re-mark is disk-only: no provider is asked.
                     let mut show_local = view.show_local;
                     ui.checkbox(&mut show_local, "标记本地克隆");
-                    view.show_local = show_local;
+                    if show_local != view.show_local {
+                        view.show_local = show_local;
+                        remark_local(view, config_file);
+                    }
 
                     if ui.button("刷新").outline().small().clicked() {
                         refresh(view, config_file);
@@ -287,6 +296,39 @@ pub fn refresh(view: &mut ReposView, config_file: Option<&Path>) {
             }
         }
         Err(message) => view.error = Some(message),
+    }
+}
+
+/// Re-marks the listing against the disk, without asking any provider.
+///
+/// Called when the local-scan toggle flips: the scan is the library's and
+/// the matching is the library's (`mark_repos`), so what the panel counts
+/// as local is what `gitwho repos --local` counts (R8). Turning the scan
+/// off clears the marks rather than leaving stale ones on screen -- a mark
+/// that survives its own switch-off is a claim the checkbox no longer
+/// backs (R8).
+fn remark_local(view: &mut ReposView, config_file: Option<&Path>) {
+    if !view.show_local {
+        for group in &mut view.state.groups {
+            for repo in &mut group.repos {
+                repo.local_path = None;
+            }
+        }
+        return;
+    }
+    let Some(config_file) = config_file else {
+        return;
+    };
+    let config = match gitwho::config::Config::load(config_file) {
+        Ok(config) => config,
+        Err(message) => {
+            view.error = Some(crate::messages::config_error(&message.to_string()));
+            return;
+        }
+    };
+    let found = model::scan_local(&config);
+    for group in &mut view.state.groups {
+        gitwho::repos::mark_repos(&mut group.repos, &found);
     }
 }
 
@@ -702,11 +744,12 @@ mod tests {
     /// tests do.
     struct Host {
         view: ReposView,
+        config: Option<std::path::PathBuf>,
     }
 
     impl App for Host {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            let _ = render(ui, &mut self.view, None, None);
+            let _ = render(ui, &mut self.view, self.config.as_deref(), None);
         }
     }
 
@@ -821,6 +864,7 @@ mod tests {
         let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
         let mut app = Host {
             view: many_repos(1),
+            config: None,
         };
         ctx.frame(&mut target, &mut app);
         let tree = ctx.accessibility();
@@ -878,6 +922,7 @@ mod tests {
         let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
         let mut app = Host {
             view: many_repos(40),
+            config: None,
         };
         ctx.frame(&mut target, &mut app);
 
@@ -913,7 +958,7 @@ mod tests {
 
         let mut ctx = Context::new(theme);
         let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
-        let mut app = Host { view };
+        let mut app = Host { view, config: None };
         ctx.frame(&mut target, &mut app);
 
         let tree = ctx.accessibility();
@@ -952,7 +997,7 @@ mod tests {
         let view = many_repos(3);
         let mut ctx = Context::new(Theme::light());
         let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
-        let mut app = Host { view };
+        let mut app = Host { view, config: None };
         ctx.frame(&mut target, &mut app);
 
         let tree = ctx.accessibility();
@@ -964,5 +1009,102 @@ mod tests {
                 "the toolbar must offer {label}"
             );
         }
+    }
+
+    /// Turning the local scan on marks the already-listed repositories at
+    /// once, without asking any provider; turning it off clears the marks.
+    ///
+    /// This is the regression test for the bug the user met: the checkbox
+    /// changed the flag and nothing else, so the marks only ever appeared
+    /// after a network refresh -- over a cached listing, never (R8).
+    #[test]
+    fn toggling_the_local_scan_remarks_the_listing_at_once() {
+        // A config whose `paths` root is a temp dir holding one real
+        // repository, and a listing that already holds the same repository,
+        // unmarked.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("acme");
+        std::fs::create_dir(&repo).expect("mkdir");
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .expect("git init");
+        assert!(git.success(), "git init must succeed");
+        let remote = std::process::Command::new("git")
+            .args(["remote", "add", "origin", "https://github.com/zulezhe/repo-0.git"])
+            .current_dir(&repo)
+            .status()
+            .expect("git remote");
+        assert!(remote.success(), "git remote must succeed");
+
+        let config = dir.path().join("accounts.toml");
+        std::fs::write(
+            &config,
+            format!(
+                "[defaults]\naccount = \"Personal\"\n\n[[accounts]]\nname = \"Personal\"\nprovider = \"github\"\nlogin = \"acme-user\"\nemail = \"acme@example.com\"\nmatch = [\"github.com/zulezhe/**\"]\npaths = [\"{}\"]\n",
+                dir.path().display()
+            ),
+        )
+        .expect("write config");
+
+        let mut view = many_repos(3);
+        view.state.listed = true;
+
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = Host {
+            view,
+            config: Some(config),
+        };
+        ctx.frame(&mut target, &mut app);
+        assert!(
+            app.view.state.groups[0]
+                .repos
+                .iter()
+                .all(|repo| repo.local_path.is_none()),
+            "nothing is marked before the toggle"
+        );
+
+        // Click the checkbox.
+        let node = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::CheckBox)
+            .map(|(_, node)| node.clone())
+            .expect("the checkbox is on screen");
+        let bounds = node.bounds().expect("the checkbox has bounds");
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+
+        let marked = &app.view.state.groups[0].repos[0];
+        assert_eq!(
+            marked.local_path.as_deref(),
+            Some(repo.as_path()),
+            "the on-disk repository must be marked the moment the toggle flips"
+        );
+
+        // Toggle back off: the mark goes with it.
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+        assert!(
+            app.view.state.groups[0]
+                .repos
+                .iter()
+                .all(|repo| repo.local_path.is_none()),
+            "the marks must clear when the scan turns off"
+        );
+        drop(dir);
     }
 }
