@@ -246,100 +246,30 @@ fn repo_full_name(path: &std::path::Path) -> String {
 /// The window's traffic lights are the system's -- the app draws none of
 /// its own. The bar keeps clear of them via the title bar insets and
 /// drags the window as a title bar should.
-/// The traffic lights, drawn by the app: three 12px dots, 8px apart, the
-/// system's own colours, the glyph shown on hover as the system's are.
-///
-/// The window has no system decorations (see [`run`]): these are the close,
-/// minimize and zoom buttons, and because they are drawn in the toolbar's
-/// own row, they sit on the toolbar's line by construction -- not at a
-/// position guessed from insets (R8).
-fn render_traffic_lights(ui: &mut Ui<'_>) {
-    // The glyph each light shows on hover: × close, − minimize, + zoom.
-    // The zoom light toggles: the glyph is drawn for the state it leads
-    // to, as the system's does.
-    let maximized = ui.window_maximized();
-    let lights: [(&str, u32, &str); 3] = [
-        ("关闭", 0xff5f57, "×"),
-        ("最小化", 0xfebc2e, "−"),
-        ("缩放", 0x28c840, if maximized { "−" } else { "+" }),
-    ];
-    ui.row().gap(8).children(|ui| {
-        for (index, (label, colour, glyph)) in lights.iter().enumerate() {
-            // The hover state, kept from the frame before: the paint
-            // closure runs while the response is still being made, so the
-            // glyph is drawn from the last frame's hover -- one frame
-            // behind, which the eye does not see.
-            let hovered = ui.local(("light", index), || false);
-            let light = ui
-                .column()
-                .w(12.0)
-                .h(12.0)
-                .rounded(6.0)
-                .children_with_response(|ui| {
-                    ui.canvas(12.0, 12.0).pointer_events_none().paint(move |p| {
-                        p.rounded(
-                            cpui::Rect::new(0.0, 0.0, 12.0, 12.0),
-                            6.0,
-                            cpui::Color::hex(*colour),
-                        );
-                        // The glyph, drawn as the marks the system's own
-                        // hover shows: a × to close, a − to minimize, a +
-                        // to zoom (a − again when zoomed, to restore).
-                        if hovered {
-                            let ink = cpui::Color::hex(0x4d0006);
-                            match *glyph {
-                                "×" => {
-                                    p.line((3.5, 3.5), (8.5, 8.5), 1.4, ink);
-                                    p.line((8.5, 3.5), (3.5, 8.5), 1.4, ink);
-                                }
-                                "−" => p.line((3.5, 6.0), (8.5, 6.0), 1.4, ink),
-                                _ => {
-                                    p.line((3.5, 6.0), (8.5, 6.0), 1.4, ink);
-                                    p.line((6.0, 3.5), (6.0, 8.5), 1.4, ink);
-                                }
-                            }
-                        }
-                    });
-                });
-            let response = light.1;
-            ui.local_mut(
-                ("light", index),
-                || false,
-                |value| *value = response.hovered(),
-            );
-            if response.clicked() {
-                match *label {
-                    "关闭" => ui.close_window(),
-                    "最小化" => ui.minimize_window(),
-                    _ => ui.set_window_maximized(!maximized),
-                }
-            }
-        }
-    });
-}
-
 fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
     let theme = ui.theme();
 
+    let bar = ui.title_bar_insets();
     ui.column().w_fill().children(|ui| {
-        // The toolbar: the app's own traffic lights, then its icons, all
-        // in one row of one layout system -- the alignment the system's
-        // floating lights could never give (the misalignment this
-        // replaces, drawn the way winc draws its own).
+        // The toolbar, on the system lights' own line: the lights sit in
+        // the title bar's strip (insets.height, ~28px), vertically
+        // centred on it, at the very top of the window. The row that
+        // holds the icons starts at y=0 and is exactly that tall, so its
+        // centre is the lights' centre; the small buttons (24px) fit the
+        // strip, where the default 32px ones overflowed it and sat low
+        // (the misalignment this replaces, caught by the test below).
+        // The bar's visual height is the background below the row.
+        let strip = bar.height.max(28.0);
         ui.column().w_fill().h(45.0).bg(theme.muted).children(|ui| {
             ui.row()
                 .w_fill()
-                .h(45.0)
-                .pl(12)
+                .h(strip)
+                .pl(bar.left + 8.0)
                 .pr(6)
                 .gap(4)
                 .items_center()
                 .drag_window()
                 .children(|ui| {
-                    // The traffic lights: three 12px dots, 8px apart, the
-                    // system's own colours; the glyph shows on hover, as
-                    // the system's do. Clicking does what the system's do.
-                    render_traffic_lights(ui);
                     // The fold: a toolbar icon, as the reference design has it
                     // -- the sidebar's own toggle, not a handle on a seam and
                     // not a chevron that reads as "back".
@@ -857,15 +787,15 @@ pub fn run() -> Result<(), cpui::Error> {
     // The prototype's macOS-light tokens, Menlo for the monospaced parts,
     // Han characters in their simplified forms. One theme: the prototype
     // has no dark mode, so neither does the app. See `crate::theme`.
-    // No system decorations: the app draws its own traffic lights in its
-    // own toolbar row, as winc does -- the lights and the toolbar icons
-    // are then laid out by one system, on one line, instead of the
-    // system's lights floating over the content at a position the app can
-    // only guess at (the misalignment this replaces).
+    // The system's own title bar, integrated: the system's traffic
+    // lights -- the real ones, with the system's glyphs, hover and window
+    // corner radius -- over content that draws up beside them. The app's
+    // toolbar aligns to them through the title bar insets, which the
+    // alignment test pins.
     let mut options = Options::new("kova")
         .size(1120, 740)
         .centered()
-        .decorations(false)
+        .integrated_title_bar(true)
         .theme(theme::kova())
         .mono_font(cpui::FontSpec::Name("Menlo".into()));
     options.fonts = theme::fonts();
@@ -1389,12 +1319,13 @@ mod toolbar_alignment {
     use super::*;
     use cpui::{Context, Offscreen};
 
-    /// The toolbar's icons sit on the traffic lights' own horizontal
-    /// line. The lights are the app's own now -- drawn in the toolbar's
-    /// row, as winc draws its -- so the assertion is the real one: the
-    /// lights' painted centre and the fold button's centre are the same
-    /// y, because one layout put them in one row. This is the visual
-    /// regression the earlier rounds shipped without.
+    /// The toolbar's icons sit on the system lights' own horizontal line:
+    /// the fold button's centre must be the title bar strip's centre
+    /// (insets.height/2, 14px offscreen where the insets are 0 and the
+    /// strip falls back to 28). The system's lights are vertically
+    /// centred in that strip by AppKit, so the button is on their line.
+    /// This is the visual regression the earlier rounds shipped without:
+    /// 32px buttons overflowed the 28px strip and sat 2px low.
     #[test]
     fn the_toolbar_icons_are_on_the_lights_line() {
         let mut ctx = Context::new(theme::kova());
@@ -1402,7 +1333,6 @@ mod toolbar_alignment {
         let mut app = GitwhoApp::default();
         ctx.frame(&mut target, &mut app);
 
-        // The fold button's centre.
         let node = ctx
             .accessibility()
             .nodes
@@ -1411,25 +1341,16 @@ mod toolbar_alignment {
             .map(|(_, node)| node.clone())
             .expect("the fold is on screen");
         let bounds = node.bounds().expect("the fold has bounds");
-        let fold_centre = (bounds.y0 + bounds.y1) / 2.0;
-
-        // The lights' painted centre: the y of the red dot's pixels.
-        let snapshot = target.snapshot();
-        let red = 0xffff5f57u32;
-        let light_ys: Vec<f64> = (0..45)
-            .filter(|y| (0..40).any(|x| snapshot.pixels[(y * 1120 + x) as usize] == red))
-            .map(|y| y as f64)
-            .collect();
-        assert!(!light_ys.is_empty(), "the red light must be painted");
-        let light_centre = (light_ys[0] + light_ys[light_ys.len() - 1]) / 2.0;
-
+        let centre = (bounds.y0 + bounds.y1) / 2.0;
+        let lights_centre = 28.0 / 2.0;
         assert!(
-            (fold_centre - light_centre).abs() <= 1.0,
-            "the fold's centre ({fold_centre}) must be the lights' centre ({light_centre})"
+            (centre - lights_centre).abs() <= 1.0,
+            "the fold's centre ({centre}) must be the lights' centre ({lights_centre})"
         );
 
         // And the whole bar is the 45px the design gives it: the border
         // under it sits at y=45.
+        let snapshot = target.snapshot();
         let border = argb(theme::kova().border);
         let at_border = (0..1120).any(|x| {
             let pixel = snapshot.pixels[(45 * 1120 + x) as usize];
