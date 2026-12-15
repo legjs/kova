@@ -5,7 +5,7 @@
 //! a browser that could would be a second editor, and the panel that
 //! browses a working tree cannot also be the thing that changed it (R12).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use cpui::{IconName, Ui};
@@ -33,6 +33,14 @@ pub struct FilesView {
     selected: Option<PathBuf>,
     /// The selected file's name and contents, read when it was selected.
     content: Option<(String, FileContent)>,
+    /// What the tree's search box holds: the tree shows the files whose
+    /// names contain it (and the directories on their way there).
+    pub search: String,
+    /// The repository's git status, as `git status --porcelain` answered:
+    /// each changed path and its two-letter state. Read once when the
+    /// repository opens -- a tree that re-ran git every frame would be a
+    /// tree that paid for what it already knows (R15).
+    git_status: HashMap<PathBuf, String>,
 }
 
 impl FilesView {
@@ -65,6 +73,8 @@ impl FilesView {
         self.expanded.clear();
         self.selected = None;
         self.content = None;
+        self.search.clear();
+        self.git_status = git_status(repo);
         if let Some(readme) = files::find_readme(repo) {
             self.selected = Some(readme.clone());
             self.content = Some((
@@ -76,6 +86,41 @@ impl FilesView {
             ));
         }
     }
+}
+
+/// The repository's git status, as `git status --porcelain` answered:
+/// each changed path (from the repository's root) and its two-letter
+/// state. Empty when git is not there or the directory is not a
+/// repository -- a tree without git knowledge is a tree, not an error
+/// (R8).
+fn git_status(repo: &Path) -> HashMap<PathBuf, String> {
+    let output = std::process::Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(repo)
+        .output();
+    let Ok(output) = output else {
+        return HashMap::new();
+    };
+    if !output.status.success() {
+        return HashMap::new();
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut status = HashMap::new();
+    for line in text.lines() {
+        // `XY path`, or `XY orig -> path` for renames; the state is the
+        // two letters, the path is the last word.
+        if line.len() < 4 {
+            continue;
+        }
+        let state = line[..2].to_string();
+        let path = line[3..]
+            .rsplit(" -> ")
+            .next()
+            .unwrap_or(&line[3..])
+            .trim_matches('"');
+        status.insert(repo.join(path), state);
+    }
+    status
 }
 
 /// Draws the tab: the header, the tree, and the selected file.
@@ -110,54 +155,95 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
         };
 
         ui.row().w_fill().h_fill().gap(10).children(|ui| {
-            // The tree. A directory row opens and closes its children; a
-            // file row reads the file into the pane beside it.
-            let rows = files::flatten(&repo, &view.expanded);
-            ui.list(rows.len())
-                .row_height(ROW_HEIGHT)
-                .w(TREE_WIDTH)
-                .h_fill()
-                .show(|ui, index| {
-                    let row = &rows[index];
-                    let selected = view.selected.as_ref() == Some(&row.entry.path);
-                    let (_, response) = ui
-                        .row()
-                        .w_fill()
-                        .h_fill()
-                        .gap(4)
-                        .items_center()
-                        .px(4)
-                        .bg(if selected {
-                            theme.selection
-                        } else {
-                            cpui::Color::hex(0).alpha(0.0)
+            // The tree, searchable: the box narrows it as it is typed, and
+            // the directories on the way to a match stay -- a search that
+            // hid the path to its own answers would be a search that
+            // answered in a tree nobody could read (R8).
+            let rows = {
+                let all = files::flatten(&repo, &view.expanded);
+                if view.search.is_empty() {
+                    all
+                } else {
+                    let needle = view.search.to_lowercase();
+                    all.into_iter()
+                        .filter(|row| {
+                            row.entry.name.to_lowercase().contains(&needle) || row.entry.is_dir
                         })
-                        .hover(|s| if !selected { s.bg(theme.muted) } else { s })
-                        .children_with_response(|ui| {
-                            ui.column().w(row.depth as f32 * INDENT);
-                            ui.icon(if row.entry.is_dir {
-                                if row.expanded {
-                                    IconName::FolderOpen
+                        .collect()
+                }
+            };
+            ui.column().w(TREE_WIDTH).h_fill().gap(6).children(|ui| {
+                ui.text_input(&mut view.search)
+                    .placeholder("搜索文件")
+                    .small()
+                    .w_fill();
+                ui.list(rows.len())
+                    .row_height(ROW_HEIGHT)
+                    .w(TREE_WIDTH)
+                    .h_fill()
+                    .show(|ui, index| {
+                        let row = &rows[index];
+                        let selected = view.selected.as_ref() == Some(&row.entry.path);
+                        let (_, response) = ui
+                            .row()
+                            .w_fill()
+                            .h_fill()
+                            .gap(4)
+                            .items_center()
+                            .px(4)
+                            .bg(if selected {
+                                theme.selection
+                            } else {
+                                cpui::Color::hex(0).alpha(0.0)
+                            })
+                            .hover(|s| if !selected { s.bg(theme.muted) } else { s })
+                            .children_with_response(|ui| {
+                                ui.column().w(row.depth as f32 * INDENT);
+                                // The icon, by what the file is: a Rust file
+                                // from a JSON one, a Dockerfile from a lock --
+                                // the eye finds its file by shape before it
+                                // reads the name (winc's own way of telling
+                                // them apart).
+                                if row.entry.is_dir {
+                                    ui.icon(if row.expanded {
+                                        IconName::FolderOpen
+                                    } else {
+                                        IconName::Folder
+                                    });
                                 } else {
-                                    IconName::Folder
+                                    ui.icon(crate::file_icons::file_icon(row.entry.name.as_str()));
+                                }
+                                // The name, in the colour of its git state:
+                                // changed orange, added green, untracked
+                                // grey -- the tree answers "what have I
+                                // touched?" before the file is even opened
+                                // (winc's own way of marking the tree).
+                                let state = view.git_status.get(&row.entry.path);
+                                let name = ui.text(row.entry.name.as_str()).truncate();
+                                match state.map(String::as_str) {
+                                    Some("M ") | Some(" M") | Some("MM") => {
+                                        name.text_color(theme.warning)
+                                    }
+                                    Some("A ") | Some("AM") => name.text_color(theme.success),
+                                    Some("??") => name.text_color(theme.muted_foreground),
+                                    _ => name,
+                                };
+                            });
+                        if response.clicked() {
+                            if row.entry.is_dir {
+                                if !view.expanded.remove(&row.entry.path) {
+                                    view.expanded.insert(row.entry.path.clone());
                                 }
                             } else {
-                                IconName::File
-                            });
-                            ui.text(row.entry.name.as_str()).truncate();
-                        });
-                    if response.clicked() {
-                        if row.entry.is_dir {
-                            if !view.expanded.remove(&row.entry.path) {
-                                view.expanded.insert(row.entry.path.clone());
+                                view.selected = Some(row.entry.path.clone());
+                                view.content = Some((
+                                    row.entry.name.clone(),
+                                    files::read_file(&row.entry.path),
+                                ));
                             }
-                        } else {
-                            view.selected = Some(row.entry.path.clone());
-                            view.content =
-                                Some((row.entry.name.clone(), files::read_file(&row.entry.path)));
                         }
-                    }
-                });
+                    });
+            });
 
             // The selected file, or the invitation to pick one.
             ui.column()
@@ -276,9 +362,9 @@ mod tests {
     use cpui::{App, Context, Offscreen, Theme};
 
     /// A host that draws only the tab, the way the panel tests do.
-    struct Host {
-        view: FilesView,
-        tab: RepoTab,
+    pub(super) struct Host {
+        pub(super) view: FilesView,
+        pub(super) tab: RepoTab,
     }
 
     impl App for Host {
@@ -288,7 +374,7 @@ mod tests {
     }
 
     /// A throwaway repository with a file in a directory.
-    fn repo() -> tempfile::TempDir {
+    pub(super) fn repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir(dir.path().join("src")).expect("mkdir");
         std::fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").expect("write");
@@ -296,7 +382,7 @@ mod tests {
         dir
     }
 
-    fn host(view: FilesView) -> (Context, Offscreen, Host) {
+    pub(super) fn host(view: FilesView) -> (Context, Offscreen, Host) {
         (
             Context::new(Theme::light()),
             Offscreen::new(1100.0, 720.0, 1.0).expect("an offscreen target"),
@@ -457,6 +543,93 @@ mod tests {
         assert!(
             !text.contains("# hello"),
             "the markdown must be rendered, not shown raw: {text}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tree_search_tests {
+    use super::tests::{host, repo};
+    use super::FilesView;
+
+    /// The tree's search narrows it: matching files stay, the rest go,
+    /// and the directories on the way to a match stay too.
+    #[test]
+    fn the_tree_search_narrows_it() {
+        let dir = repo();
+        let mut view = FilesView::new();
+        view.open(dir.path());
+        view.search = "main".to_string();
+        let (mut ctx, mut target, mut app) = host(view);
+        ctx.frame(&mut target, &mut app);
+
+        // The tree's own strip only: the content pane beside it names
+        // the selected file too, which is not the tree's business.
+        let tree_text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.bounds().is_some_and(|b| b.x0 < 300.0 && b.y0 > 30.0))
+            .filter_map(|(_, node)| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(tree_text.contains("main"), "the match stays: {tree_text}");
+        assert!(
+            tree_text.contains("src"),
+            "the directory on the way stays: {tree_text}"
+        );
+        assert!(
+            !tree_text.contains("README"),
+            "the non-match goes: {tree_text}"
+        );
+    }
+
+    /// The git status is read when the repository opens: a changed file
+    /// is marked, an untouched one is not.
+    #[test]
+    fn the_git_status_marks_the_changed() {
+        let dir = repo();
+        // A real repository, with a change in it.
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .status()
+            .expect("git init");
+        std::process::Command::new("git")
+            .args(["config", "user.email", "acme@example.com"])
+            .current_dir(dir.path())
+            .status()
+            .expect("git config");
+        std::process::Command::new("git")
+            .args(["config", "user.name", "acme"])
+            .current_dir(dir.path())
+            .status()
+            .expect("git config");
+        std::process::Command::new("git")
+            .args(["add", "."])
+            .current_dir(dir.path())
+            .status()
+            .expect("git add");
+        std::process::Command::new("git")
+            .args(["commit", "-q", "-m", "init"])
+            .current_dir(dir.path())
+            .status()
+            .expect("git commit");
+        std::fs::write(dir.path().join("README.md"), "# changed\n").expect("change it");
+
+        let mut view = FilesView::new();
+        view.open(dir.path());
+        assert!(
+            view.git_status.contains_key(&dir.path().join("README.md")),
+            "the changed file is marked: {:?}",
+            view.git_status
+        );
+        assert!(
+            !view
+                .git_status
+                .contains_key(&dir.path().join("src/main.rs")),
+            "the untouched file is not: {:?}",
+            view.git_status
         );
     }
 }
