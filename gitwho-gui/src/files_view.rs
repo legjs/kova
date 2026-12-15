@@ -46,6 +46,14 @@ impl FilesView {
         self.repo.as_deref()
     }
 
+    /// Closes the repository, back to no repository.
+    pub fn close(&mut self) {
+        self.repo = None;
+        self.expanded.clear();
+        self.selected = None;
+        self.content = None;
+    }
+
     /// Opens `repo`'s working tree, starting from its top level.
     ///
     /// A repository opens on its README, as GitHub's own page does: the
