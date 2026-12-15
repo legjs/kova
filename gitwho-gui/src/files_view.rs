@@ -29,10 +29,12 @@ pub struct FilesView {
     repo: Option<PathBuf>,
     /// The directories whose children are shown.
     expanded: HashSet<PathBuf>,
-    /// The file whose content is shown, if any.
-    selected: Option<PathBuf>,
-    /// The selected file's name and contents, read when it was selected.
-    content: Option<(String, FileContent)>,
+    /// The open files, in the order they were opened: a row of tabs above
+    /// the pane, as an editor has, so reading a second file does not
+    /// throw the first away (R8).
+    tabs: Vec<OpenTab>,
+    /// Which open file is shown, as an index into `tabs`.
+    active: Option<usize>,
     /// What the tree's search box holds: the tree shows the files whose
     /// names contain it (and the directories on their way there).
     pub search: String,
@@ -41,6 +43,14 @@ pub struct FilesView {
     /// repository opens -- a tree that re-ran git every frame would be a
     /// tree that paid for what it already knows (R15).
     git_status: HashMap<PathBuf, String>,
+}
+
+/// One open file: its path, its name, and its content as it was read.
+#[derive(Clone)]
+struct OpenTab {
+    path: PathBuf,
+    name: String,
+    content: FileContent,
 }
 
 impl FilesView {
@@ -58,8 +68,8 @@ impl FilesView {
     pub fn close(&mut self) {
         self.repo = None;
         self.expanded.clear();
-        self.selected = None;
-        self.content = None;
+        self.tabs.clear();
+        self.active = None;
     }
 
     /// Opens `repo`'s working tree, starting from its top level.
@@ -71,19 +81,74 @@ impl FilesView {
     pub fn open(&mut self, repo: &Path) {
         self.repo = Some(repo.to_path_buf());
         self.expanded.clear();
-        self.selected = None;
-        self.content = None;
+        self.tabs.clear();
+        self.active = None;
         self.search.clear();
         self.git_status = git_status(repo);
         if let Some(readme) = files::find_readme(repo) {
-            self.selected = Some(readme.clone());
-            self.content = Some((
-                readme
-                    .file_name()
-                    .map(|name| name.to_string_lossy().to_string())
-                    .unwrap_or_default(),
-                files::read_file(&readme),
-            ));
+            self.open_file(&readme);
+        }
+    }
+
+    /// Opens `path` as a tab: the file's contents read now, the tab made
+    /// active, and the tree's directories on the way to it expanded so
+    /// the file is visible where it lives (as an editor reveals it).
+    fn open_file(&mut self, path: &Path) {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default();
+        // Already open: just bring its tab forward.
+        if let Some(index) = self.tabs.iter().position(|tab| tab.path == path) {
+            self.active = Some(index);
+            return;
+        }
+        self.tabs.push(OpenTab {
+            path: path.to_path_buf(),
+            name,
+            content: files::read_file(path),
+        });
+        self.active = Some(self.tabs.len() - 1);
+        self.reveal_in_tree(path);
+    }
+
+    /// Expands the directories from the repository's root down to `path`'s
+    /// parent, so the tree shows the file.
+    fn reveal_in_tree(&mut self, path: &Path) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        let mut dir = path.parent();
+        while let Some(parent) = dir {
+            if parent == repo || !parent.starts_with(&repo) {
+                break;
+            }
+            self.expanded.insert(parent.to_path_buf());
+            dir = parent.parent();
+        }
+    }
+
+    /// The active tab, if any.
+    fn active_tab(&self) -> Option<&OpenTab> {
+        self.active.and_then(|index| self.tabs.get(index))
+    }
+
+    /// Closes the tab at `index`; the neighbour becomes active when the
+    /// closed one was.
+    fn close_tab(&mut self, index: usize) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        let was_active = self.active == Some(index);
+        self.tabs.remove(index);
+        if self.tabs.is_empty() {
+            self.active = None;
+        } else if was_active {
+            self.active = Some(index.min(self.tabs.len() - 1));
+        } else if let Some(active) = self.active {
+            if active > index {
+                self.active = Some(active - 1);
+            }
         }
     }
 }
@@ -183,7 +248,9 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                     .h_fill()
                     .show(|ui, index| {
                         let row = &rows[index];
-                        let selected = view.selected.as_ref() == Some(&row.entry.path);
+                        let selected = view
+                            .active_tab()
+                            .is_some_and(|tab| tab.path == row.entry.path);
                         let (_, response) = ui
                             .row()
                             .w_fill()
@@ -235,30 +302,105 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                                     view.expanded.insert(row.entry.path.clone());
                                 }
                             } else {
-                                view.selected = Some(row.entry.path.clone());
-                                view.content = Some((
-                                    row.entry.name.clone(),
-                                    files::read_file(&row.entry.path),
-                                ));
+                                view.open_file(&row.entry.path);
                             }
                         }
+                        // The row's context menu, as winc's tree has: the
+                        // file's own actions, on the file.
+                        ui.context_menu(&response).children(|ui| {
+                            if ui.menu_item("在访达中显示").clicked() {
+                                std::process::Command::new("open")
+                                    .arg("-R")
+                                    .arg(&row.entry.path)
+                                    .spawn()
+                                    .ok();
+                            }
+                            if ui.menu_item("复制路径").clicked() {
+                                if let Ok(mut child) = std::process::Command::new("pbcopy")
+                                    .stdin(std::process::Stdio::piped())
+                                    .spawn()
+                                {
+                                    use std::io::Write;
+                                    if let Some(stdin) = child.stdin.as_mut() {
+                                        let _ = stdin.write_all(
+                                            row.entry.path.display().to_string().as_bytes(),
+                                        );
+                                    }
+                                }
+                            }
+                        });
                     });
             });
 
-            // The selected file, or the invitation to pick one.
-            ui.column()
-                .w_fill()
-                .h_fill()
-                .gap(8)
-                .children(|ui| match view.content.clone() {
+            // The tab bar over the pane, as an editor has: one tab per
+            // open file, the active one marked -- the tree and the tabs
+            // answer the same question ("what am I looking at?") on the
+            // two sides of one pane.
+            ui.column().w_fill().h_fill().gap(8).children(|ui| {
+                if !view.tabs.is_empty() {
+                    ui.row().w_fill().gap(2).children(|ui| {
+                        let tabs: Vec<(usize, String, bool)> = view
+                            .tabs
+                            .iter()
+                            .enumerate()
+                            .map(|(index, tab)| {
+                                (index, tab.name.clone(), view.active == Some(index))
+                            })
+                            .collect();
+                        for (index, name, active) in tabs {
+                            let ground = if active {
+                                theme.surface
+                            } else {
+                                cpui::Color::hex(0).alpha(0.0)
+                            };
+                            let tab = ui
+                                .row()
+                                .gap(6)
+                                .items_center()
+                                .px(8)
+                                .py(4)
+                                .rounded(theme.radius)
+                                .bg(ground)
+                                .hover(|s| if active { s } else { s.bg(theme.secondary) })
+                                .children_with_response(|ui| {
+                                    ui.icon(crate::file_icons::file_icon(&name));
+                                    ui.text(name.clone()).text_sm();
+                                    if ui
+                                        .button(format!("关闭 {name}"))
+                                        .icon(IconName::Close)
+                                        .icon_only()
+                                        .ghost()
+                                        .small()
+                                        .tooltip("关闭")
+                                        .clicked()
+                                    {
+                                        view.close_tab(index);
+                                    }
+                                });
+                            if tab.1.clicked() && view.active != Some(index) {
+                                view.active = Some(index);
+                            }
+                        }
+                    });
+                }
+                // The active file, or the invitation to pick one.
+                match view.active_tab().cloned() {
                     None => {
                         ui.text("点一个文件查看内容").muted();
                     }
-                    Some((name, FileContent::Binary)) => {
+                    Some(OpenTab {
+                        name,
+                        content: FileContent::Binary,
+                        ..
+                    }) => {
                         ui.text(name).font_semibold();
                         ui.text("二进制文件").muted();
                     }
-                    Some((name, FileContent::Text { lines, truncated })) => {
+                    Some(OpenTab {
+                        name,
+                        content: FileContent::Text { lines, truncated },
+                        ..
+                    }) => {
                         // A README (or any markdown) renders, as GitHub's own
                         // page does; everything else is code, highlighted.
                         let is_markdown = {
@@ -338,7 +480,8 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                                     });
                             });
                     }
-                });
+                }
+            });
         });
     });
 
@@ -443,11 +586,11 @@ mod tests {
         let node = find(&ctx, "main.rs");
         click(&mut ctx, &mut target, &mut app, &node);
         assert_eq!(
-            app.view.selected,
+            app.view.active_tab().map(|tab| tab.path.clone()),
             Some(dir.path().join("src/main.rs")),
             "the file was selected"
         );
-        match &app.view.content.as_ref().expect("the file was read").1 {
+        match &app.view.active_tab().expect("the file was read").content {
             FileContent::Text { lines, truncated } => {
                 assert_eq!(lines, &["fn main() {}".to_string()]);
                 assert!(!truncated);
@@ -523,9 +666,8 @@ mod tests {
         // The README is the selected file.
         assert_eq!(
             app.view
-                .selected
-                .as_ref()
-                .and_then(|path| path.file_name().map(|n| n.to_string_lossy())),
+                .active_tab()
+                .and_then(|tab| tab.path.file_name().map(|n| n.to_string_lossy())),
             Some("README.md".into()),
             "the README must be the preselection"
         );
@@ -631,5 +773,58 @@ mod tree_search_tests {
             "the untouched file is not: {:?}",
             view.git_status
         );
+    }
+}
+
+#[cfg(test)]
+mod tab_tests {
+    use super::tests::repo;
+    use super::FilesView;
+
+    /// Open files become tabs: a second file does not throw the first
+    /// away, the tabs switch the pane, and closing one leaves the
+    /// neighbour active.
+    #[test]
+    fn open_files_become_tabs() {
+        let dir = repo();
+        let mut view = FilesView::new();
+        view.open(dir.path());
+        // The README opened as the first tab.
+        assert_eq!(view.tabs.len(), 1, "the README is the first tab");
+
+        // Open another file: a second tab, active.
+        view.open_file(&dir.path().join("src/main.rs"));
+        assert_eq!(view.tabs.len(), 2, "the second file is a second tab");
+        assert_eq!(
+            view.active_tab().map(|tab| tab.name.as_str()),
+            Some("main.rs"),
+            "the new tab is active"
+        );
+        // Its parent directory was revealed in the tree.
+        assert!(
+            view.expanded.contains(&dir.path().join("src")),
+            "the tree revealed the file's directory"
+        );
+
+        // Switching back keeps both.
+        view.active = Some(0);
+        assert_eq!(
+            view.active_tab().map(|tab| tab.name.as_str()),
+            Some("README.md")
+        );
+
+        // Closing the active tab leaves the neighbour active.
+        view.close_tab(0);
+        assert_eq!(view.tabs.len(), 1);
+        assert_eq!(
+            view.active_tab().map(|tab| tab.name.as_str()),
+            Some("main.rs"),
+            "the neighbour becomes active"
+        );
+
+        // Re-opening an already-open file activates its tab, no duplicate.
+        view.open_file(&dir.path().join("src/main.rs"));
+        assert_eq!(view.tabs.len(), 1, "no duplicate tab");
+        assert_eq!(view.active, Some(0), "its tab comes forward");
     }
 }
