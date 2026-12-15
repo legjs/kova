@@ -47,6 +47,12 @@ pub struct FilesView {
     /// The row the find asked to scroll to, set where the search box is
     /// and consumed where the list is drawn.
     pending_scroll: Option<usize>,
+    /// Whether the find box is open: closed, the tab row shows a search
+    /// icon only -- the box appears when it is being used, not as
+    /// furniture (the always-on box the user marked wrong).
+    searching: bool,
+    /// The frame the find box opened asks focus for its input.
+    focus_find: bool,
     /// The directory a new file is being made in, when the tree's context
     /// menu asked: the inline name row is open under the search box.
     new_file_in: Option<PathBuf>,
@@ -100,6 +106,7 @@ impl FilesView {
         self.search.clear();
         self.search_file.clear();
         self.search_cursor = 0;
+        self.searching = false;
         self.git_status = git_status(repo);
         if let Some(readme) = files::find_readme(repo) {
             self.open_file(&readme);
@@ -465,54 +472,106 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                                 view.active = Some(index);
                             }
                         }
-                        // The find box at the tab row's right end -- where
-                        // a file header lives, not a whole empty row of
-                        // its own (the blank corner that looked wrong).
+                        // The tab row's right end: the line count, and a
+                        // search icon; the find box itself appears only
+                        // while searching -- not as a permanent fixture
+                        // (the always-on box the user marked wrong). It
+                        // keeps clear of the right edge, not flush.
                         let active_name = view
                             .active_tab()
                             .map(|tab| tab.name.clone())
                             .unwrap_or_default();
-                        let active_lines = match view.active_tab().map(|tab| &tab.content) {
-                            Some(FileContent::Text { lines, .. }) => Some(lines.clone()),
+                        let active_text = match view.active_tab().map(|tab| &tab.content) {
+                            Some(FileContent::Text { lines, truncated }) => {
+                                Some((lines.clone(), *truncated))
+                            }
                             _ => None,
                         };
                         let is_md = {
                             let lower = active_name.to_lowercase();
                             lower.ends_with(".md") || lower.ends_with(".markdown")
                         };
-                        if let Some(lines) = active_lines.filter(|_| !is_md) {
+                        if let Some((lines, truncated)) = active_text {
                             ui.spacer();
-                            let submitted = ui
-                                .text_input(&mut view.search_file)
-                                .placeholder("在文件中查找")
-                                .small()
-                                .w(180.0)
-                                .submitted();
-                            if !view.search_file.is_empty() {
-                                let needle = view.search_file.to_lowercase();
-                                let matching: Vec<usize> = lines
-                                    .iter()
-                                    .enumerate()
-                                    .filter(|(_, line)| line.to_lowercase().contains(&needle))
-                                    .map(|(index, _)| index)
-                                    .collect();
-                                if submitted && !matching.is_empty() {
-                                    view.search_cursor = (view.search_cursor + 1) % matching.len();
-                                    view.pending_scroll = Some(matching[view.search_cursor]);
-                                }
-                                let position = if matching.is_empty() {
-                                    "0 行匹配".to_string()
-                                } else {
-                                    format!(
-                                        "{}/{} 行匹配",
-                                        view.search_cursor.min(matching.len() - 1) + 1,
-                                        matching.len()
-                                    )
-                                };
-                                ui.text(position).muted().text_sm();
-                            } else {
-                                view.search_cursor = 0;
+                            ui.text(format!("{} 行", lines.len())).muted().text_sm();
+                            if truncated {
+                                ui.badge("已截断").tone(cpui::Tone::Warning);
                             }
+                            if !is_md {
+                                if view.searching {
+                                    let input = ui
+                                        .text_input(&mut view.search_file)
+                                        .placeholder("在文件中查找")
+                                        .small()
+                                        .w(180.0);
+                                    let response = input.response();
+                                    let submitted = response.submitted();
+                                    // The frame the box opened: focus it,
+                                    // so typing starts in the box.
+                                    if view.focus_find {
+                                        view.focus_find = false;
+                                        ui.focus(&response);
+                                    }
+                                    if !view.search_file.is_empty() {
+                                        let needle = view.search_file.to_lowercase();
+                                        let matching: Vec<usize> = lines
+                                            .iter()
+                                            .enumerate()
+                                            .filter(|(_, line)| {
+                                                line.to_lowercase().contains(&needle)
+                                            })
+                                            .map(|(index, _)| index)
+                                            .collect();
+                                        if submitted && !matching.is_empty() {
+                                            view.search_cursor =
+                                                (view.search_cursor + 1) % matching.len();
+                                            view.pending_scroll =
+                                                Some(matching[view.search_cursor]);
+                                        }
+                                        let position = if matching.is_empty() {
+                                            "0 行匹配".to_string()
+                                        } else {
+                                            format!(
+                                                "{}/{} 行匹配",
+                                                view.search_cursor.min(matching.len() - 1) + 1,
+                                                matching.len()
+                                            )
+                                        };
+                                        ui.text(position).muted().text_sm();
+                                    } else {
+                                        view.search_cursor = 0;
+                                    }
+                                    if ui
+                                        .button("关闭查找")
+                                        .icon(IconName::Close)
+                                        .icon_only()
+                                        .ghost()
+                                        .small()
+                                        .tooltip("关闭查找")
+                                        .clicked()
+                                    {
+                                        view.searching = false;
+                                        view.search_file.clear();
+                                        view.search_cursor = 0;
+                                    }
+                                } else if ui
+                                    .button("查找")
+                                    .icon(IconName::Search)
+                                    .icon_only()
+                                    .ghost()
+                                    .small()
+                                    .tooltip("在文件中查找")
+                                    .clicked()
+                                {
+                                    view.searching = true;
+                                    view.focus_find = true;
+                                    view.search_file.clear();
+                                    view.search_cursor = 0;
+                                }
+                            }
+                            // Keeps the box (or the icon) clear of the
+                            // pane's right edge.
+                            ui.column().w(16.0);
                         }
                     });
                 }
@@ -531,7 +590,11 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                     }
                     Some(OpenTab {
                         name,
-                        content: FileContent::Text { lines, truncated },
+                        content:
+                            FileContent::Text {
+                                lines,
+                                truncated: _,
+                            },
                         ..
                     }) => {
                         // A README (or any markdown) renders, as GitHub's own
@@ -541,13 +604,6 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                             lower.ends_with(".md") || lower.ends_with(".markdown")
                         };
                         if is_markdown {
-                            ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                ui.text(name).font_semibold();
-                                if truncated {
-                                    ui.badge("已截断").tone(cpui::Tone::Warning);
-                                }
-                                ui.text(format!("{} 行", lines.len())).muted().text_sm();
-                            });
                             // A relative link in the README opens inside
                             // the app, as GitHub's own READMEs navigate.
                             let repo = view.repo.clone();
@@ -558,13 +614,6 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                             return;
                         }
                         let file_name = name.clone();
-                        ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            ui.text(name).font_semibold();
-                            if truncated {
-                                ui.badge("已截断").tone(cpui::Tone::Warning);
-                            }
-                            ui.text(format!("{} 行", lines.len())).muted().text_sm();
-                        });
                         // The preview's ground is the highlight theme's own
                         // paper, so the colours are read as they were tuned
                         // to be (R8).
@@ -1168,6 +1217,7 @@ mod ui_regression_tests {
         let mut view = FilesView::new();
         view.open(dir.path());
         view.open_file(&dir.path().join("src/main.rs"));
+        view.searching = true;
         view.search_file = "main".to_string();
 
         let mut ctx = Context::new(cpui::Theme::light());
@@ -1205,6 +1255,7 @@ mod find_and_new_file_tests {
         let mut view = FilesView::new();
         view.open(dir.path());
         view.open_file(&dir.path().join("src/main.rs"));
+        view.searching = true;
         view.search_file = "main".to_string();
         // Pretend Enter was pressed once: the cursor moves to the next
         // match (wrapping over the one matching line).
@@ -1318,6 +1369,97 @@ mod no_wrap_tests {
         assert!(
             x_after < x_before - 50.0,
             "the horizontal scroll must move the code: {x_before} -> {x_after}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod header_cleanup_tests {
+    use super::tests::host;
+    use super::FilesView;
+
+    /// The active file's name appears once in the content area (the tab):
+    /// the old file header row repeated it underneath.
+    #[test]
+    fn the_file_name_is_not_repeated_under_the_tab() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("context.ts"), "export const x = 1;\n").expect("write");
+        let mut view = FilesView::new();
+        view.open(dir.path());
+        view.open_file(&dir.path().join("context.ts"));
+        let (mut ctx, mut target, mut app) = host(view);
+        ctx.frame(&mut target, &mut app);
+
+        let named = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.bounds().is_some_and(|b| b.x0 > 300.0)
+                    && node.value().is_some_and(|v| v.contains("context.ts"))
+            })
+            .count();
+        assert_eq!(
+            named, 1,
+            "the name must appear once in the content area (the tab), found {named}"
+        );
+    }
+
+    /// The find box is not on screen until the search icon asks for it,
+    /// and once open it keeps clear of the right edge.
+    #[test]
+    fn the_find_box_opens_on_demand_and_keeps_off_the_edge() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.rs"), "let x = 1;\n").expect("write");
+        let mut view = FilesView::new();
+        view.open(dir.path());
+        view.open_file(&dir.path().join("a.rs"));
+        let (mut ctx, mut target, mut app) = host(view);
+        ctx.frame(&mut target, &mut app);
+
+        let find_text = |ctx: &cpui::Context| {
+            ctx.accessibility().nodes.iter().any(|(_, node)| {
+                node.label().is_some_and(|l| l.contains("在文件中查找"))
+                    || node.value().is_some_and(|v| v.contains("在文件中查找"))
+            })
+        };
+        assert!(
+            !find_text(&ctx),
+            "the find box must not be on screen until asked for"
+        );
+
+        // Ask for it: click the search icon.
+        let node = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("查找"))
+            .map(|(_, node)| node.clone())
+            .expect("the find icon is on screen");
+        let b = node.bounds().expect("bounds");
+        let at = ((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+        assert!(app.view.searching, "the search icon must open the find box");
+
+        ctx.frame(&mut target, &mut app);
+        let input = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == cpui::accesskit::Role::TextInput
+                    && node.bounds().is_some_and(|b| b.x0 > 300.0)
+            })
+            .map(|(_, node)| node.clone())
+            .expect("the find box must be on screen now");
+        let ib = input.bounds().expect("bounds");
+        assert!(
+            ib.x1 <= 1100.0 - 12.0,
+            "the find box must keep clear of the right edge: {ib:?}"
         );
     }
 }
