@@ -44,6 +44,9 @@ pub struct FilesView {
     /// The match the find is currently on, for Enter-to-next: an index
     /// into the matching lines, wrapping.
     search_cursor: usize,
+    /// The row the find asked to scroll to, set where the search box is
+    /// and consumed where the list is drawn.
+    pending_scroll: Option<usize>,
     /// The directory a new file is being made in, when the tree's context
     /// menu asked: the inline name row is open under the search box.
     new_file_in: Option<PathBuf>,
@@ -462,6 +465,55 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                                 view.active = Some(index);
                             }
                         }
+                        // The find box at the tab row's right end -- where
+                        // a file header lives, not a whole empty row of
+                        // its own (the blank corner that looked wrong).
+                        let active_name = view
+                            .active_tab()
+                            .map(|tab| tab.name.clone())
+                            .unwrap_or_default();
+                        let active_lines = match view.active_tab().map(|tab| &tab.content) {
+                            Some(FileContent::Text { lines, .. }) => Some(lines.clone()),
+                            _ => None,
+                        };
+                        let is_md = {
+                            let lower = active_name.to_lowercase();
+                            lower.ends_with(".md") || lower.ends_with(".markdown")
+                        };
+                        if let Some(lines) = active_lines.filter(|_| !is_md) {
+                            ui.spacer();
+                            let submitted = ui
+                                .text_input(&mut view.search_file)
+                                .placeholder("在文件中查找")
+                                .small()
+                                .w(180.0)
+                                .submitted();
+                            if !view.search_file.is_empty() {
+                                let needle = view.search_file.to_lowercase();
+                                let matching: Vec<usize> = lines
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, line)| line.to_lowercase().contains(&needle))
+                                    .map(|(index, _)| index)
+                                    .collect();
+                                if submitted && !matching.is_empty() {
+                                    view.search_cursor = (view.search_cursor + 1) % matching.len();
+                                    view.pending_scroll = Some(matching[view.search_cursor]);
+                                }
+                                let position = if matching.is_empty() {
+                                    "0 行匹配".to_string()
+                                } else {
+                                    format!(
+                                        "{}/{} 行匹配",
+                                        view.search_cursor.min(matching.len() - 1) + 1,
+                                        matching.len()
+                                    )
+                                };
+                                ui.text(position).muted().text_sm();
+                            } else {
+                                view.search_cursor = 0;
+                            }
+                        }
                     });
                 }
                 // The active file, or the invitation to pick one.
@@ -482,7 +534,6 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                         content: FileContent::Text { lines, truncated },
                         ..
                     }) => {
-                        let mut pending_scroll: Option<usize> = None;
                         // A README (or any markdown) renders, as GitHub's own
                         // page does; everything else is code, highlighted.
                         let is_markdown = {
@@ -513,42 +564,6 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                                 ui.badge("已截断").tone(cpui::Tone::Warning);
                             }
                             ui.text(format!("{} 行", lines.len())).muted().text_sm();
-                            ui.spacer();
-                            // The preview's own search, as an editor's
-                            // find: typed in, every match in the code is
-                            // marked as it is typed; Enter jumps to the
-                            // next matching line and scrolls it into view.
-                            let submitted = ui
-                                .text_input(&mut view.search_file)
-                                .placeholder("在文件中查找")
-                                .small()
-                                .w(180.0)
-                                .submitted();
-                            if !view.search_file.is_empty() {
-                                let needle = view.search_file.to_lowercase();
-                                let matching: Vec<usize> = lines
-                                    .iter()
-                                    .enumerate()
-                                    .filter(|(_, line)| line.to_lowercase().contains(&needle))
-                                    .map(|(index, _)| index)
-                                    .collect();
-                                if submitted && !matching.is_empty() {
-                                    view.search_cursor = (view.search_cursor + 1) % matching.len();
-                                    pending_scroll = Some(matching[view.search_cursor]);
-                                }
-                                let position = if matching.is_empty() {
-                                    "0 行匹配".to_string()
-                                } else {
-                                    format!(
-                                        "{}/{} 行匹配",
-                                        view.search_cursor.min(matching.len() - 1) + 1,
-                                        matching.len()
-                                    )
-                                };
-                                ui.text(position).muted().text_sm();
-                            } else {
-                                view.search_cursor = 0;
-                            }
                         });
                         // The preview's ground is the highlight theme's own
                         // paper, so the colours are read as they were tuned
@@ -576,80 +591,68 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                             })
                             .fold(0.0f32, f32::max);
                         let content_width = (columns * 7.8 + 70.0).max(300.0);
-                        ui.column()
+                        // The code pane scrolls both ways: vertically by
+                        // the wheel, horizontally when a line outruns the
+                        // pane -- both bars at the pane's own edges (the
+                        // vertical at the right, the horizontal at the
+                        // bottom), shown as soon as the content overflows
+                        // (Scrollbar::Auto). No wrap, no ellipsis: a long
+                        // line is read by scrolling to it.
+                        let pane = ui
+                            .scroll()
+                            .both_axes()
                             .w_fill()
                             .h_fill()
                             .rounded(theme.radius)
                             .bg(paper)
-                            .children(|ui| {
-                                // Horizontal scroll around the code column,
-                                // as an editor with wrap off: the column is
-                                // as wide as its widest line, and a line
-                                // longer than the pane scrolls sideways to
-                                // be read in full (no wrap, no ellipsis).
-                                ui.scroll().flex_row().w_fill().h_fill().children(|ui| {
-                                    ui.column().w(content_width).h_fill().children(|ui| {
-                                        let list = ui
-                                            .list(lines.len())
-                                            .row_height(ROW_HEIGHT)
-                                            .w(content_width)
-                                            .h_fill()
-                                            .show(|ui, index| {
-                                                // One line, highlighted:
-                                                // the runs are the
-                                                // theme's answer for this
-                                                // file's language, and
-                                                // the line number sits in
-                                                // the gutter as it does
-                                                // in an editor.
-                                                let highlighted = crate::highlight::line(
-                                                    &file_name, index, &lines,
-                                                );
-                                                ui.row()
-                                                    .w_fill()
-                                                    .h_fill()
-                                                    .gap(10)
-                                                    .items_center()
-                                                    .px(8)
-                                                    .children(|ui| {
-                                                        ui.text(format!("{:>5}", index + 1))
+                            .scrollbar(cpui::Scrollbar::Auto)
+                            .children_with_response(|ui| {
+                                ui.column().w(content_width).gap(0).children(|ui| {
+                                    for (index, _line) in lines.iter().enumerate() {
+                                        let highlighted =
+                                            crate::highlight::line(&file_name, index, &lines);
+                                        ui.row()
+                                            .w_fill()
+                                            .h(ROW_HEIGHT)
+                                            .gap(10)
+                                            .items_center()
+                                            .px(8)
+                                            .children(|ui| {
+                                                ui.text(format!("{:>5}", index + 1))
+                                                    .mono()
+                                                    .muted()
+                                                    .text_sm();
+                                                match highlighted {
+                                                    Some(styled) => {
+                                                        // Selectable (read
+                                                        // and copied from),
+                                                        // never wrapped.
+                                                        let search = view.search_file.clone();
+                                                        ui.rich_text::<()>(|t| {
+                                                            push_runs(
+                                                                t,
+                                                                styled.runs,
+                                                                &search,
+                                                                theme.selection,
+                                                            );
+                                                        })
+                                                        .truncate()
+                                                        .selectable();
+                                                    }
+                                                    None => {
+                                                        ui.text(lines[index].as_str())
                                                             .mono()
-                                                            .muted()
-                                                            .text_sm();
-                                                        match highlighted {
-                                                            Some(styled) => {
-                                                                // Selectable (the
-                                                                // preview is read
-                                                                // and copied from),
-                                                                // and never wrapped.
-                                                                let search =
-                                                                    view.search_file.clone();
-                                                                ui.rich_text::<()>(|t| {
-                                                                    push_runs(
-                                                                        t,
-                                                                        styled.runs,
-                                                                        &search,
-                                                                        theme.selection,
-                                                                    );
-                                                                })
-                                                                .truncate()
-                                                                .selectable();
-                                                            }
-                                                            None => {
-                                                                ui.text(lines[index].as_str())
-                                                                    .mono()
-                                                                    .text_sm()
-                                                                    .truncate();
-                                                            }
-                                                        }
-                                                    });
+                                                            .text_sm()
+                                                            .truncate();
+                                                    }
+                                                }
                                             });
-                                        if let Some(row) = pending_scroll {
-                                            ui.scroll_to_row(&list, row);
-                                        }
-                                    });
+                                    }
                                 });
                             });
+                        if let Some(row) = view.pending_scroll.take() {
+                            ui.set_scroll_offset(&pane.1, row as f32 * ROW_HEIGHT);
+                        }
                     }
                 }
             });
@@ -1303,9 +1306,13 @@ mod no_wrap_tests {
         );
 
         // Scroll sideways: the code moves left (the content is wider than
-        // the pane and the horizontal scroll reaches it).
+        // the pane and the horizontal scroll reaches it). One frame
+        // registers the scroll area, the next applies the offset.
         ctx.input.pointer = Some((600.0, 300.0));
         ctx.input.scroll_x = 300.0;
+        ctx.frame(&mut target, &mut app);
+        ctx.input.scroll_x = 0.0;
+        ctx.frame(&mut target, &mut app);
         ctx.frame(&mut target, &mut app);
         let x_after = line_x(&ctx);
         assert!(
