@@ -38,6 +38,9 @@ pub struct FilesView {
     /// What the tree's search box holds: the tree shows the files whose
     /// names contain it (and the directories on their way there).
     pub search: String,
+    /// What the preview's search box holds: matching text in the code
+    /// preview is marked, as an editor's find marks it.
+    pub search_file: String,
     /// The repository's git status, as `git status --porcelain` answered:
     /// each changed path and its two-letter state. Read once when the
     /// repository opens -- a tree that re-ran git every frame would be a
@@ -84,6 +87,7 @@ impl FilesView {
         self.tabs.clear();
         self.active = None;
         self.search.clear();
+        self.search_file.clear();
         self.git_status = git_status(repo);
         if let Some(readme) = files::find_readme(repo) {
             self.open_file(&readme);
@@ -263,7 +267,13 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                             } else {
                                 cpui::Color::hex(0).alpha(0.0)
                             })
-                            .hover(|s| if !selected { s.bg(theme.muted) } else { s })
+                            .hover(|s| {
+                                if !selected {
+                                    s.bg(crate::theme::hover_row())
+                                } else {
+                                    s
+                                }
+                            })
                             .children_with_response(|ui| {
                                 ui.column().w(row.depth as f32 * INDENT);
                                 // The icon, by what the file is: a Rust file
@@ -347,6 +357,7 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                                 (index, tab.name.clone(), view.active == Some(index))
                             })
                             .collect();
+                        let mut closed_this_frame = false;
                         for (index, name, active) in tabs {
                             let ground = if active {
                                 theme.surface
@@ -361,7 +372,13 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                                 .py(4)
                                 .rounded(theme.radius)
                                 .bg(ground)
-                                .hover(|s| if active { s } else { s.bg(theme.secondary) })
+                                .hover(|s| {
+                                    if active {
+                                        s
+                                    } else {
+                                        s.bg(crate::theme::hover_row())
+                                    }
+                                })
                                 .children_with_response(|ui| {
                                     ui.icon(crate::file_icons::file_icon(&name));
                                     ui.text(name.clone()).text_sm();
@@ -375,9 +392,13 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                                         .clicked()
                                     {
                                         view.close_tab(index);
+                                        closed_this_frame = true;
                                     }
                                 });
-                            if tab.1.clicked() && view.active != Some(index) {
+                            // A click that closed a tab must not also select
+                            // its (now shifted) index -- close_tab already
+                            // picked the neighbour (R8).
+                            if !closed_this_frame && tab.1.clicked() && view.active != Some(index) {
                                 view.active = Some(index);
                             }
                         }
@@ -425,6 +446,22 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                                 ui.badge("已截断").tone(cpui::Tone::Warning);
                             }
                             ui.text(format!("{} 行", lines.len())).muted().text_sm();
+                            ui.spacer();
+                            // The preview's own search, as an editor's
+                            // find: typed in, every match in the code is
+                            // marked as it is typed.
+                            ui.text_input(&mut view.search_file)
+                                .placeholder("在文件中查找")
+                                .small()
+                                .w(180.0);
+                            if !view.search_file.is_empty() {
+                                let needle = view.search_file.to_lowercase();
+                                let count = lines
+                                    .iter()
+                                    .filter(|line| line.to_lowercase().contains(&needle))
+                                    .count();
+                                ui.text(format!("{count} 行匹配")).muted().text_sm();
+                            }
                         });
                         // The preview's ground is the highlight theme's own
                         // paper, so the colours are read as they were tuned
@@ -461,13 +498,20 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                                                     .text_sm();
                                                 match highlighted {
                                                     Some(styled) => {
+                                                        // Selectable, as an
+                                                        // editor's text is:
+                                                        // the preview is read
+                                                        // and copied from.
+                                                        let search = view.search_file.clone();
                                                         ui.rich_text::<()>(|t| {
-                                                            for (text, colour) in styled.runs {
-                                                                t.text(text)
-                                                                    .text_color(colour)
-                                                                    .mono();
-                                                            }
-                                                        });
+                                                            push_runs(
+                                                                t,
+                                                                styled.runs,
+                                                                &search,
+                                                                theme.selection,
+                                                            );
+                                                        })
+                                                        .selectable();
                                                     }
                                                     None => {
                                                         ui.text(lines[index].as_str())
@@ -486,6 +530,53 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
     });
 
     signal
+}
+
+/// Pushes a line's highlighted runs into the rich text, marking every
+/// occurrence of `search` with `mark` -- the editor's own find, on the
+/// preview: the matching text keeps its syntax colour and gains the
+/// selection's ground, so it reads as found without stopping being code.
+fn push_runs(
+    t: &mut cpui::RichTextUi<'_, '_, ()>,
+    runs: Vec<(String, cpui::Color)>,
+    search: &str,
+    mark: cpui::Color,
+) {
+    if search.is_empty() {
+        for (text, colour) in runs {
+            t.text(text).text_color(colour).mono();
+        }
+        return;
+    }
+    let needle = search.to_lowercase();
+    for (text, colour) in runs {
+        let lower = text.to_lowercase();
+        // Byte offsets stay aligned while the lowercase keeps the byte
+        // length (ASCII, the common case); any mismatch falls back to
+        // the run unmarked rather than cutting a character in half.
+        if lower.len() != text.len() {
+            t.text(text).text_color(colour).mono();
+            continue;
+        }
+        let mut at = 0;
+        while let Some(found) = lower[at..].find(&needle) {
+            let start = at + found;
+            let end = start + needle.len();
+            if start > at {
+                t.text(text[at..start].to_string())
+                    .text_color(colour)
+                    .mono();
+            }
+            t.text(text[start..end].to_string())
+                .text_color(colour)
+                .mono()
+                .bg(mark);
+            at = end;
+        }
+        if at < text.len() {
+            t.text(text[at..].to_string()).text_color(colour).mono();
+        }
+    }
 }
 
 /// The two tabs of an open repository, the same in every header that shows
@@ -826,5 +917,147 @@ mod tab_tests {
         view.open_file(&dir.path().join("src/main.rs"));
         assert_eq!(view.tabs.len(), 1, "no duplicate tab");
         assert_eq!(view.active, Some(0), "its tab comes forward");
+    }
+}
+
+#[cfg(test)]
+mod ui_regression_tests {
+    use super::tests::{host, repo};
+    use super::FilesView;
+    use cpui::{Context, Offscreen};
+
+    /// The tree row's hover is visible: the same colour the repository
+    /// sidebar's rows hover with, clearly darker than the ground -- the
+    /// framework's own default (muted) was 6% off the background and
+    /// invisible (the bug this pins).
+    #[test]
+    fn the_tree_hover_is_visible() {
+        let dir = repo();
+        let mut view = FilesView::new();
+        view.open(dir.path());
+        let (mut ctx, mut target, mut app) = host(view);
+        ctx.frame(&mut target, &mut app);
+
+        // Hover the README row (second row of the tree: after the search box).
+        // A non-selected tree row (x < TREE_WIDTH): the README is the
+        // active tab's row and paints the selection colour, so the hover
+        // is read on `src` -- a row that is hovered only.
+        let node = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.bounds().is_some_and(|b| b.x0 < 300.0)
+                    && (node.label().is_some_and(|l| l == "src")
+                        || node.value().is_some_and(|v| v == "src"))
+            })
+            .map(|(_, node)| node.clone())
+            .expect("the src tree row is on screen");
+        let bounds = node.bounds().expect("the row has bounds");
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        // The hover is a transition: drive the clock explicitly (the
+        // offscreen frames run in microseconds of wall time, so an
+        // unscheduled clock never finishes it).
+        let start = std::time::Instant::now();
+        for step in 0..30 {
+            ctx.input.time = Some(start + std::time::Duration::from_millis(step * 16));
+            ctx.frame(&mut target, &mut app);
+        }
+        let snapshot = target.snapshot();
+        let hover = crate::theme::hover_row();
+        let want = (a(hover.a) << 24) | (a(hover.r) << 16) | (a(hover.g) << 8) | a(hover.b);
+        let painted = (0..720)
+            .flat_map(|y| (0..320).map(move |x| (x, y)))
+            .any(|(x, y)| snapshot.pixels[(y * 1100 + x) as usize] == want);
+        assert!(
+            painted,
+            "the hovered tree row must paint the visible hover colour"
+        );
+
+        fn a(v: f32) -> u32 {
+            (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32
+        }
+    }
+
+    /// The tab click switches the preview: open two files, both tabs are
+    /// on screen, clicking the first brings it back.
+    #[test]
+    fn the_tab_click_switches() {
+        let dir = repo();
+        let mut view = FilesView::new();
+        view.open(dir.path());
+        view.open_file(&dir.path().join("src/main.rs"));
+        assert_eq!(view.active, Some(1), "the second opened file is active");
+
+        let mut ctx = Context::new(cpui::Theme::light());
+        let mut target = Offscreen::new(1100.0, 720.0, 1.0).expect("an offscreen target");
+        let mut app = super::tests::Host {
+            view,
+            tab: super::RepoTab::Files,
+        };
+        ctx.frame(&mut target, &mut app);
+
+        // The first tab (README.md): click it.
+        let node = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.label().is_some_and(|l| l.contains("README.md"))
+                    || node.value().is_some_and(|v| v.contains("README.md"))
+            })
+            .map(|(_, node)| node.clone())
+            .expect("the README tab is on screen");
+        let bounds = node.bounds().expect("the tab has bounds");
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+
+        assert_eq!(
+            app.view.active,
+            Some(0),
+            "clicking the README tab switches to it"
+        );
+    }
+
+    /// The preview's search marks the matches: the count line appears in
+    /// the header, and the frame draws without panicking.
+    #[test]
+    fn the_preview_search_counts_the_matches() {
+        let dir = repo();
+        let mut view = FilesView::new();
+        view.open(dir.path());
+        view.open_file(&dir.path().join("src/main.rs"));
+        view.search_file = "main".to_string();
+
+        let mut ctx = Context::new(cpui::Theme::light());
+        let mut target = Offscreen::new(1100.0, 720.0, 1.0).expect("an offscreen target");
+        let mut app = super::tests::Host {
+            view,
+            tab: super::RepoTab::Files,
+        };
+        ctx.frame(&mut target, &mut app);
+
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains("行匹配"),
+            "the match count must be on screen: {text}"
+        );
     }
 }

@@ -24,10 +24,6 @@ use crate::repos_view::{self, ReposView};
 use crate::theme;
 use crate::widgets;
 
-/// The sidebar row's hover colour: darker than the sidebar's own ground,
-/// visible beside the white cards. See the row it paints.
-const HOVER_ROW: cpui::Color = cpui::Color::hex(0xdfe2e7);
-
 /// The app's state.
 ///
 /// Everything the interface shows is derived from this, so a frame can be
@@ -497,7 +493,7 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                             .py(6)
                             .rounded(theme.radius)
                             .bg(ground)
-                            .hover(|s| s.bg(HOVER_ROW))
+                            .hover(|s| s.bg(theme::hover_row()))
                             .children_with_response(|ui| {
                                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                                     ui.icon(IconName::FileGit)
@@ -1238,7 +1234,8 @@ mod hover_and_marks {
         let theme = theme::kova();
         // The hover colour must differ from both grounds it can sit on.
         let ground_row = theme.muted;
-        let (r1, g1, b1) = (HOVER_ROW.r, HOVER_ROW.g, HOVER_ROW.b);
+        let hover = theme::hover_row();
+        let (r1, g1, b1) = (hover.r, hover.g, hover.b);
         let (r2, g2, b2) = (ground_row.r, ground_row.g, ground_row.b);
         let distance = ((r1 - r2) + (g1 - g2) + (b1 - b2)).abs();
         assert!(

@@ -58,7 +58,12 @@ fn cache() -> &'static Mutex<Cache> {
     CACHE.get_or_init(|| {
         Mutex::new(Cache {
             syntaxes: two_face::syntax::extra_newlines(),
-            theme: syntect::highlighting::ThemeSet::load_defaults().themes["InspiredGitHub"]
+            // GitHub's own: keywords red, strings blue, functions purple,
+            // comments grey -- the richness a code preview needs, where
+            // InspiredGitHub's low-saturation scheme made half the tokens
+            // read alike (two-face carries it; bat uses it too).
+            theme: two_face::theme::extra()
+                .get(two_face::theme::EmbeddedThemeName::Github)
                 .clone(),
             lines: HashMap::new(),
         })
@@ -105,6 +110,25 @@ fn syntax_for(file_name: &str) -> SyntaxReference {
         .unwrap_or_else(|| cache.syntaxes.find_syntax_plain_text().clone())
 }
 
+/// A cheap digest of a file's lines: its length and a sample of lines
+/// from the top, middle and bottom. Enough to tell two files apart
+/// without hashing megabytes per requested line.
+fn text_digest(lines: &[String]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    lines.len().hash(&mut hasher);
+    if let Some(first) = lines.first() {
+        first.hash(&mut hasher);
+    }
+    if let Some(last) = lines.last() {
+        last.hash(&mut hasher);
+    }
+    if lines.len() > 2 {
+        lines[lines.len() / 2].hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 /// Highlights `line` of `file_name`, or returns `None` when it is not
 /// worth colouring (the file's language is plain text).
 ///
@@ -117,7 +141,11 @@ pub fn line(file_name: &str, index: usize, lines: &[String]) -> Option<StyledLin
     if lines.is_empty() || index >= lines.len() {
         return None;
     }
-    let key = (file_name.to_string(), index);
+    // The key carries a digest of the file's text as well as its name:
+    // two files with the same name in different directories would
+    // otherwise share cached lines -- one file's colours on another
+    // (R8, the bug this replaces).
+    let key = (format!("{file_name}#{:x}", text_digest(lines)), index);
 
     // The cached answer, if this line was asked for before. The lock is
     // held for the lookup and released before any highlighting happens:
@@ -163,7 +191,7 @@ pub fn line(file_name: &str, index: usize, lines: &[String]) -> Option<StyledLin
     for (at, styled) in highlighted.into_iter().enumerate() {
         cache
             .lines
-            .entry((file_name.to_string(), at))
+            .entry((format!("{file_name}#{:x}", text_digest(lines)), at))
             .or_insert(styled);
     }
     cache.lines.get(&key).cloned()

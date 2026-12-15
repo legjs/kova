@@ -28,6 +28,13 @@ pub const LANE_PALETTE: [u32; 8] = [
 /// than an identity (R8). Orange is left out too: it is the warning colour.
 const ACCOUNT_PALETTE: [u32; 6] = [0x5e9a92, 0x8f7ab8, 0xc07a8c, 0x7da05f, 0xa05a78, 0x7d94b8];
 
+/// The row hover colour: darker than the sidebar's own ground, visible
+/// beside the white cards. One function, so every list that hovers a row
+/// hovers it the same visible way (R8).
+pub fn hover_row() -> Color {
+    Color::hex(0xdfe2e7)
+}
+
 /// The stable colour of the account called `name`.
 ///
 /// The name is hashed rather than indexed, so a colour survives reordering
