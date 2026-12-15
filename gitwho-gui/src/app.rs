@@ -255,11 +255,16 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
         // strip, where the default 32px ones overflowed it and sat low
         // (the misalignment this replaces, caught by the test below).
         // The bar's visual height is the background below the row.
+        // The toolbar buttons are the default 32px (readable icons); the
+        // row is as tall as they are and shifted up by 2px, so their
+        // centre lands on the lights' centre (insets.height / 2, 14px)
+        // -- the same line, readable size (R8).
         let strip = bar.height.max(28.0);
         ui.column().w_fill().h(45.0).bg(theme.muted).children(|ui| {
             ui.row()
                 .w_fill()
-                .h(strip)
+                .h(32.0)
+                .offset(0.0, (strip - 32.0) / 2.0)
                 .pl(bar.left + 8.0)
                 .pr(6)
                 .gap(4)
@@ -278,7 +283,6 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                         })
                         .icon_only()
                         .ghost()
-                        .small()
                         .tooltip(if app.nav_collapsed {
                             "展开侧栏"
                         } else {
@@ -296,7 +300,6 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                         .icon(IconName::Heart)
                         .icon_only()
                         .ghost()
-                        .small()
                         .tooltip("诊断接线")
                         .response();
                     if doctor.clicked() && app.doctor.state.is_none() {
@@ -370,8 +373,6 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                         }
                     });
 
-                    ui.text("kova").font_semibold();
-
                     ui.spacer();
 
                     // The refresh: the listing is the sidebar's content, so its
@@ -381,7 +382,6 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                         .icon(IconName::Refresh)
                         .icon_only()
                         .ghost()
-                        .small()
                         .tooltip("刷新仓库列表")
                         .clicked()
                     {
@@ -414,41 +414,25 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
         .h_fill()
         .bg(theme.muted)
         .children(|ui| {
-            // The search and the filter, at the top: the list is the
-            // sidebar, so the ways of narrowing it are the first things
-            // in it.
-            ui.row().px(8).gap(4).children(|ui| {
+            // The search and the visibility filter, at the top: the list
+            // is the sidebar, so the ways of narrowing it are the first
+            // things in it. The filter choices are all spelled out --
+            // three visible options, not an icon whose meaning the user
+            // has to guess (the mystery icon the user marked wrong).
+            ui.row().px(8).children(|ui| {
                 ui.text_input(&mut app.repos.search)
                     .placeholder("搜索仓库")
                     .small()
                     .w_fill();
-                // The visibility filter, as a filter icon's menu: the
-                // sidebar has no room for a segmented control, and the
-                // icon says what it is once learned.
-                let filter = ui
-                    .button("筛选")
-                    .icon(IconName::Filter)
-                    .icon_only()
-                    .outline()
+            });
+            ui.row().w_fill().px(8).children(|ui| {
+                ui.segmented(&mut app.repos.filter)
                     .small()
-                    .tooltip("筛选可见性")
-                    .response();
-                let current = app.repos.filter;
-                ui.dropdown_menu(&filter).children(|ui| {
-                    for (choice, label) in [
-                        (repos_view::RepoFilter::All, "全部"),
-                        (repos_view::RepoFilter::Private, "仅私有"),
-                        (repos_view::RepoFilter::Public, "仅公开"),
-                    ] {
-                        let mut item = ui.menu_item(label);
-                        if current == choice {
-                            item = item.icon(IconName::Check);
-                        }
-                        if item.clicked() {
-                            app.repos.filter = choice;
-                        }
-                    }
-                });
+                    .children(|group| {
+                        group.item(repos_view::RepoFilter::All, "全部");
+                        group.item(repos_view::RepoFilter::Private, "仅私有");
+                        group.item(repos_view::RepoFilter::Public, "仅公开");
+                    });
             });
 
             // The list, scrolling: the repositories in the shared order
@@ -1500,5 +1484,110 @@ mod sidebar_order {
             archived: false,
             local_path: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod toolbar_sidebar_tests {
+    use super::*;
+    use cpui::{Context, Offscreen};
+
+    fn two_accounts() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("accounts.toml");
+        std::fs::write(
+            &path,
+            "[defaults]\naccount = \"Acme\"\n\n[[accounts]]\nname = \"Acme\"\nprovider = \"github\"\nlogin = \"acme-user\"\nemail = \"acme@example.com\"\nmatch = [\"github.com/acme/**\"]\n",
+        )
+        .expect("write");
+        (dir, path)
+    }
+
+    /// The toolbar icons are the readable default size (32px, not the
+    /// 24px small ones the user marked as too small), and the app's name
+    /// is not on the bar any more.
+    #[test]
+    fn the_toolbar_icons_are_big_and_unnamed() {
+        let (_dir, path) = two_accounts();
+        let mut ctx = Context::new(theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        ctx.frame(&mut target, &mut app);
+
+        let node = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("切换侧栏"))
+            .map(|(_, node)| node.clone())
+            .expect("the fold is on screen");
+        let h = node
+            .bounds()
+            .map(|b| b.y1 - b.y0)
+            .expect("the fold has bounds");
+        assert!(
+            h >= 30.0,
+            "the toolbar icons must be the readable size, got {h}px"
+        );
+
+        assert!(
+            !ctx.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.value() == Some("kova") || node.label() == Some("kova")),
+            "the app name must not be shown on the bar"
+        );
+    }
+
+    /// The visibility filter is spelled out: all three choices visible,
+    /// no mystery icon; clicking one applies it.
+    #[test]
+    fn the_sidebar_filter_shows_all_choices() {
+        let (_dir, path) = two_accounts();
+        let mut ctx = Context::new(theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        ctx.frame(&mut target, &mut app);
+
+        let text = |ctx: &Context| {
+            ctx.accessibility()
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.value().or(node.label()))
+                .collect::<Vec<_>>()
+                .join(" | ")
+        };
+        let t = text(&ctx);
+        for choice in ["全部", "仅私有", "仅公开"] {
+            assert!(t.contains(choice), "the filter must show {choice}: {t}");
+        }
+        assert!(
+            !ctx.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, node)| node.tooltip() == Some("筛选可见性")),
+            "no filter icon menu any more"
+        );
+
+        // Click 仅私有: the filter takes it.
+        let node = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("仅私有") || node.value() == Some("仅私有"))
+            .map(|(_, node)| node.clone())
+            .expect("the 仅私有 option is on screen");
+        let b = node.bounds().expect("bounds");
+        let at = ((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(
+            app.repos.filter,
+            repos_view::RepoFilter::Private,
+            "clicking 仅私有 must apply it"
+        );
     }
 }
