@@ -1079,12 +1079,39 @@ mod snapshot_tests {
         ctx.frame(&mut target, &mut app);
         write_bmp("/tmp/kova-snap-main.bmp", &target);
 
-        // A repository open on the right.
+        // A repository open on the right, and a code file previewed.
         if let Some(group) = app.repos.state.groups.first() {
             if let Some(repo) = group.repos.iter().find_map(|repo| repo.local_path.clone()) {
                 app.files.open(&repo);
                 ctx.frame(&mut target, &mut app);
                 write_bmp("/tmp/kova-snap-repo.bmp", &target);
+                // A python file in the repository, if there is one.
+                let py = std::fs::read_dir(&repo).ok().and_then(|entries| {
+                    entries
+                        .flatten()
+                        .map(|e| e.path())
+                        .find(|p| p.extension().is_some_and(|e| e == "py"))
+                });
+                if let Some(py) = py {
+                    app.files.open_file_for_test(&py);
+                    ctx.frame(&mut target, &mut app);
+                    let snapshot = target.snapshot();
+                    let sat = snapshot
+                        .pixels
+                        .iter()
+                        .filter(|p| {
+                            let (r, g, b) = (
+                                ((**p >> 16) & 0xff) as i32,
+                                ((**p >> 8) & 0xff) as i32,
+                                (**p & 0xff) as i32,
+                            );
+                            (r - g).abs() > 40 || (g - b).abs() > 40 || (r - b).abs() > 40
+                        })
+                        .count();
+                    println!("app-wide preview saturated pixels: {sat}");
+                    assert!(sat > 0, "the whole app must show a highlighted preview");
+                    write_bmp("/tmp/kova-snap-code.bmp", &target);
+                }
             }
         }
     }

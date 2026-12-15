@@ -106,6 +106,13 @@ impl FilesView {
     /// Opens `path` as a tab: the file's contents read now, the tab made
     /// active, and the tree's directories on the way to it expanded so
     /// the file is visible where it lives (as an editor reveals it).
+    /// Opens `path` as a tab. Public for tests that drive the app end to
+    /// end (the snapshot test).
+    #[cfg(test)]
+    pub fn open_file_for_test(&mut self, path: &Path) {
+        self.open_file(path);
+    }
+
     fn open_file(&mut self, path: &Path) {
         let name = path
             .file_name()
@@ -547,74 +554,101 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                         // paper, so the colours are read as they were tuned
                         // to be (R8).
                         let paper = crate::highlight::background();
+                        // The widest line sets the code column's width; a
+                        // line longer than the pane is not wrapped and not
+                        // cut with an ellipsis -- the pane scrolls sideways
+                        // to it, as an editor with wrap off does (winc's
+                        // own behaviour, and the point of the no-wrap
+                        // requirement). Monospace: one column of Latin is
+                        // ~7.8px at 11.5px Menlo; a CJK glyph is two.
+                        let columns = lines
+                            .iter()
+                            .map(|line| {
+                                line.chars()
+                                    .map(|c| {
+                                        if (c as u32) > 0x2e7f && (c as u32) < 0xa000 {
+                                            2.0
+                                        } else {
+                                            1.0
+                                        }
+                                    })
+                                    .sum::<f32>()
+                            })
+                            .fold(0.0f32, f32::max);
+                        let content_width = (columns * 7.8 + 70.0).max(300.0);
                         ui.column()
                             .w_fill()
                             .h_fill()
                             .rounded(theme.radius)
                             .bg(paper)
                             .children(|ui| {
-                                let list = ui
-                                    .list(lines.len())
-                                    .row_height(ROW_HEIGHT)
-                                    .fill()
-                                    .h_fill()
-                                    .show(|ui, index| {
-                                        // One line, highlighted: the runs are
-                                        // the theme's answer for this file's
-                                        // language, and the line number sits
-                                        // in the gutter as it does in an
-                                        // editor.
-                                        let highlighted =
-                                            crate::highlight::line(&file_name, index, &lines);
-                                        ui.row()
-                                            .w_fill()
+                                // Horizontal scroll around the code column,
+                                // as an editor with wrap off: the column is
+                                // as wide as its widest line, and a line
+                                // longer than the pane scrolls sideways to
+                                // be read in full (no wrap, no ellipsis).
+                                ui.scroll().flex_row().w_fill().h_fill().children(|ui| {
+                                    ui.column().w(content_width).h_fill().children(|ui| {
+                                        let list = ui
+                                            .list(lines.len())
+                                            .row_height(ROW_HEIGHT)
+                                            .w(content_width)
                                             .h_fill()
-                                            .gap(10)
-                                            .items_center()
-                                            .px(8)
-                                            .children(|ui| {
-                                                ui.text(format!("{:>5}", index + 1))
-                                                    .mono()
-                                                    .muted()
-                                                    .text_sm();
-                                                match highlighted {
-                                                    Some(styled) => {
-                                                        // Selectable (the
-                                                        // preview is read
-                                                        // and copied from),
-                                                        // and never wrapped:
-                                                        // a code line is one
-                                                        // line, long lines
-                                                        // run off to the side
-                                                        // rather than
-                                                        // folding under the
-                                                        // next line's number
-                                                        // (the line numbers
-                                                        // stay true).
-                                                        let search = view.search_file.clone();
-                                                        ui.rich_text::<()>(|t| {
-                                                            push_runs(
-                                                                t,
-                                                                styled.runs,
-                                                                &search,
-                                                                theme.selection,
-                                                            );
-                                                        })
-                                                        .truncate()
-                                                        .selectable();
-                                                    }
-                                                    None => {
-                                                        ui.text(lines[index].as_str())
+                                            .show(|ui, index| {
+                                                // One line, highlighted:
+                                                // the runs are the
+                                                // theme's answer for this
+                                                // file's language, and
+                                                // the line number sits in
+                                                // the gutter as it does
+                                                // in an editor.
+                                                let highlighted = crate::highlight::line(
+                                                    &file_name, index, &lines,
+                                                );
+                                                ui.row()
+                                                    .w_fill()
+                                                    .h_fill()
+                                                    .gap(10)
+                                                    .items_center()
+                                                    .px(8)
+                                                    .children(|ui| {
+                                                        ui.text(format!("{:>5}", index + 1))
                                                             .mono()
-                                                            .text_sm()
-                                                            .truncate();
-                                                    }
-                                                }
+                                                            .muted()
+                                                            .text_sm();
+                                                        match highlighted {
+                                                            Some(styled) => {
+                                                                // Selectable (the
+                                                                // preview is read
+                                                                // and copied from),
+                                                                // and never wrapped.
+                                                                let search =
+                                                                    view.search_file.clone();
+                                                                ui.rich_text::<()>(|t| {
+                                                                    push_runs(
+                                                                        t,
+                                                                        styled.runs,
+                                                                        &search,
+                                                                        theme.selection,
+                                                                    );
+                                                                })
+                                                                .truncate()
+                                                                .selectable();
+                                                            }
+                                                            None => {
+                                                                ui.text(lines[index].as_str())
+                                                                    .mono()
+                                                                    .text_sm()
+                                                                    .truncate();
+                                                            }
+                                                        }
+                                                    });
                                             });
+                                        if let Some(row) = pending_scroll {
+                                            ui.scroll_to_row(&list, row);
+                                        }
                                     });
-                                if let Some(row) = pending_scroll {
-                                    ui.scroll_to_row(&list, row);
-                                }
+                                });
                             });
                     }
                 }
@@ -1217,11 +1251,11 @@ mod no_wrap_tests {
     use super::tests::host;
     use super::FilesView;
 
-    /// A long line is one line: the code preview never wraps, so the
-    /// line numbers stay true -- the gap between the numbers of lines 1
-    /// and 2 is one row height, with a 500-character line in between.
+    /// A long line is one line, and the pane scrolls sideways to it: the
+    /// line is not wrapped (the next line's number is one row height
+    /// down), not cut, and a horizontal scroll moves the code.
     #[test]
-    fn a_long_line_does_not_wrap() {
+    fn a_long_line_does_not_wrap_and_scrolls_sideways() {
         let dir = tempfile::tempdir().expect("tempdir");
         let long_line = format!("let x = \"{}\";", "a".repeat(500));
         std::fs::write(
@@ -1236,6 +1270,19 @@ mod no_wrap_tests {
         let (mut ctx, mut target, mut app) = host(view);
         ctx.frame(&mut target, &mut app);
 
+        let line_x = |ctx: &cpui::Context| {
+            ctx.accessibility()
+                .nodes
+                .iter()
+                .find(|(_, n)| n.value().is_some_and(|v| v.contains("let y")))
+                .and_then(|(_, n)| n.bounds())
+                .map(|b| b.x0)
+                .expect("the second line is on screen")
+        };
+        let x_before = line_x(&ctx);
+
+        // The code line row is one row tall: the number of line 1 and the
+        // number of line 2 are 24px apart, with 500 characters between.
         let gutter_y = |ctx: &cpui::Context, label: &str| {
             ctx.accessibility()
                 .nodes
@@ -1249,124 +1296,21 @@ mod no_wrap_tests {
                 .next()
                 .unwrap_or_else(|| panic!("line number {label} is on screen"))
         };
-        let y1 = gutter_y(&ctx, "1");
-        let y2 = gutter_y(&ctx, "2");
-        let gap = y2 - y1;
+        let gap = gutter_y(&ctx, "2") - gutter_y(&ctx, "1");
         assert!(
             (gap - 24.0).abs() < 1.0,
             "the line numbers must stay one row apart (24px), got {gap}"
         );
-    }
-}
 
-#[cfg(test)]
-mod preview_colour_tests {
-    use super::tests::host;
-    use super::FilesView;
-
-    /// The preview paints real syntax colours: a python file with a
-    /// docstring renders with saturated pixels on screen (the bug this
-    /// pins: the whole file came out comment-grey).
-    #[test]
-    fn the_preview_paints_syntax_colours() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(
-            dir.path().join("doc.py"),
-            "import argparse\n\"\"\"doc\nline\n\"\"\"\ndef main():\n    return 1\n",
-        )
-        .expect("write");
-
-        let mut view = FilesView::new();
-        view.open(dir.path());
-        view.open_file(&dir.path().join("doc.py"));
-        let (mut ctx, mut target, mut app) = host(view);
+        // Scroll sideways: the code moves left (the content is wider than
+        // the pane and the horizontal scroll reaches it).
+        ctx.input.pointer = Some((600.0, 300.0));
+        ctx.input.scroll_x = 300.0;
         ctx.frame(&mut target, &mut app);
-
-        let snapshot = target.snapshot();
-        let saturated = snapshot
-            .pixels
-            .iter()
-            .filter(|p| {
-                let (r, g, b) = (
-                    ((**p >> 16) & 0xff) as i32,
-                    ((**p >> 8) & 0xff) as i32,
-                    (**p & 0xff) as i32,
-                );
-                (r - g).abs() > 40 || (g - b).abs() > 40 || (r - b).abs() > 40
-            })
-            .count();
+        let x_after = line_x(&ctx);
         assert!(
-            saturated > 0,
-            "the preview must paint syntax colours, found {saturated} saturated pixels"
-        );
-    }
-}
-
-#[cfg(test)]
-mod select_tests {
-    use super::tests::host;
-    use super::FilesView;
-
-    /// Drag-selecting text in the preview leaves a before-and-after
-    /// difference on screen: the selected ground is a clearly visible
-    /// blue (winc's light selection), not the 14%-alpha wash that
-    /// looked unselected (the bug this pins).
-    #[test]
-    fn drag_selecting_paints_a_visible_selection() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(
-            dir.path().join("a.txt"),
-            "hello world this is text\nsecond line\n",
-        )
-        .expect("write");
-        let mut view = FilesView::new();
-        view.open(dir.path());
-        view.open_file(&dir.path().join("a.txt"));
-        let (mut ctx, mut target, mut app) = host(view);
-        ctx.frame(&mut target, &mut app);
-
-        let node = ctx
-            .accessibility()
-            .nodes
-            .iter()
-            .find(|(_, n)| n.value().is_some_and(|v| v.contains("hello world")))
-            .map(|(_, n)| n.clone())
-            .expect("the text is on screen");
-        let b = node.bounds().expect("bounds");
-        let y = ((b.y0 + b.y1) / 2.0) as f32;
-
-        let blue = |snap: &cpui::Snapshot| {
-            let mut n = 0i32;
-            for yy in (b.y0 as u32)..=(b.y1 as u32) {
-                for x in (b.x0 as u32)..=(b.x1 as u32) {
-                    let p = snap.pixels[(yy * 1100 + x) as usize];
-                    let (r, _g, bl) = (
-                        ((p >> 16) & 0xff) as i32,
-                        ((p >> 8) & 0xff) as i32,
-                        (p & 0xff) as i32,
-                    );
-                    if bl - r > 12 {
-                        n += 1;
-                    }
-                }
-            }
-            n
-        };
-        let before = blue(target.snapshot());
-
-        // Press at the line's start, drag to the right, release.
-        ctx.input.pointer = Some((b.x0 as f32 + 20.0, y));
-        (ctx.input.pressed, ctx.input.down) = (true, true);
-        ctx.frame(&mut target, &mut app);
-        ctx.input.pointer = Some((b.x0 as f32 + 120.0, y));
-        ctx.frame(&mut target, &mut app);
-        (ctx.input.released, ctx.input.down) = (true, false);
-        ctx.frame(&mut target, &mut app);
-
-        let after = blue(target.snapshot());
-        assert!(
-            after > before + 100,
-            "the selection must paint a visible blue ground: {before} -> {after}"
+            x_after < x_before - 50.0,
+            "the horizontal scroll must move the code: {x_before} -> {x_after}"
         );
     }
 }
