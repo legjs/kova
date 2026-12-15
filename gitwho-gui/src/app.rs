@@ -19,9 +19,14 @@ use crate::accounts_view::AccountsView;
 use crate::doctor_view::{self, DoctorView};
 use crate::files_view;
 use crate::history_view::{self, HistorySignal, HistoryView};
+use crate::model;
 use crate::repos_view::{self, ReposView};
 use crate::theme;
 use crate::widgets;
+
+/// The sidebar row's hover colour: darker than the sidebar's own ground,
+/// visible beside the white cards. See the row it paints.
+const HOVER_ROW: cpui::Color = cpui::Color::hex(0xdfe2e7);
 
 /// The app's state.
 ///
@@ -46,6 +51,10 @@ pub struct GitwhoApp {
     waker: Option<cpui::Waker>,
     /// Where the accounts file is, if there is one.
     path: Option<PathBuf>,
+    /// Whether the avatar fetch has been asked for (once per run).
+    avatars_asked: bool,
+    /// Whether the fetched avatars have landed in the view.
+    avatars_taken: bool,
 }
 
 /// The two tabs of an open repository: what is in it, and how it came to
@@ -64,12 +73,14 @@ impl Default for GitwhoApp {
             nav_collapsed: false,
             accounts: AccountsView::new(None),
             doctor: DoctorView::new(),
-            repos: ReposView::restored(None),
+            repos: ReposView::restored(None, None),
             history: HistoryView::new(),
             files: files_view::FilesView::new(),
             repo_tab: RepoTab::Files,
             waker: None,
             path: None,
+            avatars_asked: false,
+            avatars_taken: false,
         }
     }
 }
@@ -81,12 +92,17 @@ impl GitwhoApp {
             nav_collapsed: false,
             accounts: AccountsView::new(path.as_deref()),
             doctor: DoctorView::new(),
-            repos: ReposView::restored(repos_cache_path(path.as_deref()).as_deref()),
+            repos: ReposView::restored(
+                repos_cache_path(path.as_deref()).as_deref(),
+                path.as_deref(),
+            ),
             history: HistoryView::new(),
             files: files_view::FilesView::new(),
             repo_tab: RepoTab::Files,
             waker: None,
             path,
+            avatars_asked: false,
+            avatars_taken: false,
         }
     }
 
@@ -112,7 +128,49 @@ impl App for GitwhoApp {
         let cache = repos_cache_path(self.path.as_deref());
         if let Some(repo) = self.repos.poll(cache.as_deref()) {
             self.files.open(&repo);
+            self.repos.remember(&repo_full_name(&repo));
             self.repo_tab = RepoTab::Files;
+        }
+        // The avatars, once per run: the account at the foot is the first
+        // thing the eye finds, and a faceless first minute is a first
+        // minute the tool did not try (R8). Asked for on a thread of its
+        // own -- gh and the CDN each cost real time -- and landed by a
+        // waker request once fetched, so the frames never block.
+        if !self.avatars_asked {
+            self.avatars_asked = true;
+            let path = self.path.clone();
+            let waker = app.waker();
+            std::thread::spawn(move || {
+                let Some(path) = path else { return };
+                let Ok(config) = gitwho::config::Config::load(&path) else {
+                    return;
+                };
+                let runner = gitwho::sources::ProcessRunner::unshimmed();
+                let mut fetched: Vec<(String, cpui::Bitmap)> = Vec::new();
+                for account in &config.accounts {
+                    if let Some(avatar) = model::fetch_avatar(&account.login, &runner) {
+                        fetched.push((account.name.clone(), avatar));
+                    }
+                }
+                // The results land in the shared store, and the waker asks
+                // for the frame that shows them.
+                if !fetched.is_empty() {
+                    let mut store = avatars().lock().expect("the avatar store");
+                    for (name, bitmap) in fetched {
+                        store.insert(name, bitmap);
+                    }
+                    drop(store);
+                    waker.wake();
+                }
+            });
+        }
+        // Take what the thread fetched, if anything has landed.
+        if !self.avatars_taken {
+            let mut store = avatars().lock().expect("the avatar store");
+            if !store.is_empty() {
+                self.avatars_taken = true;
+                self.repos.avatars = std::mem::take(&mut *store);
+            }
         }
     }
 
@@ -124,6 +182,38 @@ impl App for GitwhoApp {
                 render_main(ui, self);
             });
         });
+    }
+}
+
+/// The avatars the background thread fetched, waiting for a frame to take
+/// them. A global rather than a channel: the app's `update` runs before
+/// every frame and reads it without ceremony.
+static AVATARS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, cpui::Bitmap>>,
+> = std::sync::OnceLock::new();
+
+/// The avatar store, built on first use.
+fn avatars() -> &'static std::sync::Mutex<std::collections::HashMap<String, cpui::Bitmap>> {
+    AVATARS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// The repository's full name, as the listing spells it, from its path:
+/// the directory's name is the repository's name, and the parent's name
+/// is its owner's -- the shape GitHub itself clones into.
+fn repo_full_name(path: &std::path::Path) -> String {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let owner = path
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if owner.is_empty() {
+        name
+    } else {
+        format!("{owner}/{name}")
     }
 }
 
@@ -341,8 +431,15 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                         let ground = if selected {
                             theme.selection
                         } else {
-                            cpui::Color::hex(0).alpha(0.0)
+                            theme.muted
                         };
+                        // The hover: a grey clearly darker than the
+                        // sidebar's own ground. The framework's default
+                        // (secondary, 6% off white) was invisible beside
+                        // the rows' white cards, and its cross-fade made
+                        // every row the pointer crossed glow together --
+                        // a hover that cannot be seen, or that covers its
+                        // neighbours, is not a hover (R8).
                         let row = ui
                             .column()
                             .w_fill()
@@ -351,7 +448,7 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                             .py(6)
                             .rounded(theme.radius)
                             .bg(ground)
-                            .hover(|s| s.bg(theme.secondary))
+                            .hover(|s| s.bg(HOVER_ROW))
                             .children_with_response(|ui| {
                                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                                     ui.icon(IconName::FileGit)
@@ -1047,6 +1144,95 @@ mod recent_tests {
             app.files.repo().map(|path| path.to_path_buf()),
             Some(repo_dir),
             "clicking a recent card must open the repository"
+        );
+    }
+}
+
+#[cfg(test)]
+mod hover_and_marks {
+    use super::*;
+
+    /// The row's hover paints a colour a human can see: the probe that
+    /// found the bug, as a test -- the framework's default hover was 6%
+    /// off white, invisible beside white cards, and its cross-fade lit
+    /// the neighbours.
+    #[test]
+    fn the_row_hover_is_visible() {
+        let theme = theme::kova();
+        // The hover colour must differ from both grounds it can sit on.
+        let ground_row = theme.muted;
+        let (r1, g1, b1) = (HOVER_ROW.r, HOVER_ROW.g, HOVER_ROW.b);
+        let (r2, g2, b2) = (ground_row.r, ground_row.g, ground_row.b);
+        let distance = ((r1 - r2) + (g1 - g2) + (b1 - b2)).abs();
+        assert!(
+            distance > 0.05,
+            "the hover must be visible against the row's ground: {distance}"
+        );
+    }
+
+    /// A restored listing is re-marked against the disk: a repository
+    /// that is cloned shows its check without anyone pressing anything.
+    #[test]
+    fn a_restored_listing_is_remarked() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = dir.path().join("accounts.toml");
+        std::fs::write(
+            &config,
+            "[defaults]\naccount = \"Personal\"\n\n[[accounts]]\nname = \"Personal\"\nprovider = \"github\"\nlogin = \"zulezhe\"\nemail = \"acme@example.com\"\nmatch = [\"github.com/zulezhe/**\"]\npaths = [\"~/.cargo\"]\n",
+        )
+        .expect("write config");
+        // A cache whose rows carry no local paths (as the network's own
+        // answer would).
+        let cache = dir.path().join("repos.cache");
+        std::fs::write(
+            &cache,
+            "gitwho repos cache 1\nPersonal\tgithub\tzulezhe/probe\t1\thttps://github.com/zulezhe/probe.git\t\t\t2026-12-01T00:00:00Z\t\t0\t0\t\n",
+        )
+        .expect("write cache");
+
+        // A repository on disk, claimed by the account's paths: the scan
+        // finds it, and the mark arrives with the restore.
+        let repo = dir.path().join("probe");
+        std::fs::create_dir(&repo).expect("mkdir");
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .expect("git init");
+        std::process::Command::new("git")
+            .args([
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/zulezhe/probe.git",
+            ])
+            .current_dir(&repo)
+            .status()
+            .expect("git remote");
+
+        // The paths must point at the temp dir: rewrite the config with
+        // the real root.
+        let root = dir.path().display().to_string();
+        std::fs::write(
+            &config,
+            format!(
+                "[defaults]\naccount = \"Personal\"\n\n[[accounts]]\nname = \"Personal\"\nprovider = \"github\"\nlogin = \"zulezhe\"\nemail = \"acme@example.com\"\nmatch = [\"github.com/zulezhe/**\"]\npaths = [\"{root}\"]\n"
+            ),
+        )
+        .expect("rewrite config");
+
+        let view = crate::repos_view::ReposView::restored(Some(&cache), Some(&config));
+        let marked = view
+            .state
+            .groups
+            .iter()
+            .flat_map(|group| &group.repos)
+            .find(|repo| repo.full_name == "zulezhe/probe")
+            .expect("the row is in the cache");
+        assert_eq!(
+            marked.local_path.as_deref(),
+            Some(repo.as_path()),
+            "the restored listing must carry the local mark"
         );
     }
 }

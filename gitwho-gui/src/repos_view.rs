@@ -133,11 +133,24 @@ impl ReposView {
     /// one from last time says something instead of asking again. Local
     /// marks are re-checked against the disk as the cache is read, so a
     /// clone deleted since is not claimed to be here (R8).
-    pub fn restored(cache: Option<&std::path::Path>) -> ReposView {
+    pub fn restored(cache: Option<&std::path::Path>, config: Option<&Path>) -> ReposView {
         let mut view = ReposView::default();
         if let Some(state) = cache.and_then(crate::repos_cache::load) {
             view.state = state;
         }
+        // The restored listing is re-marked against the disk, not trusted:
+        // the cache is the network's answer, the local marks are this
+        // machine's fact, and a sidebar of "not cloned" over a folder of
+        // clones is wrong-and-quiet (R8) -- the bug this replaces.
+        if let Some(config) = config {
+            if let Ok(config) = gitwho::config::Config::load(config) {
+                let found = model::scan_local(&config);
+                for group in &mut view.state.groups {
+                    gitwho::repos::mark_repos(&mut group.repos, &found);
+                }
+            }
+        }
+        view.show_local = true;
         view
     }
 
