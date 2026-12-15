@@ -145,6 +145,28 @@ impl App for GitwhoApp {
                 let Ok(config) = gitwho::config::Config::load(&path) else {
                     return;
                 };
+                // A GUI app's PATH is the system's bare one -- /usr/bin and
+                // friends -- and gh lives in /opt/homebrew/bin or
+                // /usr/local/bin, so `gh` is simply not found and the
+                // avatar never arrives (the bug this replaces). The usual
+                // locations are added for this thread only: the shell's
+                // own PATH, then Homebrew's, then Cargo's.
+                let mut path_env = std::env::var_os("PATH").unwrap_or_default();
+                let additions = std::env::var_os("HOME")
+                    .map(|home| {
+                        let home = std::path::PathBuf::from(home);
+                        [
+                            home.join(".cargo/bin"),
+                            std::path::PathBuf::from("/opt/homebrew/bin"),
+                            std::path::PathBuf::from("/usr/local/bin"),
+                        ]
+                    })
+                    .unwrap_or_default();
+                for addition in additions.iter().rev() {
+                    path_env =
+                        format!("{}:{}", addition.display(), path_env.to_string_lossy()).into();
+                }
+                std::env::set_var("PATH", path_env);
                 let runner = gitwho::sources::ProcessRunner::unshimmed();
                 let mut fetched: Vec<(String, cpui::Bitmap)> = Vec::new();
                 for account in &config.accounts {
@@ -229,15 +251,16 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
     let bar = ui.title_bar_insets();
 
     ui.column().w_fill().children(|ui| {
-        // The toolbar sits beside the traffic lights, on their own line,
-        // inset past them (pl(bar.left)): the lights own the left of a
-        // title bar, and a toolbar that drew under them would be a
-        // toolbar half-hidden by the window's own buttons (the bug this
-        // replaced).
+        // The toolbar sits beside the traffic lights, inset past them with
+        // room to breathe: the lights own the left of a title bar, and a
+        // toolbar that drew under them would be a toolbar half-hidden by
+        // the window's own buttons (the bug this replaces). The extra 8px
+        // keeps the first icon clear of the lights' hit area, which is
+        // wider than the lights themselves.
         ui.row()
             .w_fill()
             .min_h(bar.height.max(45.0))
-            .pl(bar.left)
+            .pl(bar.left + 8.0)
             .pr(6)
             .gap(4)
             .items_center()
@@ -459,6 +482,29 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                                     // green, the same mark the cards used.
                                     if local {
                                         ui.icon(IconName::Check).text_color(theme.success);
+                                    } else {
+                                        // The clone button, always there --
+                                        // not on hover only, because a
+                                        // hover-only affordance is one a
+                                        // user has to hunt for, and the
+                                        // whole row already answers
+                                        // "open" with a click: this answers
+                                        // "bring it here" (R8).
+                                        if ui
+                                            .button("克隆")
+                                            .icon(IconName::Download)
+                                            .icon_only()
+                                            .ghost()
+                                            .small()
+                                            .tooltip("克隆")
+                                            .clicked()
+                                            && app.repos.clone.is_none()
+                                        {
+                                            app.repos.confirm_clone = Some((
+                                                repo.full_name.clone(),
+                                                repo.clone_url.clone(),
+                                            ));
+                                        }
                                     }
                                 });
                                 // The description, weakened: small, muted,
