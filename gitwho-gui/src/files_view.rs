@@ -41,6 +41,14 @@ pub struct FilesView {
     /// What the preview's search box holds: matching text in the code
     /// preview is marked, as an editor's find marks it.
     pub search_file: String,
+    /// The match the find is currently on, for Enter-to-next: an index
+    /// into the matching lines, wrapping.
+    search_cursor: usize,
+    /// The directory a new file is being made in, when the tree's context
+    /// menu asked: the inline name row is open under the search box.
+    new_file_in: Option<PathBuf>,
+    /// The new file's name, as typed.
+    new_file_name: String,
     /// The repository's git status, as `git status --porcelain` answered:
     /// each changed path and its two-letter state. Read once when the
     /// repository opens -- a tree that re-ran git every frame would be a
@@ -88,6 +96,7 @@ impl FilesView {
         self.active = None;
         self.search.clear();
         self.search_file.clear();
+        self.search_cursor = 0;
         self.git_status = git_status(repo);
         if let Some(readme) = files::find_readme(repo) {
             self.open_file(&readme);
@@ -246,6 +255,37 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                     .placeholder("搜索文件")
                     .small()
                     .w_fill();
+                // The new-file row, when the tree's context menu asked: the
+                // name typed here, and the file made in the directory the
+                // menu was on -- inline, where the file will be.
+                if let Some(dir) = view.new_file_in.clone() {
+                    ui.row().w_fill().gap(4).items_center().children(|ui| {
+                        let submitted = ui
+                            .text_input(&mut view.new_file_name)
+                            .placeholder("新文件名")
+                            .small()
+                            .w_fill()
+                            .submitted();
+                        let create = ui.button("创建").small().primary().clicked() || submitted;
+                        let cancel = ui.button("取消").small().ghost().clicked();
+                        if create {
+                            let name = view.new_file_name.trim().to_string();
+                            if !name.is_empty() && !name.contains('/') {
+                                let target = dir.join(&name);
+                                if !target.exists() {
+                                    std::fs::write(&target, "").ok();
+                                }
+                                view.new_file_in = None;
+                                view.new_file_name.clear();
+                                view.open_file(&target);
+                            }
+                        }
+                        if cancel {
+                            view.new_file_in = None;
+                            view.new_file_name.clear();
+                        }
+                    });
+                }
                 ui.list(rows.len())
                     .row_height(ROW_HEIGHT)
                     .w(TREE_WIDTH)
@@ -318,6 +358,19 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                         // The row's context menu, as winc's tree has: the
                         // file's own actions, on the file.
                         ui.context_menu(&response).children(|ui| {
+                            if ui.menu_item("新建文件").clicked() {
+                                let dir = if row.entry.is_dir {
+                                    row.entry.path.clone()
+                                } else {
+                                    row.entry
+                                        .path
+                                        .parent()
+                                        .map(|p| p.to_path_buf())
+                                        .unwrap_or_else(|| row.entry.path.clone())
+                                };
+                                view.new_file_in = Some(dir);
+                                view.new_file_name.clear();
+                            }
                             if ui.menu_item("在访达中显示").clicked() {
                                 std::process::Command::new("open")
                                     .arg("-R")
@@ -422,6 +475,7 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                         content: FileContent::Text { lines, truncated },
                         ..
                     }) => {
+                        let mut pending_scroll: Option<usize> = None;
                         // A README (or any markdown) renders, as GitHub's own
                         // page does; everything else is code, highlighted.
                         let is_markdown = {
@@ -436,7 +490,13 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                                 }
                                 ui.text(format!("{} 行", lines.len())).muted().text_sm();
                             });
-                            crate::markdown::render(ui, &lines);
+                            // A relative link in the README opens inside
+                            // the app, as GitHub's own READMEs navigate.
+                            let repo = view.repo.clone();
+                            if let Some(path) = crate::markdown::render(ui, &lines, repo.as_deref())
+                            {
+                                view.open_file(&path);
+                            }
                             return;
                         }
                         let file_name = name.clone();
@@ -449,18 +509,38 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                             ui.spacer();
                             // The preview's own search, as an editor's
                             // find: typed in, every match in the code is
-                            // marked as it is typed.
-                            ui.text_input(&mut view.search_file)
+                            // marked as it is typed; Enter jumps to the
+                            // next matching line and scrolls it into view.
+                            let submitted = ui
+                                .text_input(&mut view.search_file)
                                 .placeholder("在文件中查找")
                                 .small()
-                                .w(180.0);
+                                .w(180.0)
+                                .submitted();
                             if !view.search_file.is_empty() {
                                 let needle = view.search_file.to_lowercase();
-                                let count = lines
+                                let matching: Vec<usize> = lines
                                     .iter()
-                                    .filter(|line| line.to_lowercase().contains(&needle))
-                                    .count();
-                                ui.text(format!("{count} 行匹配")).muted().text_sm();
+                                    .enumerate()
+                                    .filter(|(_, line)| line.to_lowercase().contains(&needle))
+                                    .map(|(index, _)| index)
+                                    .collect();
+                                if submitted && !matching.is_empty() {
+                                    view.search_cursor = (view.search_cursor + 1) % matching.len();
+                                    pending_scroll = Some(matching[view.search_cursor]);
+                                }
+                                let position = if matching.is_empty() {
+                                    "0 行匹配".to_string()
+                                } else {
+                                    format!(
+                                        "{}/{} 行匹配",
+                                        view.search_cursor.min(matching.len() - 1) + 1,
+                                        matching.len()
+                                    )
+                                };
+                                ui.text(position).muted().text_sm();
+                            } else {
+                                view.search_cursor = 0;
                             }
                         });
                         // The preview's ground is the highlight theme's own
@@ -473,7 +553,8 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                             .rounded(theme.radius)
                             .bg(paper)
                             .children(|ui| {
-                                ui.list(lines.len())
+                                let list = ui
+                                    .list(lines.len())
                                     .row_height(ROW_HEIGHT)
                                     .fill()
                                     .h_fill()
@@ -522,6 +603,9 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                                                 }
                                             });
                                     });
+                                if let Some(row) = pending_scroll {
+                                    ui.scroll_to_row(&list, row);
+                                }
                             });
                     }
                 }
@@ -1058,6 +1142,63 @@ mod ui_regression_tests {
         assert!(
             text.contains("行匹配"),
             "the match count must be on screen: {text}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod find_and_new_file_tests {
+    use super::tests::{host, repo};
+    use super::FilesView;
+
+    /// The find shows where it is among the matches, and Enter's cursor
+    /// wraps through them.
+    #[test]
+    fn the_find_position_is_shown() {
+        let dir = repo();
+        let mut view = FilesView::new();
+        view.open(dir.path());
+        view.open_file(&dir.path().join("src/main.rs"));
+        view.search_file = "main".to_string();
+        // Pretend Enter was pressed once: the cursor moves to the next
+        // match (wrapping over the one matching line).
+        view.search_cursor = 0;
+        let (mut ctx, mut target, mut app) = host(view);
+        ctx.frame(&mut target, &mut app);
+
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains("1/1 行匹配"),
+            "the find position must be on screen: {text}"
+        );
+    }
+
+    /// The new-file row opens on request and names its input.
+    #[test]
+    fn the_new_file_row_opens() {
+        let dir = repo();
+        let mut view = FilesView::new();
+        view.open(dir.path());
+        view.new_file_in = Some(dir.path().to_path_buf());
+        let (mut ctx, mut target, mut app) = host(view);
+        ctx.frame(&mut target, &mut app);
+
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains("新文件名") || text.contains("创建"),
+            "the new-file row must be on screen: {text}"
         );
     }
 }

@@ -49,9 +49,18 @@ enum Block {
 }
 
 /// Renders `lines` as markdown into the pane.
-pub fn render(ui: &mut Ui<'_>, lines: &[String]) {
+///
+/// Returns the local file a link pointed at, when one was clicked: a
+/// README's relative links (`docs/INSTALL.md`) open inside the app, as
+/// GitHub's own READMEs navigate; only real urls go to the browser.
+pub fn render(
+    ui: &mut Ui<'_>,
+    lines: &[String],
+    repo: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
     let theme = ui.theme();
     let blocks = parse(lines);
+    let mut opened = None;
     ui.scroll().w_fill().h_fill().gap(10).children(|ui| {
         for block in blocks {
             match block {
@@ -74,7 +83,9 @@ pub fn render(ui: &mut Ui<'_>, lines: &[String]) {
                     }
                 }
                 Block::Paragraph(text) => {
-                    render_linked(ui, &text);
+                    if let Some(path) = render_linked(ui, &text, repo) {
+                        opened = Some(path);
+                    }
                 }
                 Block::ListItem {
                     level,
@@ -101,7 +112,9 @@ pub fn render(ui: &mut Ui<'_>, lines: &[String]) {
                                 ui.text(marker.clone()).text_color(theme.accent).text_sm();
                             }
                         }
-                        render_linked(ui, &text);
+                        if let Some(path) = render_linked(ui, &text, repo) {
+                            opened = Some(path);
+                        }
                     });
                 }
                 Block::Quote(text) => {
@@ -129,21 +142,44 @@ pub fn render(ui: &mut Ui<'_>, lines: &[String]) {
             }
         }
     });
+    opened
 }
 
 /// A paragraph with its links live: the runs are built, and a clicked
-/// link opens in the browser, as GitHub's README does.
-fn render_linked(ui: &mut Ui<'_>, text: &str) {
+/// link opens -- a relative path in the app (the file exists in the
+/// repository), a real url in the browser, as GitHub's README does.
+fn render_linked(
+    ui: &mut Ui<'_>,
+    text: &str,
+    repo: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
     let opened = ui
         .rich_text::<String>(|t| {
             inline(t, text, false);
         })
         .w_fill()
         .clicked_key();
-    if let Some(url) = opened {
+    let url = opened?;
+    if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
         // macOS only, as the GUI is; a failure to spawn is the OS's to say.
         std::process::Command::new("open").arg(&url).spawn().ok();
+        return None;
     }
+    local_link_target(&url, repo?)
+}
+
+/// The file a repository-relative link points at: `docs/INSTALL.md`,
+/// `./Cargo.toml`; the anchor of `#section` is dropped, and a target
+/// that does not exist is not opened -- quietly opening nothing is
+/// better than opening the wrong file (R8). `None` for an empty target.
+pub fn local_link_target(url: &str, repo: &std::path::Path) -> Option<std::path::PathBuf> {
+    let without_anchor = url.split('#').next().unwrap_or(url);
+    let relative = without_anchor.trim_start_matches("./");
+    if relative.is_empty() {
+        return None;
+    }
+    let target = repo.join(relative);
+    target.exists().then_some(target)
 }
 
 /// A code block: the highlighter's answer, line by line, on the paper,
@@ -666,5 +702,34 @@ mod tests {
         assert_eq!(alt, "logo");
         assert_eq!(source, "docs/logo.png");
         assert_eq!(rest, " and then");
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    /// A relative link resolves against the repository root; an anchor is
+    /// dropped; a missing target is None, not a wrong guess.
+    #[test]
+    fn a_local_link_resolves_against_the_repo() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("docs")).expect("mkdir");
+        std::fs::write(dir.path().join("docs/INSTALL.md"), "# install").expect("write");
+
+        assert_eq!(
+            local_link_target("docs/INSTALL.md", dir.path()),
+            Some(dir.path().join("docs/INSTALL.md"))
+        );
+        assert_eq!(
+            local_link_target("./docs/INSTALL.md", dir.path()),
+            Some(dir.path().join("docs/INSTALL.md"))
+        );
+        assert_eq!(
+            local_link_target("docs/INSTALL.md#section", dir.path()),
+            Some(dir.path().join("docs/INSTALL.md"))
+        );
+        assert_eq!(local_link_target("docs/MISSING.md", dir.path()), None);
+        assert_eq!(local_link_target("#just-an-anchor", dir.path()), None);
     }
 }
