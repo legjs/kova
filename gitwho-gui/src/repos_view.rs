@@ -346,6 +346,63 @@ fn render_toolbar(ui: &mut Ui<'_>, view: &mut ReposView, config_file: Option<&Pa
     let _ = theme;
 }
 
+/// The sidebar's order and filter, shared by the sidebar list and the
+/// cards: the user's own repositories first by recency, then the
+/// organisations' by recency -- "my work, then the rest" is the order a
+/// dashboard reads in (R8) -- and the visibility filter on top.
+///
+/// One function, so the two places that list repositories cannot
+/// disagree about what is shown and in what order (R8).
+pub fn ordered_filtered(view: &ReposView, config_file: Option<&Path>) -> Vec<model::RepoRow> {
+    let login = config_file
+        .and_then(|path| gitwho::config::Config::load(path).ok())
+        .and_then(|config| {
+            config
+                .account(
+                    &view
+                        .selected
+                        .clone()
+                        .or_else(|| config.accounts.first().map(|a| a.name.clone()))
+                        .unwrap_or_default(),
+                )
+                .map(|account| account.login.clone())
+        });
+    let mut repos: Vec<model::RepoRow> = view
+        .state
+        .groups
+        .iter()
+        .flat_map(|group| group.repos.iter())
+        .filter(|repo| match view.filter {
+            RepoFilter::All => true,
+            RepoFilter::Private => repo.private,
+            RepoFilter::Public => !repo.private,
+        })
+        .filter(|repo| {
+            view.search.is_empty()
+                || repo
+                    .full_name
+                    .to_lowercase()
+                    .contains(&view.search.to_lowercase())
+                || repo
+                    .description
+                    .to_lowercase()
+                    .contains(&view.search.to_lowercase())
+        })
+        .cloned()
+        .collect();
+    repos.sort_by(|a, b| {
+        let own = |repo: &model::RepoRow| {
+            login
+                .as_deref()
+                .is_some_and(|login| model::repo_owner(&repo.full_name) == login)
+        };
+        own(b)
+            .cmp(&own(a))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+    });
+    repos
+}
+
 /// Refreshes the listing: the head's 刷新 and the toolbar's are one action,
 /// so the action lives once and cannot drift (R8).
 pub fn refresh(view: &mut ReposView, config_file: Option<&Path>) {

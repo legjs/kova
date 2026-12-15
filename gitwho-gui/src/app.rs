@@ -251,148 +251,148 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
     let bar = ui.title_bar_insets();
 
     ui.column().w_fill().children(|ui| {
-        // The toolbar sits beside the traffic lights, inset past them with
-        // room to breathe, and -- the line -- centred on the lights' own
-        // height: the lights sit in the title bar's strip (insets.height,
-        // ~28px), centred on it, and a toolbar row taller than that puts
-        // its icons on a different line than the lights (the bug this
-        // replaces). The row's height IS the lights' strip; the padding
-        // above and below makes the bar's own height.
+        // The toolbar, on the traffic lights' own line. The lights sit in
+        // the title bar's strip -- insets.height, ~28px -- centred on it,
+        // at the very top of the window. So the row that holds the icons
+        // starts at y=0 and is exactly that tall: its centre is the
+        // lights' centre, in the real window and in the offscreen tests
+        // alike (insets are 0 there, so the strip falls back to 28).
+        // The bar's own visual height is the background behind and below
+        // the row, not the row itself.
         let strip = bar.height.max(28.0);
-        ui.column()
-            .w_fill()
-            .pt((45.0 - strip) / 2.0)
-            .children(|ui| {
-                ui.row()
-                    .w_fill()
-                    .h(strip)
-                    .pl(bar.left + 8.0)
-                    .pr(6)
-                    .gap(4)
-                    .items_center()
-                    .bg(theme.muted)
-                    .drag_window()
-                    .children(|ui| {
-                        // The fold: a toolbar icon, as the reference design has it
-                        // -- the sidebar's own toggle, not a handle on a seam and
-                        // not a chevron that reads as "back".
-                        let fold = ui
-                            .button("切换侧栏")
-                            .icon(if app.nav_collapsed {
-                                IconName::SidebarCollapsed
-                            } else {
-                                IconName::Sidebar
-                            })
-                            .icon_only()
-                            .ghost()
-                            .tooltip(if app.nav_collapsed {
-                                "展开侧栏"
-                            } else {
-                                "折叠侧栏"
-                            });
-                        if fold.clicked() {
-                            app.nav_collapsed = !app.nav_collapsed;
-                        }
-
-                        // The doctor: an icon beside the fold, its findings in a
-                        // popover under it. The panel is gone; the check is not --
-                        // it runs on demand and says what it found, there (R12).
-                        let doctor = ui
-                            .button("诊断")
-                            .icon(IconName::Heart)
-                            .icon_only()
-                            .ghost()
-                            .tooltip("诊断接线")
-                            .response();
-                        if doctor.clicked() && app.doctor.state.is_none() {
-                            app.doctor.run(app.path.as_deref());
-                        }
-                        ui.popover(&doctor).children(|ui| {
-                            let theme = ui.theme();
-                            match &app.doctor.state {
-                                None => {
-                                    ui.text("检查中…").muted().text_sm();
-                                }
-                                Some(state) => {
-                                    let problems = state
-                                        .findings
-                                        .iter()
-                                        .filter(|f| f.level == gitwho::doctor::Level::Problem)
-                                        .count();
-                                    let warnings = state
-                                        .findings
-                                        .iter()
-                                        .filter(|f| f.level == gitwho::doctor::Level::Warn)
-                                        .count();
-                                    let oks = state
-                                        .findings
-                                        .iter()
-                                        .filter(|f| f.level == gitwho::doctor::Level::Ok)
-                                        .count();
-                                    ui.row().gap(16).children(|ui| {
-                                        for (label, count, colour) in [
-                                            ("通过", oks, theme.success),
-                                            ("警告", warnings, theme.warning),
-                                            ("错误", problems, theme.danger),
-                                        ] {
-                                            ui.column().gap(1).children(|ui| {
-                                                ui.text(label).muted().text_size(11.0);
-                                                ui.text(count.to_string())
-                                                    .text_size(17.0)
-                                                    .font_semibold()
-                                                    .text_color(colour);
-                                            });
-                                        }
-                                    });
-                                    for finding in &state.findings {
-                                        if finding.level == gitwho::doctor::Level::Problem
-                                            || finding.level == gitwho::doctor::Level::Warn
-                                        {
-                                            ui.row().gap(6).items_start().children(|ui| {
-                                                let colour =
-                                                    doctor_view::level_color(finding.level, &theme);
-                                                ui.column().w(3.0).rounded(2.0).bg(colour);
-                                                ui.column().gap(2).children(|ui| {
-                                                    ui.text(finding.check.clone())
-                                                        .font_semibold()
-                                                        .text_sm();
-                                                    ui.text(crate::messages::config_error(
-                                                        &finding.message,
-                                                    ))
-                                                    .muted()
-                                                    .text_sm();
-                                                });
-                                            });
-                                        }
-                                    }
-                                    if problems == 0 && warnings == 0 {
-                                        ui.text("接线全部正常").muted().text_sm();
-                                    }
-                                }
-                            }
-                            if let Some(error) = &app.doctor.error {
-                                ui.text(error.clone()).text_color(theme.danger).text_sm();
-                            }
+        ui.column().w_fill().h(45.0).bg(theme.muted).children(|ui| {
+            ui.row()
+                .w_fill()
+                .h(strip)
+                .pl(bar.left + 8.0)
+                .pr(6)
+                .gap(4)
+                .items_center()
+                .drag_window()
+                .children(|ui| {
+                    // The fold: a toolbar icon, as the reference design has it
+                    // -- the sidebar's own toggle, not a handle on a seam and
+                    // not a chevron that reads as "back".
+                    let fold = ui
+                        .button("切换侧栏")
+                        .icon(if app.nav_collapsed {
+                            IconName::SidebarCollapsed
+                        } else {
+                            IconName::Sidebar
+                        })
+                        .icon_only()
+                        .ghost()
+                        .small()
+                        .tooltip(if app.nav_collapsed {
+                            "展开侧栏"
+                        } else {
+                            "折叠侧栏"
                         });
+                    if fold.clicked() {
+                        app.nav_collapsed = !app.nav_collapsed;
+                    }
 
-                        ui.text("kova").font_semibold();
-
-                        ui.spacer();
-
-                        // The refresh: the listing is the sidebar's content, so its
-                        // refresh lives where the toolbar's actions live.
-                        if ui
-                            .button("刷新仓库列表")
-                            .icon(IconName::Refresh)
-                            .icon_only()
-                            .ghost()
-                            .tooltip("刷新仓库列表")
-                            .clicked()
-                        {
-                            repos_view::refresh(&mut app.repos, app.path.as_deref());
+                    // The doctor: an icon beside the fold, its findings in a
+                    // popover under it. The panel is gone; the check is not --
+                    // it runs on demand and says what it found, there (R12).
+                    let doctor = ui
+                        .button("诊断")
+                        .icon(IconName::Heart)
+                        .icon_only()
+                        .ghost()
+                        .small()
+                        .tooltip("诊断接线")
+                        .response();
+                    if doctor.clicked() && app.doctor.state.is_none() {
+                        app.doctor.run(app.path.as_deref());
+                    }
+                    ui.popover(&doctor).children(|ui| {
+                        let theme = ui.theme();
+                        match &app.doctor.state {
+                            None => {
+                                ui.text("检查中…").muted().text_sm();
+                            }
+                            Some(state) => {
+                                let problems = state
+                                    .findings
+                                    .iter()
+                                    .filter(|f| f.level == gitwho::doctor::Level::Problem)
+                                    .count();
+                                let warnings = state
+                                    .findings
+                                    .iter()
+                                    .filter(|f| f.level == gitwho::doctor::Level::Warn)
+                                    .count();
+                                let oks = state
+                                    .findings
+                                    .iter()
+                                    .filter(|f| f.level == gitwho::doctor::Level::Ok)
+                                    .count();
+                                ui.row().gap(16).children(|ui| {
+                                    for (label, count, colour) in [
+                                        ("通过", oks, theme.success),
+                                        ("警告", warnings, theme.warning),
+                                        ("错误", problems, theme.danger),
+                                    ] {
+                                        ui.column().gap(1).children(|ui| {
+                                            ui.text(label).muted().text_size(11.0);
+                                            ui.text(count.to_string())
+                                                .text_size(17.0)
+                                                .font_semibold()
+                                                .text_color(colour);
+                                        });
+                                    }
+                                });
+                                for finding in &state.findings {
+                                    if finding.level == gitwho::doctor::Level::Problem
+                                        || finding.level == gitwho::doctor::Level::Warn
+                                    {
+                                        ui.row().gap(6).items_start().children(|ui| {
+                                            let colour =
+                                                doctor_view::level_color(finding.level, &theme);
+                                            ui.column().w(3.0).rounded(2.0).bg(colour);
+                                            ui.column().gap(2).children(|ui| {
+                                                ui.text(finding.check.clone())
+                                                    .font_semibold()
+                                                    .text_sm();
+                                                ui.text(crate::messages::config_error(
+                                                    &finding.message,
+                                                ))
+                                                .muted()
+                                                .text_sm();
+                                            });
+                                        });
+                                    }
+                                }
+                                if problems == 0 && warnings == 0 {
+                                    ui.text("接线全部正常").muted().text_sm();
+                                }
+                            }
+                        }
+                        if let Some(error) = &app.doctor.error {
+                            ui.text(error.clone()).text_color(theme.danger).text_sm();
                         }
                     });
-            });
+
+                    ui.text("kova").font_semibold();
+
+                    ui.spacer();
+
+                    // The refresh: the listing is the sidebar's content, so its
+                    // refresh lives where the toolbar's actions live.
+                    if ui
+                        .button("刷新仓库列表")
+                        .icon(IconName::Refresh)
+                        .icon_only()
+                        .ghost()
+                        .small()
+                        .tooltip("刷新仓库列表")
+                        .clicked()
+                    {
+                        repos_view::refresh(&mut app.repos, app.path.as_deref());
+                    }
+                });
+        });
         ui.row().w_fill().h(1.0).bg(theme.border);
     });
 }
@@ -418,36 +418,55 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
         .h_fill()
         .bg(theme.muted)
         .children(|ui| {
-            // The search, at the top: the list is the sidebar, so the
-            // filter is the first thing in it.
-            ui.row().px(8).children(|ui| {
+            // The search and the filter, at the top: the list is the
+            // sidebar, so the ways of narrowing it are the first things
+            // in it.
+            ui.row().px(8).gap(4).children(|ui| {
                 ui.text_input(&mut app.repos.search)
                     .placeholder("搜索仓库")
                     .small()
                     .w_fill();
+                // The visibility filter, as a filter icon's menu: the
+                // sidebar has no room for a segmented control, and the
+                // icon says what it is once learned.
+                let filter = ui
+                    .button("筛选")
+                    .icon(IconName::Filter)
+                    .icon_only()
+                    .outline()
+                    .small()
+                    .tooltip("筛选可见性")
+                    .response();
+                let current = app.repos.filter;
+                ui.dropdown_menu(&filter).children(|ui| {
+                    for (choice, label) in [
+                        (repos_view::RepoFilter::All, "全部"),
+                        (repos_view::RepoFilter::Private, "仅私有"),
+                        (repos_view::RepoFilter::Public, "仅公开"),
+                    ] {
+                        let mut item = ui.menu_item(label);
+                        if current == choice {
+                            item = item.icon(IconName::Check);
+                        }
+                        if item.clicked() {
+                            app.repos.filter = choice;
+                        }
+                    }
+                });
             });
 
-            // The list, scrolling: one group per account. The account's
-            // name is not a header row -- the foot already says whose list
-            // this is, and a header would say it twice (R8) -- so the
-            // groups just sit under each other.
-            let groups = app.repos.state.groups.clone();
+            // The list, scrolling: the repositories in the shared order
+            // (own first by recency, then the rest), the shared filter
+            // and search applied -- one function decides what both this
+            // list and the cards show, so they cannot disagree (R8).
+            let repos = repos_view::ordered_filtered(&app.repos, app.path.as_deref());
             let listed = app.repos.state.listed;
-            let search = app.repos.search.to_lowercase();
             ui.scroll().w_fill().h_fill().px(8).gap(2).children(|ui| {
                 if !listed {
                     ui.text("点右上「刷新仓库列表」列出仓库").muted().text_sm();
                 }
-                for group in &groups {
-                    for repo in &group.repos {
-                        let name = repo.full_name.to_lowercase();
-                        let description = repo.description.to_lowercase();
-                        if !search.is_empty()
-                            && !name.contains(&search)
-                            && !description.contains(&search)
-                        {
-                            continue;
-                        }
+                {
+                    for repo in &repos {
                         let local = repo.local_path.is_some();
                         let selected = app.files.repo().is_some_and(|open| {
                             repo.local_path.as_ref().is_some_and(|path| open == path)
@@ -1287,5 +1306,172 @@ mod hover_and_marks {
             Some(repo.as_path()),
             "the restored listing must carry the local mark"
         );
+    }
+}
+
+#[cfg(test)]
+mod toolbar_alignment {
+    use super::*;
+    use cpui::{Context, Offscreen};
+
+    /// The toolbar's icons sit on the traffic lights' own horizontal
+    /// line: the fold button's centre must be the title bar strip's
+    /// centre (14px -- half the 28px strip the lights live in), not the
+    /// bar's own visual centre. This is the visual regression the last
+    /// two rounds shipped without: the icons looked right in code and
+    /// sat 8px low on screen.
+    #[test]
+    fn the_toolbar_icons_are_on_the_lights_line() {
+        let mut ctx = Context::new(theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::default();
+        ctx.frame(&mut target, &mut app);
+
+        let node = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("切换侧栏"))
+            .map(|(_, node)| node.clone())
+            .expect("the fold is on screen");
+        let bounds = node.bounds().expect("the fold has bounds");
+        println!("fold bounds: y0={} y1={}", bounds.y0, bounds.y1);
+        let centre = (bounds.y0 + bounds.y1) / 2.0;
+        // The strip: insets are 0 offscreen, so the fallback 28px is the
+        // strip; the lights' centre is half of it.
+        let lights_centre = 28.0 / 2.0;
+        assert!(
+            (centre - lights_centre).abs() <= 1.0,
+            "the fold's centre ({centre}) must be the lights' centre ({lights_centre})"
+        );
+
+        // And the whole bar is the 45px the design gives it, not the strip
+        // alone: the border under it sits at y=45.
+        let snapshot = target.snapshot();
+        let border = argb(theme::kova().border);
+        let at_border = (0..1120).any(|x| {
+            let pixel = snapshot.pixels[(45 * 1120 + x) as usize];
+            pixel == border
+        });
+        assert!(
+            at_border,
+            "the bar's border must sit at its full 45px height"
+        );
+    }
+
+    /// The colour as the snapshot's pixels hold it.
+    fn argb(color: cpui::Color) -> u32 {
+        let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+        (channel(color.a) << 24)
+            | (channel(color.r) << 16)
+            | (channel(color.g) << 8)
+            | channel(color.b)
+    }
+}
+
+#[cfg(test)]
+mod sidebar_order {
+    use super::*;
+    use cpui::{Context, Offscreen};
+
+    /// The sidebar's list is ordered and filtered: own first by recency,
+    /// the organisation's after, and the visibility filter applies.
+    #[test]
+    fn the_sidebar_lists_ordered_and_filtered() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("accounts.toml");
+        std::fs::write(
+            &path,
+            "[defaults]\naccount = \"Personal\"\n\n[[accounts]]\nname = \"Personal\"\nprovider = \"github\"\nlogin = \"zulezhe\"\nemail = \"acme@example.com\"\nmatch = [\"github.com/zulezhe/**\"]\n",
+        )
+        .expect("write config");
+
+        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        app.repos.state.listed = true;
+        app.repos.state.groups.push(crate::model::RepoGroup {
+            account: "Personal".to_string(),
+            provider: "github".to_string(),
+            repos: vec![
+                row("chuangzhiwei/old", "2020-01-01T00:00:00Z", false),
+                row("zulezhe/old", "2021-01-01T00:00:00Z", true),
+                row("zulezhe/new", "2026-12-01T00:00:00Z", false),
+                row("chuangzhiwei/new", "2026-12-02T00:00:00Z", false),
+            ],
+        });
+
+        let mut ctx = Context::new(theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        ctx.frame(&mut target, &mut app);
+
+        let top = |ctx: &Context, name: &str| {
+            ctx.accessibility()
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.label().is_some_and(|label| label.contains(name))
+                        || node.value().is_some_and(|value| value.contains(name))
+                })
+                .and_then(|(_, node)| node.bounds())
+                .expect("{name} is on screen")
+                .y0
+        };
+        // Own first (newest left/top), then the organisation's.
+        assert!(
+            top(&ctx, "zulezhe/new") < top(&ctx, "zulezhe/old"),
+            "the newer own repository sits first"
+        );
+        assert!(
+            top(&ctx, "zulezhe/old") < top(&ctx, "chuangzhiwei/new"),
+            "the own repositories sit above the organisation's"
+        );
+
+        // The filter: private only hides the public ones.
+        app.repos.filter = repos_view::RepoFilter::Private;
+        ctx.frame(&mut target, &mut app);
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains("zulezhe/old"),
+            "the private one stays: {text}"
+        );
+        assert!(
+            !text.contains("chuangzhiwei/new"),
+            "the public one goes: {text}"
+        );
+
+        // The search narrows it further.
+        app.repos.filter = repos_view::RepoFilter::All;
+        app.repos.search = "zulezhe/new".to_string();
+        ctx.frame(&mut target, &mut app);
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(text.contains("zulezhe/new"), "the match stays: {text}");
+        assert!(!text.contains("zulezhe/old"), "the others go: {text}");
+    }
+
+    /// A repository row for the ordering test.
+    fn row(full_name: &str, updated: &str, private: bool) -> crate::model::RepoRow {
+        crate::model::RepoRow {
+            full_name: full_name.to_string(),
+            private,
+            clone_url: String::new(),
+            ssh_url: String::new(),
+            html_url: String::new(),
+            updated_at: updated.to_string(),
+            description: String::new(),
+            fork: false,
+            archived: false,
+            local_path: None,
+        }
     }
 }
