@@ -1301,3 +1301,72 @@ mod preview_colour_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod select_tests {
+    use super::tests::host;
+    use super::FilesView;
+
+    /// Drag-selecting text in the preview leaves a before-and-after
+    /// difference on screen: the selected ground is a clearly visible
+    /// blue (winc's light selection), not the 14%-alpha wash that
+    /// looked unselected (the bug this pins).
+    #[test]
+    fn drag_selecting_paints_a_visible_selection() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("a.txt"),
+            "hello world this is text\nsecond line\n",
+        )
+        .expect("write");
+        let mut view = FilesView::new();
+        view.open(dir.path());
+        view.open_file(&dir.path().join("a.txt"));
+        let (mut ctx, mut target, mut app) = host(view);
+        ctx.frame(&mut target, &mut app);
+
+        let node = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.value().is_some_and(|v| v.contains("hello world")))
+            .map(|(_, n)| n.clone())
+            .expect("the text is on screen");
+        let b = node.bounds().expect("bounds");
+        let y = ((b.y0 + b.y1) / 2.0) as f32;
+
+        let blue = |snap: &cpui::Snapshot| {
+            let mut n = 0i32;
+            for yy in (b.y0 as u32)..=(b.y1 as u32) {
+                for x in (b.x0 as u32)..=(b.x1 as u32) {
+                    let p = snap.pixels[(yy * 1100 + x) as usize];
+                    let (r, _g, bl) = (
+                        ((p >> 16) & 0xff) as i32,
+                        ((p >> 8) & 0xff) as i32,
+                        (p & 0xff) as i32,
+                    );
+                    if bl - r > 12 {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        let before = blue(target.snapshot());
+
+        // Press at the line's start, drag to the right, release.
+        ctx.input.pointer = Some((b.x0 as f32 + 20.0, y));
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        ctx.input.pointer = Some((b.x0 as f32 + 120.0, y));
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+
+        let after = blue(target.snapshot());
+        assert!(
+            after > before + 100,
+            "the selection must paint a visible blue ground: {before} -> {after}"
+        );
+    }
+}

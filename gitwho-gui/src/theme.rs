@@ -85,7 +85,10 @@ pub fn kova() -> Theme {
     theme.scrim = Color::hex(0x000000).alpha(0.3);
     theme.tooltip = Color::hex(0x1d1d1f);
     theme.tooltip_foreground = Color::hex(0xf6f6f7);
-    theme.selection = Color::hex(0x0a6cff).alpha(0.14);
+    // winc's light selection (its 「晴空」 palette): a clearly blue ground.
+    // The old 14%-alpha blue over white was so faint that a drag-selected
+    // line looked unselected -- "I cannot select anything" (R8).
+    theme.selection = Color::hex(0xa6d2ff);
     // The prototype's radii: 5 for tags, 7 for buttons, 10 for cards.
     theme.radius_sm = 5.0;
     theme.radius = 7.0;

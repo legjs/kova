@@ -50,6 +50,94 @@ struct Cache {
     lines: HashMap<(String, usize), StyledLine>,
 }
 
+/// winc's light syntax palette as a syntect theme: the token colours of
+/// winc's 「晴空」 (its `LIGHT_TOKENS.syntax`), mapped onto TextMate scopes
+/// the way winc's own token kinds map. One 色相 per meaning -- keywords
+/// navy, strings green, numbers blue, functions teal, builtins purple,
+/// comments grey, decorators olive -- so the eye tells them apart by hue
+/// before it reads the word.
+fn winc_light() -> SyntectTheme {
+    use syntect::highlighting::{
+        Color as SColor, FontStyle, StyleModifier, Theme, ThemeItem, ThemeSettings,
+    };
+
+    fn rgb(hex: u32) -> SColor {
+        SColor {
+            r: (hex >> 16) as u8,
+            g: (hex >> 8) as u8,
+            b: hex as u8,
+            a: 255,
+        }
+    }
+    fn item(scope: &str, hex: u32, italic: bool) -> ThemeItem {
+        ThemeItem {
+            scope: scope.parse().expect("a scope selector"),
+            style: StyleModifier {
+                foreground: Some(rgb(hex)),
+                background: None,
+                font_style: if italic {
+                    Some(FontStyle::ITALIC)
+                } else {
+                    None
+                },
+            },
+        }
+    }
+
+    // winc 「晴空」 palette (palettes.rs):
+    //   text 080808, keyword 0033B3, builtin 871094, string 057414,
+    //   number 1750EB, comment 767676, function 00627A,
+    //   decorator 736207, property 871094, interpolation 0033B3.
+    Theme {
+        name: Some("winc-light".to_string()),
+        author: None,
+        settings: ThemeSettings {
+            foreground: Some(rgb(0x080808)),
+            background: Some(rgb(0xffffff)),
+            ..ThemeSettings::default()
+        },
+        // Order matters: specific after general (later items win).
+        scopes: vec![
+            // Comments: grey, italic as in most editors.
+            item("comment", 0x767676, true),
+            // Strings, including the regex of some languages.
+            item("string", 0x057414, false),
+            item("constant.character", 0x057414, false),
+            // Numbers and other constants (true/false/nil).
+            item("constant.numeric", 0x1750eb, false),
+            item("constant.language", 0x871094, false),
+            // Keywords: control flow, storage (def/class/let), operators.
+            item("keyword", 0x0033b3, false),
+            item("storage", 0x0033b3, false),
+            item("keyword.operator", 0x0033b3, false),
+            // Builtins and type names: purple.
+            item("support", 0x871094, false),
+            item("entity.name.type", 0x871094, false),
+            item("entity.name.class", 0x871094, false),
+            item("support.type", 0x871094, false),
+            // Functions: teal (after support, so support.function is teal).
+            item("entity.name.function", 0x00627a, false),
+            item("support.function", 0x00627a, false),
+            item("meta.function-call", 0x00627a, false),
+            // Decorators, attributes: olive.
+            item("meta.annotation", 0x736207, false),
+            item("storage.type.annotation", 0x736207, false),
+            item("entity.other.attribute-name", 0x736207, false),
+            // Properties and object keys: purple.
+            item("variable.other.property", 0x871094, false),
+            item("meta.object-literal.key", 0x871094, false),
+            item("variable.other.member", 0x871094, false),
+            // The shebang of a script is a comment.
+            item("comment.line.number-sign", 0x767676, true),
+            // Tags in markup: keyword-coloured.
+            item("entity.name.tag", 0x0033b3, false),
+            // Headings in markdown.
+            item("markup.heading", 0x0033b3, false),
+            item("markup.bold", 0x0033b3, false),
+        ],
+    }
+}
+
 static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 
 /// The cache, built on first use: the syntax set from the defaults, the
@@ -58,13 +146,12 @@ fn cache() -> &'static Mutex<Cache> {
     CACHE.get_or_init(|| {
         Mutex::new(Cache {
             syntaxes: two_face::syntax::extra_newlines(),
-            // GitHub's own: keywords red, strings blue, functions purple,
-            // comments grey -- the richness a code preview needs, where
-            // InspiredGitHub's low-saturation scheme made half the tokens
-            // read alike (two-face carries it; bat uses it too).
-            theme: two_face::theme::extra()
-                .get(two_face::theme::EmbeddedThemeName::Github)
-                .clone(),
+            // winc's light palette (its 「晴空」 theme, palettes.rs): navy
+            // keywords, green strings, blue numbers, teal functions,
+            // purple builtins, grey comments -- the syntax colours of the
+            // editor this app is compared against, on the white card the
+            // rest of the interface uses (R8).
+            theme: winc_light(),
             lines: HashMap::new(),
         })
     })
@@ -318,10 +405,11 @@ mod newline_tests {
             "def main():".to_string(),
         ];
         let styled = line("doc.py", 4, &lines).expect("highlighted");
+        // winc 「晴空」's keyword colour.
         let keyword = Color {
-            r: 0xa7 as f32 / 255.0,
-            g: 0x1d as f32 / 255.0,
-            b: 0x5d as f32 / 255.0,
+            r: 0x00 as f32 / 255.0,
+            g: 0x33 as f32 / 255.0,
+            b: 0xb3 as f32 / 255.0,
             a: 1.0,
         };
         assert!(
