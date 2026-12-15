@@ -579,10 +579,18 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                                                     .text_sm();
                                                 match highlighted {
                                                     Some(styled) => {
-                                                        // Selectable, as an
-                                                        // editor's text is:
-                                                        // the preview is read
-                                                        // and copied from.
+                                                        // Selectable (the
+                                                        // preview is read
+                                                        // and copied from),
+                                                        // and never wrapped:
+                                                        // a code line is one
+                                                        // line, long lines
+                                                        // run off to the side
+                                                        // rather than
+                                                        // folding under the
+                                                        // next line's number
+                                                        // (the line numbers
+                                                        // stay true).
                                                         let search = view.search_file.clone();
                                                         ui.rich_text::<()>(|t| {
                                                             push_runs(
@@ -592,6 +600,7 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                                                                 theme.selection,
                                                             );
                                                         })
+                                                        .truncate()
                                                         .selectable();
                                                     }
                                                     None => {
@@ -1199,6 +1208,53 @@ mod find_and_new_file_tests {
         assert!(
             text.contains("新文件名") || text.contains("创建"),
             "the new-file row must be on screen: {text}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod no_wrap_tests {
+    use super::tests::host;
+    use super::FilesView;
+
+    /// A long line is one line: the code preview never wraps, so the
+    /// line numbers stay true -- the gap between the numbers of lines 1
+    /// and 2 is one row height, with a 500-character line in between.
+    #[test]
+    fn a_long_line_does_not_wrap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let long_line = format!("let x = \"{}\";", "a".repeat(500));
+        std::fs::write(
+            dir.path().join("long.rs"),
+            format!("{long_line}\nlet y = 2;\n"),
+        )
+        .expect("write");
+
+        let mut view = FilesView::new();
+        view.open(dir.path());
+        view.open_file(&dir.path().join("long.rs"));
+        let (mut ctx, mut target, mut app) = host(view);
+        ctx.frame(&mut target, &mut app);
+
+        let gutter_y = |ctx: &cpui::Context, label: &str| {
+            ctx.accessibility()
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| {
+                    let text = node.value().or_else(|| node.label())?;
+                    (text.trim() == label && text.starts_with(' '))
+                        .then(|| node.bounds().map(|b| b.y0))
+                        .flatten()
+                })
+                .next()
+                .unwrap_or_else(|| panic!("line number {label} is on screen"))
+        };
+        let y1 = gutter_y(&ctx, "1");
+        let y2 = gutter_y(&ctx, "2");
+        let gap = y2 - y1;
+        assert!(
+            (gap - 24.0).abs() < 1.0,
+            "the line numbers must stay one row apart (24px), got {gap}"
         );
     }
 }
