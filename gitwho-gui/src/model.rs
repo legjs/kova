@@ -1149,8 +1149,14 @@ pub fn fetch_avatar(login: &str, runner: &dyn Runner) -> Option<cpui::Bitmap> {
     let json: serde_json::Value = serde_json::from_str(&captured.stdout).ok()?;
     let url = json.get("avatar_url")?.as_str()?;
     // The fetch itself: no credentials, the CDN link is public.
-    let png = reqwest::blocking::get(url).ok()?.bytes().ok()?;
-    cpui::Bitmap::from_png(&png).ok()
+    let bytes = reqwest::blocking::get(url).ok()?.bytes().ok()?;
+    // GitHub's CDN answers in JPEG, whatever the url's spelling -- the
+    // magic number decides, not the decoder's guess (R8).
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        cpui::Bitmap::from_png(&bytes).ok()
+    } else {
+        cpui::Bitmap::from_jpeg(&bytes).ok()
+    }
 }
 
 #[cfg(test)]

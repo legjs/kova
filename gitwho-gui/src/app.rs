@@ -252,139 +252,146 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
 
     ui.column().w_fill().children(|ui| {
         // The toolbar sits beside the traffic lights, inset past them with
-        // room to breathe: the lights own the left of a title bar, and a
-        // toolbar that drew under them would be a toolbar half-hidden by
-        // the window's own buttons (the bug this replaces). The extra 8px
-        // keeps the first icon clear of the lights' hit area, which is
-        // wider than the lights themselves.
-        ui.row()
+        // room to breathe, and -- the line -- centred on the lights' own
+        // height: the lights sit in the title bar's strip (insets.height,
+        // ~28px), centred on it, and a toolbar row taller than that puts
+        // its icons on a different line than the lights (the bug this
+        // replaces). The row's height IS the lights' strip; the padding
+        // above and below makes the bar's own height.
+        let strip = bar.height.max(28.0);
+        ui.column()
             .w_fill()
-            .min_h(bar.height.max(45.0))
-            .pl(bar.left + 8.0)
-            .pr(6)
-            .gap(4)
-            .items_center()
-            .bg(theme.muted)
-            .drag_window()
+            .pt((45.0 - strip) / 2.0)
             .children(|ui| {
-                // The fold: a toolbar icon, as the reference design has it
-                // -- the sidebar's own toggle, not a handle on a seam and
-                // not a chevron that reads as "back".
-                let fold = ui
-                    .button("切换侧栏")
-                    .icon(if app.nav_collapsed {
-                        IconName::SidebarCollapsed
-                    } else {
-                        IconName::Sidebar
-                    })
-                    .icon_only()
-                    .ghost()
-                    .tooltip(if app.nav_collapsed {
-                        "展开侧栏"
-                    } else {
-                        "折叠侧栏"
-                    });
-                if fold.clicked() {
-                    app.nav_collapsed = !app.nav_collapsed;
-                }
-
-                // The doctor: an icon beside the fold, its findings in a
-                // popover under it. The panel is gone; the check is not --
-                // it runs on demand and says what it found, there (R12).
-                let doctor = ui
-                    .button("诊断")
-                    .icon(IconName::Heart)
-                    .icon_only()
-                    .ghost()
-                    .tooltip("诊断接线")
-                    .response();
-                if doctor.clicked() && app.doctor.state.is_none() {
-                    app.doctor.run(app.path.as_deref());
-                }
-                ui.popover(&doctor).children(|ui| {
-                    let theme = ui.theme();
-                    match &app.doctor.state {
-                        None => {
-                            ui.text("检查中…").muted().text_sm();
-                        }
-                        Some(state) => {
-                            let problems = state
-                                .findings
-                                .iter()
-                                .filter(|f| f.level == gitwho::doctor::Level::Problem)
-                                .count();
-                            let warnings = state
-                                .findings
-                                .iter()
-                                .filter(|f| f.level == gitwho::doctor::Level::Warn)
-                                .count();
-                            let oks = state
-                                .findings
-                                .iter()
-                                .filter(|f| f.level == gitwho::doctor::Level::Ok)
-                                .count();
-                            ui.row().gap(16).children(|ui| {
-                                for (label, count, colour) in [
-                                    ("通过", oks, theme.success),
-                                    ("警告", warnings, theme.warning),
-                                    ("错误", problems, theme.danger),
-                                ] {
-                                    ui.column().gap(1).children(|ui| {
-                                        ui.text(label).muted().text_size(11.0);
-                                        ui.text(count.to_string())
-                                            .text_size(17.0)
-                                            .font_semibold()
-                                            .text_color(colour);
-                                    });
-                                }
+                ui.row()
+                    .w_fill()
+                    .h(strip)
+                    .pl(bar.left + 8.0)
+                    .pr(6)
+                    .gap(4)
+                    .items_center()
+                    .bg(theme.muted)
+                    .drag_window()
+                    .children(|ui| {
+                        // The fold: a toolbar icon, as the reference design has it
+                        // -- the sidebar's own toggle, not a handle on a seam and
+                        // not a chevron that reads as "back".
+                        let fold = ui
+                            .button("切换侧栏")
+                            .icon(if app.nav_collapsed {
+                                IconName::SidebarCollapsed
+                            } else {
+                                IconName::Sidebar
+                            })
+                            .icon_only()
+                            .ghost()
+                            .tooltip(if app.nav_collapsed {
+                                "展开侧栏"
+                            } else {
+                                "折叠侧栏"
                             });
-                            for finding in &state.findings {
-                                if finding.level == gitwho::doctor::Level::Problem
-                                    || finding.level == gitwho::doctor::Level::Warn
-                                {
-                                    ui.row().gap(6).items_start().children(|ui| {
-                                        let colour =
-                                            doctor_view::level_color(finding.level, &theme);
-                                        ui.column().w(3.0).rounded(2.0).bg(colour);
-                                        ui.column().gap(2).children(|ui| {
-                                            ui.text(finding.check.clone())
-                                                .font_semibold()
-                                                .text_sm();
-                                            ui.text(crate::messages::config_error(
-                                                &finding.message,
-                                            ))
-                                            .muted()
-                                            .text_sm();
-                                        });
+                        if fold.clicked() {
+                            app.nav_collapsed = !app.nav_collapsed;
+                        }
+
+                        // The doctor: an icon beside the fold, its findings in a
+                        // popover under it. The panel is gone; the check is not --
+                        // it runs on demand and says what it found, there (R12).
+                        let doctor = ui
+                            .button("诊断")
+                            .icon(IconName::Heart)
+                            .icon_only()
+                            .ghost()
+                            .tooltip("诊断接线")
+                            .response();
+                        if doctor.clicked() && app.doctor.state.is_none() {
+                            app.doctor.run(app.path.as_deref());
+                        }
+                        ui.popover(&doctor).children(|ui| {
+                            let theme = ui.theme();
+                            match &app.doctor.state {
+                                None => {
+                                    ui.text("检查中…").muted().text_sm();
+                                }
+                                Some(state) => {
+                                    let problems = state
+                                        .findings
+                                        .iter()
+                                        .filter(|f| f.level == gitwho::doctor::Level::Problem)
+                                        .count();
+                                    let warnings = state
+                                        .findings
+                                        .iter()
+                                        .filter(|f| f.level == gitwho::doctor::Level::Warn)
+                                        .count();
+                                    let oks = state
+                                        .findings
+                                        .iter()
+                                        .filter(|f| f.level == gitwho::doctor::Level::Ok)
+                                        .count();
+                                    ui.row().gap(16).children(|ui| {
+                                        for (label, count, colour) in [
+                                            ("通过", oks, theme.success),
+                                            ("警告", warnings, theme.warning),
+                                            ("错误", problems, theme.danger),
+                                        ] {
+                                            ui.column().gap(1).children(|ui| {
+                                                ui.text(label).muted().text_size(11.0);
+                                                ui.text(count.to_string())
+                                                    .text_size(17.0)
+                                                    .font_semibold()
+                                                    .text_color(colour);
+                                            });
+                                        }
                                     });
+                                    for finding in &state.findings {
+                                        if finding.level == gitwho::doctor::Level::Problem
+                                            || finding.level == gitwho::doctor::Level::Warn
+                                        {
+                                            ui.row().gap(6).items_start().children(|ui| {
+                                                let colour =
+                                                    doctor_view::level_color(finding.level, &theme);
+                                                ui.column().w(3.0).rounded(2.0).bg(colour);
+                                                ui.column().gap(2).children(|ui| {
+                                                    ui.text(finding.check.clone())
+                                                        .font_semibold()
+                                                        .text_sm();
+                                                    ui.text(crate::messages::config_error(
+                                                        &finding.message,
+                                                    ))
+                                                    .muted()
+                                                    .text_sm();
+                                                });
+                                            });
+                                        }
+                                    }
+                                    if problems == 0 && warnings == 0 {
+                                        ui.text("接线全部正常").muted().text_sm();
+                                    }
                                 }
                             }
-                            if problems == 0 && warnings == 0 {
-                                ui.text("接线全部正常").muted().text_sm();
+                            if let Some(error) = &app.doctor.error {
+                                ui.text(error.clone()).text_color(theme.danger).text_sm();
                             }
+                        });
+
+                        ui.text("kova").font_semibold();
+
+                        ui.spacer();
+
+                        // The refresh: the listing is the sidebar's content, so its
+                        // refresh lives where the toolbar's actions live.
+                        if ui
+                            .button("刷新仓库列表")
+                            .icon(IconName::Refresh)
+                            .icon_only()
+                            .ghost()
+                            .tooltip("刷新仓库列表")
+                            .clicked()
+                        {
+                            repos_view::refresh(&mut app.repos, app.path.as_deref());
                         }
-                    }
-                    if let Some(error) = &app.doctor.error {
-                        ui.text(error.clone()).text_color(theme.danger).text_sm();
-                    }
-                });
-
-                ui.text("kova").font_semibold();
-
-                ui.spacer();
-
-                // The refresh: the listing is the sidebar's content, so its
-                // refresh lives where the toolbar's actions live.
-                if ui
-                    .button("刷新仓库列表")
-                    .icon(IconName::Refresh)
-                    .icon_only()
-                    .ghost()
-                    .tooltip("刷新仓库列表")
-                    .clicked()
-                {
-                    repos_view::refresh(&mut app.repos, app.path.as_deref());
-                }
+                    });
             });
         ui.row().w_fill().h(1.0).bg(theme.border);
     });

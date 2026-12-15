@@ -18,7 +18,7 @@ rust-version = "1.89"
 # CPUI renders on the CPU -- no GPU context, no Metal toolchain, a couple of
 # megabytes of binary. Pinned exactly: 0.2.0 is the version this GUI was
 # written against, and the API is not yet stable across releases.
-cpui = "=0.2.0"
+cpui = { version = "=0.2.0", features = ["jpeg"] }
 gitwho = { path = ".." }
 # syntect is the file preview's highlighter, and two-face is its syntax
 # set: syntect's own dump holds 75 languages (no TOML, no TypeScript,
