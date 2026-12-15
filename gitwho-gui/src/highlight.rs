@@ -175,13 +175,38 @@ pub fn line(file_name: &str, index: usize, lines: &[String]) -> Option<StyledLin
     let mut highlighted: Vec<StyledLine> = Vec::with_capacity(lines.len());
     let mut highlighter = HighlightLines::new(&syntax, &theme);
     for text in lines {
+        // The syntax set is the *newlines* one: its rules expect every
+        // line to end with a newline, and a line without one leaves the
+        // state machine stuck mid-rule -- a Python docstring, opened on
+        // one line, never closes and the rest of the file tints as
+        // string/comment (the bug this replaces). The newline fed, the
+        // runs trimmed back off.
+        let fed = if text.ends_with('\n') {
+            text.clone()
+        } else {
+            format!("{text}\n")
+        };
         let ranges = highlighter
-            .highlight_line(text, &syntaxes)
+            .highlight_line(&fed, &syntaxes)
             .unwrap_or_default();
-        let runs = ranges
+        let mut runs: Vec<(String, cpui::Color)> = ranges
             .into_iter()
             .map(|(style, text)| (text.to_string(), to_color(style.foreground)))
             .collect();
+        // The fed newline comes back as a run; take it off the end so the
+        // runs join to the line as the file has it.
+        if let Some((last, colour)) = runs.last_mut() {
+            if let Some(trimmed) = last.strip_suffix('\n') {
+                let trimmed = trimmed.to_string();
+                if trimmed.is_empty() {
+                    let colour = *colour;
+                    runs.pop();
+                    let _ = colour;
+                } else {
+                    *last = trimmed;
+                }
+            }
+        }
         highlighted.push(StyledLine { runs });
     }
 
@@ -271,5 +296,38 @@ mod tests {
                 "{extension} must highlight as {language}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod newline_tests {
+    use super::*;
+
+    /// A docstring opened on one line and closed later must not tint the
+    /// rest of the file as comment: the newlines syntax set needs every
+    /// fed line to end with a newline, or its state machine sticks
+    /// mid-rule (the bug this pins -- a real 36-line python file came
+    /// out all comment-grey).
+    #[test]
+    fn a_docstring_does_not_swallow_the_rest_of_the_file() {
+        let lines: Vec<String> = vec![
+            "import argparse".to_string(),
+            "\"\"\"doc".to_string(),
+            "still doc".to_string(),
+            "\"\"\"".to_string(),
+            "def main():".to_string(),
+        ];
+        let styled = line("doc.py", 4, &lines).expect("highlighted");
+        let keyword = Color {
+            r: 0xa7 as f32 / 255.0,
+            g: 0x1d as f32 / 255.0,
+            b: 0x5d as f32 / 255.0,
+            a: 1.0,
+        };
+        assert!(
+            styled.runs.iter().any(|(_, colour)| *colour == keyword),
+            "def after the docstring must be keyword-coloured: {:?}",
+            styled.runs
+        );
     }
 }

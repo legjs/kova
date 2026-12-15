@@ -1258,3 +1258,46 @@ mod no_wrap_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod preview_colour_tests {
+    use super::tests::host;
+    use super::FilesView;
+
+    /// The preview paints real syntax colours: a python file with a
+    /// docstring renders with saturated pixels on screen (the bug this
+    /// pins: the whole file came out comment-grey).
+    #[test]
+    fn the_preview_paints_syntax_colours() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("doc.py"),
+            "import argparse\n\"\"\"doc\nline\n\"\"\"\ndef main():\n    return 1\n",
+        )
+        .expect("write");
+
+        let mut view = FilesView::new();
+        view.open(dir.path());
+        view.open_file(&dir.path().join("doc.py"));
+        let (mut ctx, mut target, mut app) = host(view);
+        ctx.frame(&mut target, &mut app);
+
+        let snapshot = target.snapshot();
+        let saturated = snapshot
+            .pixels
+            .iter()
+            .filter(|p| {
+                let (r, g, b) = (
+                    ((**p >> 16) & 0xff) as i32,
+                    ((**p >> 8) & 0xff) as i32,
+                    (**p & 0xff) as i32,
+                );
+                (r - g).abs() > 40 || (g - b).abs() > 40 || (r - b).abs() > 40
+            })
+            .count();
+        assert!(
+            saturated > 0,
+            "the preview must paint syntax colours, found {saturated} saturated pixels"
+        );
+    }
+}
