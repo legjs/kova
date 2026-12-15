@@ -1134,6 +1134,25 @@ fn shim_dir() -> Option<PathBuf> {
         .map(|home| PathBuf::from(home).join(".local/share/gitwho/shims"))
 }
 
+/// Fetches the avatar of a GitHub login, as a decoded bitmap.
+///
+/// The provider's own API is asked, with the account's token (the same
+/// one the listing used -- a private account's avatar is not public
+/// either), and the picture is fetched without any credentials: the URL
+/// GitHub answers with is a public CDN link. `None` when anything fails
+/// -- an avatar is a face, and a missing face is a faceless row, not an
+/// error worth stopping the listing for.
+pub fn fetch_avatar(login: &str, runner: &dyn Runner) -> Option<cpui::Bitmap> {
+    let captured = runner
+        .run("gh", &["api", &format!("users/{login}")])
+        .ok()??;
+    let json: serde_json::Value = serde_json::from_str(&captured.stdout).ok()?;
+    let url = json.get("avatar_url")?.as_str()?;
+    // The fetch itself: no credentials, the CDN link is public.
+    let png = reqwest::blocking::get(url).ok()?.bytes().ok()?;
+    cpui::Bitmap::from_png(&png).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -21,6 +21,7 @@ use crate::files_view;
 use crate::history_view::{self, HistorySignal, HistoryView};
 use crate::repos_view::{self, ReposView};
 use crate::theme;
+use crate::widgets;
 
 /// The app's state.
 ///
@@ -138,13 +139,17 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
     let bar = ui.title_bar_insets();
 
     ui.column().w_fill().children(|ui| {
+        // The toolbar sits beside the traffic lights, on their own line,
+        // inset past them (pl(bar.left)): the lights own the left of a
+        // title bar, and a toolbar that drew under them would be a
+        // toolbar half-hidden by the window's own buttons (the bug this
+        // replaced).
         ui.row()
             .w_fill()
             .min_h(bar.height.max(45.0))
             .pl(bar.left)
-            .pr(bar.right)
-            .px(8)
-            .gap(8)
+            .pr(6)
+            .gap(4)
             .items_center()
             .bg(theme.muted)
             .drag_window()
@@ -302,23 +307,18 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                     .w_fill();
             });
 
-            // The list, scrolling: one group per account, the account's
-            // name as its header, the repositories as rows.
+            // The list, scrolling: one group per account. The account's
+            // name is not a header row -- the foot already says whose list
+            // this is, and a header would say it twice (R8) -- so the
+            // groups just sit under each other.
             let groups = app.repos.state.groups.clone();
             let listed = app.repos.state.listed;
             let search = app.repos.search.to_lowercase();
-            ui.scroll().w_fill().h_fill().px(8).gap(1).children(|ui| {
+            ui.scroll().w_fill().h_fill().px(8).gap(2).children(|ui| {
                 if !listed {
                     ui.text("点右上「刷新仓库列表」列出仓库").muted().text_sm();
                 }
                 for group in &groups {
-                    // The group header: the account's name, small and
-                    // muted -- the list is the content, the groups are
-                    // its sections.
-                    ui.text(group.account.clone())
-                        .muted()
-                        .text_size(11.0)
-                        .font_semibold();
                     for repo in &group.repos {
                         let name = repo.full_name.to_lowercase();
                         let description = repo.description.to_lowercase();
@@ -332,35 +332,53 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                         let selected = app.files.repo().is_some_and(|open| {
                             repo.local_path.as_ref().is_some_and(|path| open == path)
                         });
+                        // The row is a column so the description sits
+                        // under the name, and the whole of it -- both
+                        // lines -- is the hover's and the selection's
+                        // ground, not one line of it: a hover that lit
+                        // two half-rows is two rows pretending to be one
+                        // (R8, the bug this replaces).
                         let ground = if selected {
                             theme.selection
                         } else {
                             cpui::Color::hex(0).alpha(0.0)
                         };
                         let row = ui
-                            .row()
+                            .column()
                             .w_fill()
-                            .gap(8)
-                            .items_center()
+                            .gap(1)
                             .px(6)
-                            .py(5)
+                            .py(6)
                             .rounded(theme.radius)
                             .bg(ground)
                             .hover(|s| s.bg(theme.secondary))
                             .children_with_response(|ui| {
-                                ui.icon(IconName::FileGit)
-                                    .text_color(theme.muted_foreground);
-                                ui.text(repo.full_name.clone()).text_sm().truncate();
-                                ui.spacer();
-                                // The local mark: a check in the
-                                // green, the same mark the cards used.
-                                if local {
-                                    ui.icon(IconName::Check).text_color(theme.success);
+                                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                    ui.icon(IconName::FileGit)
+                                        .text_color(theme.muted_foreground);
+                                    ui.text(repo.full_name.clone()).text_sm().truncate();
+                                    ui.spacer();
+                                    // The local mark: a check in the
+                                    // green, the same mark the cards used.
+                                    if local {
+                                        ui.icon(IconName::Check).text_color(theme.success);
+                                    }
+                                });
+                                // The description, weakened: small, muted,
+                                // one line -- the second question a
+                                // browsing list answers, after "which
+                                // one?".
+                                if !repo.description.is_empty() {
+                                    ui.text(repo.description.clone())
+                                        .muted()
+                                        .text_size(11.0)
+                                        .truncate();
                                 }
                             });
                         if row.1.clicked() {
                             if let Some(path) = repo.local_path.clone() {
                                 app.files.open(&path);
+                                app.repos.remember(&repo.full_name);
                                 app.repo_tab = RepoTab::Files;
                             } else if app.repos.clone.is_none() {
                                 app.repos.confirm_clone =
@@ -423,31 +441,21 @@ fn render_account(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
             .items_center()
             .hover(|s| s.bg(theme.secondary))
             .children_with_response(|ui| {
-                // The avatar: the provider's mark, the same square the
-                // accounts panel uses -- GH on dark, GT on green.
-                let provider = row.as_ref().map(|row| row.provider.as_str());
-                let (initials, mark) = match provider {
-                    Some("gitea") => ("GT", 0x3b7d3bu32),
-                    _ => ("GH", 0x1d1d1fu32),
-                };
-                let _ = initials;
-                ui.column()
-                    .w(30.0)
-                    .h(30.0)
-                    .rounded(8.0)
-                    .bg(cpui::Color::hex(mark))
-                    .items_center()
-                    .justify_center()
-                    .children(|ui| {
-                        ui.text(if provider == Some("gitea") {
-                            "GT"
-                        } else {
-                            "GH"
-                        })
-                        .text_size(12.0)
-                        .font_semibold()
-                        .text_color(cpui::Color::hex(0xffffff));
-                    });
+                // The avatar: the account's own picture, fetched at listing
+                // time; the login's initials until it arrives or if it
+                // never does. A face, not a provider's mark (R8).
+                let name = row.as_ref().map(|row| row.name.clone()).unwrap_or_default();
+                // The avatar, placed first because the Element holds a
+                // borrow of `ui` until it is dropped.
+                {
+                    let mut avatar = ui.avatar(name).small();
+                    if let Some(picture) =
+                        app.repos.avatars.get(&current.clone().unwrap_or_default())
+                    {
+                        avatar = avatar.image(picture);
+                    }
+                    let _ = &avatar;
+                }
                 match &row {
                     Some(row) => {
                         ui.column().gap(1).children(|ui| {
@@ -502,6 +510,14 @@ fn render_main(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
         .h_fill()
         .bg(theme.background)
         .children(|ui| {
+            if app.files.repo().is_none() {
+                // Nothing is open: the recent repositories, clickable, so
+                // the right side is an answer -- "here is where you were"
+                // -- rather than an invitation to go somewhere else first
+                // (R8).
+                render_recent(ui, app);
+                return;
+            }
             let back = match app.repo_tab {
                 RepoTab::Files => files_view::render(ui, &mut app.files, &mut app.repo_tab),
                 RepoTab::History => {
@@ -516,11 +532,85 @@ fn render_main(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                 }
             };
             if let HistorySignal::Back = back {
-                // The browser's back button closes the repository, back to the
-                // invitation.
+                // The browser's back button closes the repository, back to
+                // the recent list.
                 app.files.close();
             }
         });
+}
+
+/// The recent repositories, newest first, as clickable cards: what the
+/// right side shows when nothing is open.
+///
+/// A recent repository whose local path is gone is a name, not a card --
+/// shown greyed rather than hidden, because "it was here yesterday" is
+/// information too, and clicking it says what happened instead of doing
+/// nothing (R8).
+fn render_recent(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
+    let theme = ui.theme();
+    let recent = app.repos.recent.clone();
+    ui.column().w_fill().h_fill().p(24).gap(12).children(|ui| {
+        ui.column().gap(2).children(|ui| {
+            ui.text("最近打开").font_semibold().text_size(17.0);
+            ui.text("点一个仓库继续浏览").muted().text_sm();
+        });
+        if recent.is_empty() {
+            ui.text("还没有打开过仓库：从左侧列表点一个开始。")
+                .muted()
+                .text_sm();
+            return;
+        }
+        for name in &recent {
+            // The repository's row in the listing: its description, and
+            // its local path if it is still there.
+            let row = app
+                .repos
+                .state
+                .groups
+                .iter()
+                .flat_map(|group| &group.repos)
+                .find(|repo| &repo.full_name == name)
+                .cloned();
+            let path = app.repos.recent_path(name);
+            let ground = if path.is_some() {
+                theme.surface
+            } else {
+                theme.muted
+            };
+            let card = ui
+                .column()
+                .w_fill()
+                .gap(4)
+                .px(12)
+                .py(10)
+                .bg(ground)
+                .border(1.0, theme.border)
+                .rounded(theme.radius)
+                .hover(|s| s.bg(theme.secondary))
+                .children_with_response(|ui| {
+                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                        ui.icon(IconName::FileGit)
+                            .text_color(theme.muted_foreground);
+                        ui.text(name.clone()).font_semibold().text_sm();
+                        if path.is_none() {
+                            widgets::tag(ui, "本地已不存在", widgets::TagTone::Warn);
+                        }
+                    });
+                    if let Some(description) = row.as_ref().map(|row| row.description.clone()) {
+                        if !description.is_empty() {
+                            ui.text(description).muted().text_size(11.0).truncate();
+                        }
+                    }
+                });
+            if card.1.clicked() {
+                if let Some(path) = path {
+                    app.files.open(&path);
+                    app.repos.remember(name);
+                    app.repo_tab = RepoTab::Files;
+                }
+            }
+        }
+    });
 }
 
 /// Opens the app's window and runs until it closes.
@@ -859,5 +949,104 @@ mod snapshot_tests {
             out.extend(std::iter::repeat_n(0, padding as usize));
         }
         std::fs::write(file, out).expect("write the bitmap");
+    }
+}
+
+#[cfg(test)]
+mod recent_tests {
+    use super::*;
+    use cpui::{Context, Offscreen};
+
+    /// The recent list: remembered repositories show as clickable cards,
+    /// and clicking one opens it.
+    #[test]
+    fn the_recent_list_shows_and_opens() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("accounts.toml");
+        std::fs::write(
+            &path,
+            "[defaults]\naccount = \"Personal\"\n\n[[accounts]]\nname = \"Personal\"\nprovider = \"github\"\nlogin = \"zulezhe\"\nemail = \"acme@example.com\"\nmatch = [\"github.com/zulezhe/**\"]\n",
+        )
+        .expect("write config");
+
+        // A local repository to open and to remember.
+        let repo_dir = dir.path().join("one");
+        std::fs::create_dir(&repo_dir).expect("mkdir");
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo_dir)
+            .status()
+            .expect("git init");
+
+        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        app.repos.state.listed = true;
+        app.repos.state.groups.push(crate::model::RepoGroup {
+            account: "Personal".to_string(),
+            provider: "github".to_string(),
+            repos: vec![crate::model::RepoRow {
+                full_name: "zulezhe/one".to_string(),
+                private: false,
+                clone_url: String::new(),
+                ssh_url: String::new(),
+                html_url: String::new(),
+                updated_at: "2026-12-01T00:00:00Z".to_string(),
+                description: "the one".to_string(),
+                fork: false,
+                archived: false,
+                local_path: Some(repo_dir.clone()),
+            }],
+        });
+        app.repos.remember("zulezhe/one");
+        app.files.close();
+
+        let mut ctx = Context::new(theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        ctx.frame(&mut target, &mut app);
+
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains("最近打开") && text.contains("zulezhe/one"),
+            "the recent list must be shown: {text}"
+        );
+        assert!(
+            text.contains("the one"),
+            "the recent card must show the description: {text}"
+        );
+
+        // Clicking the card opens the repository.
+        let node = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.label()
+                    .is_some_and(|label| label.contains("zulezhe/one"))
+                    || node
+                        .value()
+                        .is_some_and(|value| value.contains("zulezhe/one"))
+            })
+            .map(|(_, node)| node.clone())
+            .expect("the recent card is on screen");
+        let bounds = node.bounds().expect("the card has bounds");
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(
+            app.files.repo().map(|path| path.to_path_buf()),
+            Some(repo_dir),
+            "clicking a recent card must open the repository"
+        );
     }
 }

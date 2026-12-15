@@ -67,6 +67,10 @@ pub struct ReposView {
     /// Off by default: the scan walks the disk, and a user who only wanted
     /// to see what is on the server should not have to wait for it.
     pub show_local: bool,
+    /// The provider avatar of each account, fetched once when the listing
+    /// runs: the account at the sidebar's foot is a person, and the
+    /// person's picture is their own, not a provider's initials (R8).
+    pub avatars: std::collections::HashMap<String, cpui::Bitmap>,
     /// The account shown in the repository column.
     ///
     /// `None` means all of them. The listing is per account, but the *view*
@@ -83,6 +87,10 @@ pub struct ReposView {
     /// The repository a click is asking about cloning, as
     /// `(full_name, clone_url)`: the confirm dialog is open for it.
     pub confirm_clone: Option<(String, String)>,
+    /// The repositories recently opened, newest first: what the right side
+    /// shows when nothing is open. Kept to a handful, because "recent" is
+    /// a short list or it is not recent.
+    pub recent: Vec<String>,
 }
 
 /// The visibility filter of the cards.
@@ -98,6 +106,25 @@ impl ReposView {
     /// A panel that has not listed anything yet.
     pub fn new() -> ReposView {
         ReposView::default()
+    }
+
+    /// Remembers `repo` as recently opened: newest first, no duplicates,
+    /// a handful kept -- "recent" is a short list or it is not recent.
+    pub fn remember(&mut self, repo: &str) {
+        self.recent.retain(|name| name != repo);
+        self.recent.insert(0, repo.to_string());
+        self.recent.truncate(8);
+    }
+
+    /// The local path of a recently-opened repository, if it is still in
+    /// the listing: the recent row opens it the same way the list does.
+    pub fn recent_path(&self, repo: &str) -> Option<std::path::PathBuf> {
+        self.state
+            .groups
+            .iter()
+            .flat_map(|group| &group.repos)
+            .find(|row| row.full_name == repo)
+            .and_then(|row| row.local_path.clone())
     }
 
     /// A panel holding the last listing, restored from `cache`.
@@ -310,6 +337,21 @@ fn render_toolbar(ui: &mut Ui<'_>, view: &mut ReposView, config_file: Option<&Pa
 /// so the action lives once and cannot drift (R8).
 pub fn refresh(view: &mut ReposView, config_file: Option<&Path>) {
     view.error = None;
+    // The avatars of the accounts being listed: fetched once here, off
+    // the frame loop. A miss leaves the row as the initials, which is a
+    // face, not a failure (R8).
+    if let Some(config_file) = config_file {
+        if let Ok(config) = gitwho::config::Config::load(config_file) {
+            let runner = gitwho::sources::ProcessRunner::unshimmed();
+            for account in &config.accounts {
+                if !view.avatars.contains_key(&account.name) {
+                    if let Some(avatar) = model::fetch_avatar(&account.login, &runner) {
+                        view.avatars.insert(account.name.clone(), avatar);
+                    }
+                }
+            }
+        }
+    }
     match run_listing(config_file, view.selected.as_deref(), view.show_local) {
         Ok(state) => {
             // A selected account that has gone is no longer selected:
