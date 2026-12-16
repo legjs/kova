@@ -64,7 +64,13 @@ pub struct GitwhoApp {
     status_rx: Option<std::sync::mpsc::Receiver<crate::macos_status::StatusAction>>,
     /// Keeps the menu bar item alive for as long as the app runs.
     status: Option<crate::macos_status::StatusItem>,
-    /// A "check for updates" was asked from the menu bar; Task 11 picks
+    /// The last update check's result, shown as a banner until closed.
+    update_result: Option<crate::update_check::CheckResult>,
+    /// Whether an update check is running on its thread.
+    update_checking: bool,
+    /// The running check's result arrives here; the waker wakes `update`.
+    update_rx: Option<std::sync::mpsc::Receiver<crate::update_check::CheckResult>>,
+    /// A "check for updates" was asked from the menu bar; `update` picks
     /// it up. It is a flag rather than a direct call so the menu bar's
     /// action handling stays synchronous and testable.
     update_check_requested: bool,
@@ -96,6 +102,9 @@ impl Default for GitwhoApp {
             status_booted: false,
             status_rx: None,
             status: None,
+            update_result: None,
+            update_checking: false,
+            update_rx: None,
             update_check_requested: false,
             inspector: crate::inspector::Inspector::new(),
             accounts_dialog: crate::accounts_dialog::AccountsDialog::new(None),
@@ -126,6 +135,9 @@ impl GitwhoApp {
             status_booted: false,
             status_rx: None,
             status: None,
+            update_result: None,
+            update_checking: false,
+            update_rx: None,
             update_check_requested: false,
         }
     }
@@ -201,6 +213,31 @@ impl App for GitwhoApp {
                 Some(AppRequest::Quit) => app.quit(),
                 None => {}
             }
+        }
+        // Update check: a result that landed shows as a banner; a
+        // request starts the check on a thread of its own (the request
+        // is network I/O, never on the frame loop).
+        if let Some(receiver) = &self.update_rx {
+            if let Ok(result) = receiver.try_recv() {
+                self.update_result = Some(result);
+                self.update_checking = false;
+                self.update_rx = None;
+            }
+        }
+        if self.update_check_requested && !self.update_checking {
+            self.update_check_requested = false;
+            self.update_checking = true;
+            let (sender, receiver) = std::sync::mpsc::channel();
+            self.update_rx = Some(receiver);
+            let waker = app.waker();
+            std::thread::spawn(move || {
+                let result = crate::update_check::check(
+                    crate::update_check::current_version(),
+                    crate::update_check::DEFAULT_FEED,
+                );
+                let _ = sender.send(result);
+                waker.wake();
+            });
         }
         let cache = repos_cache_path(self.path.as_deref());
         if let Some(repo) = self.repos.poll(cache.as_deref()) {
@@ -286,6 +323,7 @@ impl App for GitwhoApp {
         self.inspector.begin();
         ui.column().w_fill().h_fill().children(|ui| {
             render_title_bar(ui, self);
+            render_update_banner(ui, self);
             ui.row().w_fill().h_fill().children(|ui| {
                 render_sidebar(ui, self);
                 render_main(ui, self);
@@ -337,6 +375,44 @@ fn repo_full_name(path: &std::path::Path) -> String {
 /// The window's traffic lights are the system's -- the app draws none of
 /// its own. The bar keeps clear of them via the title bar insets and
 /// drags the window as a title bar should.
+/// The update check's result: one line under the toolbar, coloured by
+/// outcome, with a close button. It stays until closed -- a result that
+/// vanishes before it is read is a result the user never saw (R8).
+fn render_update_banner(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
+    let Some(result) = app.update_result.clone() else {
+        return;
+    };
+    use crate::update_check::CheckResult;
+    let theme = ui.theme();
+    let (message, color) = match &result {
+        CheckResult::UpToDate => (
+            format!("已是最新版本（{}）", crate::update_check::current_version()),
+            theme.success,
+        ),
+        CheckResult::Newer(version) => (
+            format!(
+                "发现新版本 {version}（当前 {}）",
+                crate::update_check::current_version()
+            ),
+            theme.warning,
+        ),
+        CheckResult::Failed(reason) => (reason.clone(), theme.danger),
+    };
+    ui.row()
+        .w_fill()
+        .px(12)
+        .py(6)
+        .gap(8)
+        .items_center()
+        .bg(theme.surface)
+        .children(|ui| {
+            ui.text(message).text_sm().text_color(color);
+            if ui.button("关闭").small().ghost().clicked() {
+                app.update_result = None;
+            }
+        });
+}
+
 fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
     let theme = ui.theme();
 
@@ -1027,6 +1103,62 @@ mod tests {
         app.handle_status_action(StatusAction::Theme(Appearance::Dark));
         ctx.frame(&mut target, &mut app);
         assert_eq!(app.applied_appearance, Some(Appearance::Dark));
+    }
+
+    /// The update check's outcome is a banner under the toolbar; an
+    /// unconfigured feed says so (not "up to date"), and its close
+    /// button clears it.
+    #[test]
+    fn the_update_check_result_shows_as_a_banner_and_closes() {
+        use crate::update_check::CheckResult;
+        let has = |ctx: &Context, text: &str| {
+            ctx.accessibility().nodes.iter().any(|(_, node)| {
+                node.label().is_some_and(|label| label.contains(text))
+                    || node.value().is_some_and(|value| value.contains(text))
+            })
+        };
+        let mut ctx = Context::new(theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp {
+            update_result: Some(CheckResult::Newer("v0.5.0".to_string())),
+            ..GitwhoApp::default()
+        };
+        ctx.frame(&mut target, &mut app);
+        assert!(
+            has(&ctx, "发现新版本 v0.5.0"),
+            "a newer release must name its version on screen"
+        );
+
+        app.update_result = Some(CheckResult::Failed("未配置更新源".to_string()));
+        ctx.frame(&mut target, &mut app);
+        assert!(has(&ctx, "未配置更新源"), "a failure must be shown as such");
+
+        // Close it: click the banner's button.
+        let node = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("关闭"))
+            .map(|(_, node)| node.clone())
+            .expect("the close button is on screen");
+        let bounds = node.bounds().expect("the close button has bounds");
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(
+            app.update_result, None,
+            "the close button clears the banner"
+        );
+        assert!(
+            !has(&ctx, "未配置更新源"),
+            "the cleared banner must be gone"
+        );
     }
 
     /// The toolbar offers the fold, the doctor and the refresh, as icons.

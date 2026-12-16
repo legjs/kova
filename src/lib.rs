@@ -1,3 +1,10 @@
+/// The product's version, from the root package's `Cargo.toml`.
+///
+/// `--version` reports the build script's richer `-dev+commit` string; the
+/// update check compares against this plain release version, which is also
+/// what the release tags carry.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub mod config;
 pub mod credential;
 pub mod discover;

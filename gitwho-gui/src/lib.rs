@@ -28,4 +28,5 @@ pub mod model;
 pub mod repos_cache;
 pub mod repos_view;
 pub mod theme;
+pub mod update_check;
 pub mod widgets;
