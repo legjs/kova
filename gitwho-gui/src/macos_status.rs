@@ -191,28 +191,22 @@ mod imp {
             let _: *mut AnyObject = msg_send![raw_item, retain];
             let item = Retained::from_raw(raw_item)?;
 
-            // The button shows the app's own icon, at menu bar size -- the
-            // same mark as the Dock, not a different symbol (the icon the
-            // user asked to match). NSApplication.applicationIconImage is
-            // the bundle's icon; a plain `cargo run` gets the generic one,
-            // and a null answer falls back to a symbol.
+            // The menu bar mark is a monochrome template symbol, as the
+            // system's own items are (the app icon stays multi-colour in
+            // the Dock and Finder). 20x20 rather than the default glyph
+            // size: at the default size it read as a speck next to the
+            // system's items.
             let button: *mut AnyObject = msg_send![&*item, button];
-            let application: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-            let icon: *mut AnyObject = msg_send![application, applicationIconImage];
-            if !icon.is_null() {
-                let () = msg_send![icon, setSize: CGSize::new(18.0, 18.0)];
-                let () = msg_send![button, setImage: icon];
-            } else {
-                let symbol = ns_string("person.crop.circle");
-                let image: *mut AnyObject = msg_send![
-                    class!(NSImage),
-                    imageWithSystemSymbolName: symbol,
-                    accessibilityDescription: std::ptr::null_mut::<AnyObject>()
-                ];
-                if !image.is_null() {
-                    let () = msg_send![image, setTemplate: Bool::YES];
-                    let () = msg_send![button, setImage: image];
-                }
+            let symbol = ns_string("person.crop.circle");
+            let image: *mut AnyObject = msg_send![
+                class!(NSImage),
+                imageWithSystemSymbolName: symbol,
+                accessibilityDescription: std::ptr::null_mut::<AnyObject>()
+            ];
+            if !image.is_null() {
+                let () = msg_send![image, setTemplate: Bool::YES];
+                let () = msg_send![image, setSize: CGSize::new(20.0, 20.0)];
+                let () = msg_send![button, setImage: image];
             }
             let tooltip = ns_string("kova");
             let () = msg_send![button, setToolTip: tooltip];

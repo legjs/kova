@@ -18,8 +18,17 @@ const TREE_WIDTH: f32 = 300.0;
 const INDENT: f32 = 14.0;
 /// The height of a row in the tree or a line of a file.
 const ROW_HEIGHT: f32 = 24.0;
-/// The gutter column's width: five digits and the padding on each side.
+/// The gutter column's minimum width (at the default 11.5px font,
+/// `gutter_width_for` computes 52.5).
 const GUTTER_WIDTH: f32 = 44.0;
+/// The minimap column's width, in logical pixels.
+const MINIMAP_WIDTH: f32 = 72.0;
+
+/// The gutter column's width for a font size: five monospaced digits
+/// (Menlo's advance is ~0.6em) plus 8px padding on each side.
+fn gutter_width_for(font_size: f32) -> f32 {
+    (font_size * 0.6 * 5.0 + 18.0).max(GUTTER_WIDTH)
+}
 
 /// The left panel's three views, switched where the tree's search box used
 /// to be.
@@ -345,7 +354,7 @@ fn render_file_tree(
                 })
                 .hover(|s| {
                     if !selected {
-                        s.bg(crate::theme::hover_row())
+                        s.bg(crate::theme::hover_row(theme.is_dark()))
                     } else {
                         s
                     }
@@ -453,6 +462,7 @@ fn render_search_panel(
     repo: &Path,
     inspector: &mut crate::inspector::Inspector,
 ) {
+    let theme = ui.theme();
     ui.text_input(&mut view.search_query)
         .placeholder("搜索仓库内容")
         .small()
@@ -486,7 +496,7 @@ fn render_search_panel(
                 .gap(6)
                 .items_center()
                 .px(4)
-                .hover(|s| s.bg(crate::theme::hover_row()))
+                .hover(|s| s.bg(crate::theme::hover_row(theme.is_dark())))
                 .children_with_response(|ui| {
                     let name = hit
                         .relative
@@ -598,7 +608,7 @@ fn render_history_panel(
                         if selected {
                             s
                         } else {
-                            s.bg(crate::theme::hover_row())
+                            s.bg(crate::theme::hover_row(theme.is_dark()))
                         }
                     })
                     .children_with_response(|ui| {
@@ -653,7 +663,7 @@ fn render_history_panel(
                         if selected {
                             s
                         } else {
-                            s.bg(crate::theme::hover_row())
+                            s.bg(crate::theme::hover_row(theme.is_dark()))
                         }
                     })
                     .children_with_response(|ui| {
@@ -863,25 +873,36 @@ pub fn render(
         };
 
         ui.row().w_fill().h_fill().gap(10).children(|ui| {
-            // The left panel's three views, switched by the segmented
-            // control where the tree's search box used to be: the files
-            // themselves, a search over the repository's content, and the
-            // commit history. The right pane follows the choice.
+            // The left panel's three views, switched by the three icon
+            // buttons where the tree's search box used to be: the files
+            // (tree), the search (its box appears directly below), and the
+            // history (the commit list below). The right pane follows the
+            // choice. The active icon keeps the outlined treatment so the
+            // chosen view is visible before anything is read.
             ui.column().w(TREE_WIDTH).h_fill().gap(6).children(|ui| {
-                let mut panel = view.panel;
-                let switched = ui
-                    .segmented(&mut panel)
-                    .small()
-                    .w_fill()
-                    .aria_label("浏览面板")
-                    .children(|group| {
-                        group.item(Panel::Files, "文件");
-                        group.item(Panel::Search, "搜索");
-                        group.item(Panel::History, "历史");
-                    });
-                if switched {
-                    view.panel = panel;
-                }
+                ui.row().w_fill().gap(2).items_center().children(|ui| {
+                    for (panel, label, icon) in [
+                        (Panel::Files, "文件", IconName::Files),
+                        (Panel::Search, "搜索", IconName::Search),
+                        (Panel::History, "历史", IconName::History),
+                    ] {
+                        let button = ui
+                            .button(label)
+                            .icon(icon)
+                            .icon_only()
+                            .small()
+                            .tooltip(label);
+                        let button = if view.panel == panel {
+                            button.outline()
+                        } else {
+                            button.ghost()
+                        };
+                        if button.clicked() {
+                            view.panel = panel;
+                        }
+                    }
+                    ui.spacer();
+                });
                 match view.panel {
                     Panel::Files => render_file_tree(ui, view, &repo, inspector),
                     Panel::Search => render_search_panel(ui, view, &repo, inspector),
@@ -909,8 +930,12 @@ pub fn render(
                                 .collect();
                             let mut closed_this_frame = false;
                             for (index, name, active) in tabs {
+                                // The active tab is selected ground with
+                                // a semibold name: `surface` on the pane's
+                                // own ground was invisible in both themes
+                                // (the "no active tab" bug).
                                 let ground = if active {
-                                    theme.surface
+                                    theme.selection
                                 } else {
                                     cpui::Color::hex(0).alpha(0.0)
                                 };
@@ -926,7 +951,7 @@ pub fn render(
                                         if active {
                                             s
                                         } else {
-                                            s.bg(crate::theme::hover_row())
+                                            s.bg(crate::theme::hover_row(theme.is_dark()))
                                         }
                                     })
                                     .children_with_response(|ui| {
@@ -936,7 +961,11 @@ pub fn render(
                                             14.0,
                                             crate::file_icons::color_for(&name),
                                         );
-                                        ui.text(name.clone()).text_sm();
+                                        if active {
+                                            ui.text(name.clone()).text_sm().font_semibold();
+                                        } else {
+                                            ui.text(name.clone()).text_sm().muted();
+                                        }
                                         if ui
                                             .button(format!("关闭 {name}"))
                                             .icon(IconName::Close)
@@ -1158,11 +1187,16 @@ pub fn render(
                                 })
                                 .fold(0.0f32, f32::max);
                             let content_width = (columns * width_of_column + 24.0).max(200.0);
+                            // The gutter must be at least as wide as its
+                            // five digits at this font size plus padding: at
+                            // 44px an 11.5px gutter's text ran into the code
+                            // (the overlap the user saw).
                             let gutter_width = if editor.line_numbers {
-                                GUTTER_WIDTH
+                                gutter_width_for(font_size)
                             } else {
                                 0.0
                             };
+                            let minimap_width = if editor.minimap { MINIMAP_WIDTH } else { 0.0 };
                             let gutter_text = (1..=shown.len())
                                 .map(|i| format!("{i:>5}"))
                                 .collect::<Vec<_>>()
@@ -1177,12 +1211,12 @@ pub fn render(
                                 .scrollbar(cpui::Scrollbar::Auto)
                                 .children_with_response(|ui| {
                                     ui.row()
-                                        .w(gutter_width + content_width)
+                                        .w(gutter_width + content_width + minimap_width)
                                         .items_start()
                                         .children(|ui| {
                                             if editor.line_numbers {
                                                 ui.column()
-                                                    .w(GUTTER_WIDTH)
+                                                    .w(gutter_width)
                                                     .bg(crate::theme::gutter(dark))
                                                     .px(8)
                                                     .children(|ui| {
@@ -1229,6 +1263,66 @@ pub fn render(
                                                 .text_size(font_size)
                                                 .line_height(line_height);
                                             });
+                                            // The minimap: one thin bar
+                                            // per code line on the right,
+                                            // indented and sized to the
+                                            // line's own text, so the shape
+                                            // of the file is read without
+                                            // reading it.
+                                            if editor.minimap {
+                                                let mini_line =
+                                                    (line_height * 0.12).clamp(2.0, 3.5);
+                                                let map_height =
+                                                    (shown.len() as f32 * mini_line).max(1.0);
+                                                let map_lines = shown.clone();
+                                                let ink = crate::theme::gutter_ink(dark);
+                                                ui.column()
+                                                    .w(MINIMAP_WIDTH)
+                                                    .bg(crate::theme::gutter(dark))
+                                                    .children(|ui| {
+                                                        ui.canvas(MINIMAP_WIDTH, map_height)
+                                                            .pointer_events_none()
+                                                            .paint(move |p| {
+                                                                for (index, line) in
+                                                                    map_lines.iter().enumerate()
+                                                                {
+                                                                    let trimmed = line.trim_end();
+                                                                    if trimmed.trim().is_empty() {
+                                                                        continue;
+                                                                    }
+                                                                    let indent = trimmed
+                                                                        .chars()
+                                                                        .take_while(|c| *c == ' ')
+                                                                        .count()
+                                                                        as f32;
+                                                                    let len =
+                                                                        trimmed.chars().count()
+                                                                            as f32
+                                                                            - indent;
+                                                                    let x = 4.0 + indent * 0.5;
+                                                                    if x >= MINIMAP_WIDTH - 6.0 {
+                                                                        continue;
+                                                                    }
+                                                                    let width = (len * 0.7).clamp(
+                                                                        2.0,
+                                                                        MINIMAP_WIDTH - x - 4.0,
+                                                                    );
+                                                                    let y =
+                                                                        index as f32 * mini_line;
+                                                                    p.rect(
+                                                                        cpui::Rect::new(
+                                                                            x,
+                                                                            y,
+                                                                            width,
+                                                                            (mini_line - 0.6)
+                                                                                .max(1.0),
+                                                                        ),
+                                                                        ink,
+                                                                    );
+                                                                }
+                                                            });
+                                                    });
+                                            }
                                         });
                                 });
                             inspector.add("代码预览区", file_name.clone(), pane.1.rect());
@@ -1733,7 +1827,7 @@ mod ui_regression_tests {
             ctx.frame(&mut target, &mut app);
         }
         let snapshot = target.snapshot();
-        let hover = crate::theme::hover_row();
+        let hover = crate::theme::hover_row(false);
         let want = (a(hover.a) << 24) | (a(hover.r) << 16) | (a(hover.g) << 8) | a(hover.b);
         let painted = (0..720)
             .flat_map(|y| (0..320).map(move |x| (x, y)))
@@ -2314,5 +2408,18 @@ mod editor_settings_tests {
         assert_eq!(expand_tabs("a\tb", 2), "a b");
         assert_eq!(expand_tabs("汉字\tx", 4), "汉字    x");
         assert_eq!(expand_tabs("no tabs", 4), "no tabs");
+    }
+
+    /// The gutter is wide enough for five digits at any font size: the
+    /// overlap the user saw came from a fixed 44px gutter.
+    #[test]
+    fn the_gutter_width_covers_its_digits_and_grows_with_the_font() {
+        let width = super::gutter_width_for(11.5);
+        assert!(
+            width >= 11.5 * 0.6 * 5.0 + 16.0,
+            "five digits plus padding must fit: {width}"
+        );
+        assert!(super::gutter_width_for(16.0) > width);
+        assert!(super::gutter_width_for(6.0) >= 44.0);
     }
 }

@@ -86,11 +86,16 @@ pub fn gutter_ink(dark: bool) -> Color {
     }
 }
 
-/// The row hover colour: darker than the sidebar's own ground, visible
-/// beside the white cards. One function, so every list that hovers a row
-/// hovers it the same visible way (R8).
-pub fn hover_row() -> Color {
-    Color::hex(0xdfe2e7)
+/// The row hover colour, by theme: darker than the sidebar's own ground
+/// in the light theme, lighter than the row's own ground in the dark one
+/// -- a white hover under white text is unreadable (R8). One function, so
+/// every list hovers a row the same visible way.
+pub fn hover_row(dark: bool) -> Color {
+    if dark {
+        Color::hex(0x2a2f38)
+    } else {
+        Color::hex(0xdfe2e7)
+    }
 }
 
 /// The stable colour of the account called `name`.
@@ -169,6 +174,17 @@ pub fn fonts() -> FontSet {
 
 #[cfg(test)]
 mod tests {
+    /// The hover row is theme-aware: light grey in the light theme, a
+    /// darker-than-text-surface grey in the dark one (never white under
+    /// white text).
+    #[test]
+    fn the_hover_row_follows_the_theme() {
+        assert_eq!(hover_row(false), Color::hex(0xdfe2e7));
+        let dark = hover_row(true);
+        assert_ne!(dark, hover_row(false));
+        assert_ne!(dark, Color::hex(0xffffff));
+    }
+
     use super::*;
 
     /// An account's colour is stable, and different accounts differ.

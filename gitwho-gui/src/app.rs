@@ -731,7 +731,7 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                             .py(6)
                             .rounded(theme.radius)
                             .bg(ground)
-                            .hover(|s| s.bg(theme::hover_row()))
+                            .hover(|s| s.bg(theme::hover_row(theme.is_dark())))
                             .children_with_response(|ui| {
                                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                                     ui.icon(IconName::FileGit)
@@ -1312,6 +1312,7 @@ mod tests {
             "字重",
             "制表符长度",
             "行号",
+            "小地图",
         ] {
             assert!(
                 text.contains(expected),
@@ -1700,7 +1701,7 @@ mod hover_and_marks {
         let theme = theme::kova();
         // The hover colour must differ from both grounds it can sit on.
         let ground_row = theme.muted;
-        let hover = theme::hover_row();
+        let hover = theme::hover_row(false);
         let (r1, g1, b1) = (hover.r, hover.g, hover.b);
         let (r2, g2, b2) = (ground_row.r, ground_row.g, ground_row.b);
         let distance = ((r1 - r2) + (g1 - g2) + (b1 - b2)).abs();

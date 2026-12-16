@@ -25,6 +25,8 @@ pub struct EditorSettings {
     pub tab_size: u8,
     /// Whether the line-number gutter is shown.
     pub line_numbers: bool,
+    /// Whether the code minimap is drawn at the right of the preview.
+    pub minimap: bool,
 }
 
 impl Default for EditorSettings {
@@ -36,6 +38,7 @@ impl Default for EditorSettings {
             font_weight: 400,
             tab_size: 4,
             line_numbers: true,
+            minimap: true,
         }
     }
 }
@@ -113,6 +116,9 @@ impl Settings {
             if let Some(numbers) = editor.get("line_numbers").and_then(|item| item.as_bool()) {
                 out.line_numbers = numbers;
             }
+            if let Some(minimap) = editor.get("minimap").and_then(|item| item.as_bool()) {
+                out.minimap = minimap;
+            }
             settings.editor = out;
         }
         settings
@@ -137,13 +143,15 @@ impl Settings {
              line_height = {}\n\
              font_weight = {}\n\
              tab_size = {}\n\
-             line_numbers = {}\n",
+             line_numbers = {}\n\
+             minimap = {}\n",
             escape(&editor.font),
             number(editor.font_size),
             number(editor.line_height),
             editor.font_weight,
             editor.tab_size,
             editor.line_numbers,
+            editor.minimap,
         )
     }
 
@@ -211,6 +219,7 @@ mod tests {
                 font_weight: 500,
                 tab_size: 2,
                 line_numbers: false,
+                minimap: false,
             },
         };
         settings.save(&path).expect("save");

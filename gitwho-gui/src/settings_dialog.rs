@@ -441,6 +441,16 @@ fn editor_page(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) -> bool {
             inputs_changed = true;
         }
     });
+    row(
+        ui,
+        "小地图",
+        "在代码右侧显示代码缩略图",
+        |ui| {
+            if ui.switch(&mut editor.minimap, "").changed() {
+                inputs_changed = true;
+            }
+        },
+    );
 
     changed |= inputs_changed;
     changed |= editor.font != before_font;
