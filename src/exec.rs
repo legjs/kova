@@ -32,6 +32,14 @@ pub fn plan_cleared() -> EnvPlan {
 
 /// The account's token and url under every name its provider's tools read.
 pub fn plan_env(runner: &dyn Runner, account: &Account) -> Result<EnvPlan, TokenError> {
+    // A provider with no variables (GitLab, whose credential is the
+    // keychain's) injects nothing and has nothing to ask a CLI for.
+    if account.provider.variables().is_empty() {
+        return Ok(EnvPlan {
+            remove: cleared(),
+            set: BTreeMap::new(),
+        });
+    }
     let token = sources::token(runner, &account.token_owner())?;
     let url = account.url.clone().unwrap_or_default();
 

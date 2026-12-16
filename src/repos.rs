@@ -112,6 +112,12 @@ fn list_args(account: &Account) -> Result<Vec<String>, ReposError> {
             "--slurp".to_string(),
             "/user/repos?per_page=100".to_string(),
         ]),
+        Provider::Gitlab => Err(ReposError::Failed {
+            account: account.name.clone(),
+            program: "gitlab".to_string(),
+            detail: "a gitlab account has no CLI here; listing its repositories is not supported"
+                .to_string(),
+        }),
         Provider::Gitea => {
             let url = account.url.as_deref().ok_or_else(|| ReposError::NoUrl {
                 account: account.name.clone(),
@@ -263,7 +269,14 @@ pub fn parse(stdout: &str) -> Result<Vec<Repo>, String> {
 /// `runner` runs the provider's CLI with `env` set and everything else
 /// cleared, so the answer is that account's and no other.
 pub fn list(account: &Account, runner: &dyn crate::sources::Runner) -> Result<Listed, ReposError> {
-    let program = account.provider.cli();
+    let Some(program) = account.provider.cli() else {
+        return Err(ReposError::Failed {
+            account: account.name.clone(),
+            program: account.provider.name().to_string(),
+            detail: "a gitlab account has no CLI here; listing its repositories is not supported"
+                .to_string(),
+        });
+    };
     let args = list_args(account)?;
     let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
 

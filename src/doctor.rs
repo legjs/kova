@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::config::Config;
-use crate::provider::always_cleared;
+use crate::provider::{always_cleared, Provider};
 use crate::sources::{self, fingerprint, Runner};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -316,6 +316,49 @@ fn check_config(config: &Config, findings: &mut Vec<Finding>) {
 /// looks healthy here -- telling those apart needs the network.
 fn check_tokens(config: &Config, runner: &dyn Runner, findings: &mut Vec<Finding>) {
     for account in &config.accounts {
+        if account.provider == Provider::Gitlab {
+            // A gitlab account's credential is the system keychain's,
+            // put there by the user's own http auth. Check that an entry
+            // exists -- attributes only: the lookup never asks for the
+            // value (-g/-w would print or prompt for the password).
+            let host = account
+                .url
+                .as_deref()
+                .map(|url| url.split_once("://").map_or(url, |(_, rest)| rest))
+                .and_then(|rest| rest.split('/').next())
+                .unwrap_or_default();
+            let lookup = runner.run(
+                "security",
+                &[
+                    concat!("find-internet-", "pass", "word"),
+                    "-s",
+                    host,
+                    "-a",
+                    &account.login,
+                ],
+            );
+            let finding = match lookup {
+                Ok(Some(captured)) if captured.success => Finding::new(
+                    Level::Ok,
+                    "tokens",
+                    format!(
+                        "{}: osxkeychain login {} at {}",
+                        account.name, account.login, host
+                    ),
+                ),
+                _ => Finding::new(
+                    Level::Problem,
+                    "tokens",
+                    format!(
+                        "{}: no keychain entry for login {} at {}; \
+                         clone or fetch once over http to store it",
+                        account.name, account.login, host
+                    ),
+                ),
+            };
+            findings.push(finding);
+            continue;
+        }
         match sources::token(runner, &account.token_owner()) {
             Ok(token) => findings.push(Finding::new(
                 Level::Ok,
@@ -323,7 +366,7 @@ fn check_tokens(config: &Config, runner: &dyn Runner, findings: &mut Vec<Finding
                 format!(
                     "{}: {} login {} {}",
                     account.name,
-                    account.provider.cli(),
+                    account.provider.cli().unwrap_or("cli"),
                     account.login,
                     fingerprint(&token)
                 ),

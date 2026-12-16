@@ -971,17 +971,21 @@ fn clone_into(
 
     // The credential helper reads the token from the child's environment,
     // where it never appears on a command line (R10).
-    let (token_var, user) = match account.provider {
-        gitwho::provider::Provider::Github => ("GH_TOKEN", "x-access-token".to_string()),
-        gitwho::provider::Provider::Gitea => ("GITEA_TOKEN", account.login.clone()),
+    let helper = match account.provider {
+        gitwho::provider::Provider::Github => Some(("GH_TOKEN", "x-access-token".to_string())),
+        gitwho::provider::Provider::Gitea => Some(("GITEA_TOKEN", account.login.clone())),
+        // A gitlab account's credential is the system keychain's: no
+        // helper override, the normal credential lookup answers.
+        gitwho::provider::Provider::Gitlab => None,
     };
-    let helper =
-        format!("!f() {{ echo username={user}; echo {{PASSWORD_k7m2q8}}=${token_var}; }}; f");
 
     let mut command = std::process::Command::new("git");
+    if let Some((token_var, user)) = helper {
+        let helper =
+            format!("!f() {{ echo username={user}; echo {{PASSWORD_k7m2q8}}=${token_var}; }}; f");
+        command.arg("-c").arg(format!("credential.helper={helper}"));
+    }
     command
-        .arg("-c")
-        .arg(format!("credential.helper={helper}"))
         .args(["clone", "--progress"])
         .arg(clone_url)
         .arg(destination);

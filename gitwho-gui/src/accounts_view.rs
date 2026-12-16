@@ -31,7 +31,11 @@ use crate::widgets;
 /// `Config::parse` refuses any other provider, so a free-text field would let
 /// the user write a file that does not load. The dropdown cannot: the value is
 /// always one of these two.
-pub const PROVIDERS: [(&str, &str); 2] = [("github", "GitHub"), ("gitea", "Gitea")];
+pub const PROVIDERS: [(&str, &str); 3] = [
+    ("github", "GitHub"),
+    ("gitea", "Gitea"),
+    ("gitlab", "GitLab"),
+];
 
 /// The width of the form's label column, in logical pixels.
 const LABEL_WIDTH: f32 = 104.0;
@@ -2417,9 +2421,9 @@ mod tests {
     /// The provider dropdown offers exactly the two providers the config
     /// accepts.
     #[test]
-    fn the_provider_dropdown_offers_only_the_two_legal_providers() {
+    fn the_provider_dropdown_offers_only_the_legal_providers() {
         let values: Vec<&str> = PROVIDERS.iter().map(|(value, _)| *value).collect();
-        assert_eq!(values, vec!["github", "gitea"]);
+        assert_eq!(values, vec!["github", "gitea", "gitlab"]);
     }
 
     /// The form's provider is one of the two, whatever the file said.

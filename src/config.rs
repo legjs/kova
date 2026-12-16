@@ -149,6 +149,12 @@ impl Config {
                 {
                     "a gitea `url` must start with https:// or http://"
                 }
+                (Provider::Gitlab, None) => "a gitlab account needs `url`, the server's address",
+                (Provider::Gitlab, Some(url))
+                    if !url.starts_with("https://") && !url.starts_with("http://") =>
+                {
+                    "a gitlab `url` must start with https:// or http://"
+                }
                 (Provider::Github, Some(_)) => "github means github.com, so `url` is not allowed",
                 _ => continue,
             };

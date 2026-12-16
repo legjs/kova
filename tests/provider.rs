@@ -45,10 +45,15 @@ fn forgejo_is_accepted_as_gitea() {
 
 #[test]
 fn an_unknown_provider_is_rejected_naming_the_valid_ones() {
-    let message = parse("gitlab").unwrap_err().to_string();
+    let message = parse("bitbucket").unwrap_err().to_string();
     assert!(
-        message.contains("github") && message.contains("gitea"),
+        message.contains("github") && message.contains("gitea") && message.contains("gitlab"),
         "{message}"
+    );
+    assert_eq!(
+        parse("gitlab").unwrap(),
+        Provider::Gitlab,
+        "gitlab is now a provider"
     );
 }
 
@@ -59,8 +64,13 @@ fn a_capitalised_provider_is_rejected_rather_than_guessed() {
 
 #[test]
 fn the_cli_that_holds_each_providers_token() {
-    assert_eq!(Provider::Github.cli(), "gh");
-    assert_eq!(Provider::Gitea.cli(), "tea");
+    assert_eq!(Provider::Github.cli(), Some("gh"));
+    assert_eq!(Provider::Gitea.cli(), Some("tea"));
+    assert_eq!(
+        Provider::Gitlab.cli(),
+        None,
+        "gitlab reads the keychain, not a CLI"
+    );
 }
 
 /// Fallbacks are read by tools but never set by gitwho: gh reads GITHUB_TOKEN

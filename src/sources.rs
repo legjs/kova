@@ -478,6 +478,8 @@ pub enum TokenError {
     },
     #[error("{account}: a gitea account needs `url`, the server's https address")]
     NoUrl { account: String },
+    #[error("{account}: a gitlab account's credential is the system keychain's; no CLI token is read for it")]
+    GitlabNoCli { account: String },
     #[error(
         "{account}: `tea login ls -o json` did not return a login list: {detail}; \
          check that `tea login ls -o json` works"
@@ -559,6 +561,9 @@ pub fn token(runner: &dyn Runner, owner: &TokenOwner) -> Result<String, TokenErr
     match owner.provider {
         Provider::Github => gh_token(runner, owner),
         Provider::Gitea => tea_token(runner, owner),
+        Provider::Gitlab => Err(TokenError::GitlabNoCli {
+            account: owner.account.to_string(),
+        }),
     }
 }
 

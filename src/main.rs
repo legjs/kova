@@ -1205,7 +1205,7 @@ fn whoami(quiet: bool) -> Result<ExitCode, String> {
         None => println!("{:<12}{} (from accounts.toml)", "email", account.email),
     }
 
-    let cli = account.provider.cli();
+    let cli = account.provider.cli().unwrap_or("osxkeychain");
     println!("{:<12}{}", "provider", account.provider.name());
     match account.url.as_deref() {
         Some(url) => println!("{:<12}{cli} login {} at {url}", "token", account.login),
@@ -1241,7 +1241,9 @@ fn whoami(quiet: bool) -> Result<ExitCode, String> {
     println!("{:<30}VALUE FROM", "VARIABLE");
     for (name, value) in account.provider.variables() {
         let from = match value {
-            gitwho::provider::Value::Token => format!("{cli} login {}", account.login),
+            gitwho::provider::Value::Token => {
+                format!("{cli} login {}", account.login)
+            }
             gitwho::provider::Value::Url => account.url.clone().unwrap_or_default(),
         };
         println!("{name:<30}{from}");
@@ -1409,7 +1411,12 @@ fn publish(
     };
 
     let plan = plan_env(&runner(), account).map_err(|e| e.to_string())?;
-    let cli = account.provider.cli();
+    let Some(cli) = account.provider.cli() else {
+        return Err(format!(
+            "{} is a gitlab account, and gitlab has no CLI here to create repositories with",
+            account.name
+        ));
+    };
     let program = runner()
         .resolve_in(cli, std::env::var_os("PATH").unwrap_or_default())
         .ok_or_else(|| {

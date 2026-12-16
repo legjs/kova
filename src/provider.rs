@@ -14,6 +14,7 @@ pub enum Provider {
     Github,
     #[serde(alias = "forgejo")]
     Gitea,
+    Gitlab,
 }
 
 /// What a variable is set to.
@@ -31,7 +32,7 @@ pub const FALLBACKS: &[&str] = &[
 ];
 
 impl Provider {
-    pub const ALL: [Provider; 2] = [Provider::Github, Provider::Gitea];
+    pub const ALL: [Provider; 3] = [Provider::Github, Provider::Gitea, Provider::Gitlab];
 
     /// Every variable this provider's tools read, and what it holds.
     pub fn variables(self) -> &'static [(&'static str, Value)] {
@@ -46,14 +47,21 @@ impl Provider {
                 ("GITEA_ACCESS_TOKEN", Value::Token),
                 ("GITEA_HOST", Value::Url),
             ],
+            // A GitLab account here is a local server over http: its
+            // credential lives in the system keychain and was put there
+            // by the user's own git/http auth -- nothing is injected
+            // into the environment for it.
+            Provider::Gitlab => &[],
         }
     }
 
-    /// The CLI that holds this provider's tokens.
-    pub fn cli(self) -> &'static str {
+    /// The CLI that holds this provider's tokens; None for a provider
+    /// with no CLI (GitLab reads its credential from the system keychain).
+    pub fn cli(self) -> Option<&'static str> {
         match self {
-            Provider::Github => "gh",
-            Provider::Gitea => "tea",
+            Provider::Github => Some("gh"),
+            Provider::Gitea => Some("tea"),
+            Provider::Gitlab => None,
         }
     }
 
@@ -62,6 +70,7 @@ impl Provider {
         match self {
             Provider::Github => "github",
             Provider::Gitea => "gitea",
+            Provider::Gitlab => "gitlab",
         }
     }
 }
