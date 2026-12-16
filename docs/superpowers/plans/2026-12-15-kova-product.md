@@ -359,5 +359,5 @@ fn drag_selecting_spans_lines() {
 
 （Task 4 与 Task 10 的数据追加于此）
 
-- Task 4（单 rich_text 2000 行帧耗时）：待测。
+- Task 4（单 rich_text 2000 行帧耗时）：**13.7ms/帧**（release，2000 行 × 2000 个 run + selectable + 双轴滚动；纯 text 对照 0.29ms）。低于 33ms 阈值 → 方案通过，`MAX_LINES` 取 **2000**。
 - Task 10（NSStatusItem 与 CPUI 共存）：待测。

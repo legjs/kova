@@ -1509,3 +1509,67 @@ mod gutter_tests {
         assert!(painted, "the gutter ground must be painted");
     }
 }
+
+#[cfg(test)]
+mod spike_single_rich_text {
+    use cpui::{App, Context, Offscreen, Ui};
+
+    /// A pane shaped like the planned one: one gutter text and one rich
+    /// text for all the code, in a both-axes scroll. Timing this decides
+    /// whether the cross-line selection plan is affordable.
+    struct Pane {
+        lines: Vec<String>,
+    }
+
+    impl App for Pane {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let n = self.lines.len();
+            let rows = self.lines.iter().map(|l| format!("{l}\n")).collect::<String>();
+            let gutter = (1..=n).map(|i| format!("{i:>5}")).collect::<Vec<_>>().join("\n");
+            ui.scroll().both_axes().w_fill().h_fill().children(|ui| {
+                ui.row().w(1400.0).children(|ui| {
+                    ui.text(gutter).mono().text_sm().line_height(24.0);
+                    let _ = rows;
+                    // The real shape: one rich text carrying every line as
+                    // its own run, exactly what the cross-line selection
+                    // plan needs.
+                    let lines = &self.lines;
+                    ui.rich_text::<()>(|t| {
+                        for (i, line) in lines.iter().enumerate() {
+                            let colour = if i % 3 == 0 {
+                                cpui::Color::hex(0x0033b3)
+                            } else if i % 3 == 1 {
+                                cpui::Color::hex(0x057414)
+                            } else {
+                                cpui::Color::hex(0x080808)
+                            };
+                            t.text(format!("{line}\n")).text_color(colour).mono();
+                        }
+                    })
+                    .selectable()
+                    .text_sm()
+                    .line_height(24.0);
+                });
+            });
+        }
+    }
+
+    #[test]
+    #[ignore = "timing spike; run with --release --ignored"]
+    fn measure_single_rich_text_frame_cost() {
+        for n in [2000usize] {
+            let lines: Vec<String> = (0..n)
+                .map(|i| format!("let x{i} = compute({i}, \"value\", compute_more({i}));"))
+                .collect();
+            let mut ctx = Context::new(crate::theme::kova());
+            let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("o");
+            let mut app = Pane { lines };
+            ctx.frame(&mut target, &mut app);
+            let t = std::time::Instant::now();
+            for _ in 0..5 {
+                ctx.frame(&mut target, &mut app);
+            }
+            println!("{n}-line single-text frame avg: {:?}", t.elapsed() / 5);
+        }
+    }
+}
