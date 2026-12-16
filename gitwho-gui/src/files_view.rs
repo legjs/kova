@@ -30,6 +30,32 @@ fn gutter_width_for(font_size: f32) -> f32 {
     (font_size * 0.6 * 5.0 + 18.0).max(GUTTER_WIDTH)
 }
 
+/// The diff's single line-number column: the new file's number for
+/// context and added lines, the old file's for removed lines; hunk headers
+/// and notes carry none. One number per line, as the file preview shows.
+fn diff_gutter_text(lines: &[crate::history::DiffLine]) -> String {
+    use crate::history::DiffLine;
+    lines
+        .iter()
+        .map(|line| match line {
+            DiffLine::Hunk { .. } | DiffLine::Note(_) => "     ".to_string(),
+            DiffLine::Context { new, .. } | DiffLine::Added { new, .. } => {
+                format!("{new:>5}")
+            }
+            DiffLine::Removed { old, .. } => format!("{old:>5}"),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Dragging the minimap: the pointer's vertical fraction `frac` says where
+/// the viewport's centre should land in the document; returns the main
+/// scroll offset for it, clamped to the scrollable range.
+fn minimap_target_scroll(frac: f32, content_height: f32, viewport_height: f32) -> f32 {
+    let max = (content_height - viewport_height).max(0.0);
+    (frac.clamp(0.0, 1.0) * content_height - viewport_height / 2.0).clamp(0.0, max)
+}
+
 /// The left panel's three views, switched where the tree's search box used
 /// to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -768,19 +794,7 @@ fn render_history_diff(
     } else {
         cpui::Color::hex(0x2f6faf)
     };
-    let gutter_text = lines
-        .iter()
-        .map(|line| match line {
-            crate::history::DiffLine::Hunk { .. } => "        ".to_string(),
-            crate::history::DiffLine::Context { old, new, .. } => {
-                format!("{old:>4} {new:>4}")
-            }
-            crate::history::DiffLine::Added { new, .. } => format!("     {new:>4}"),
-            crate::history::DiffLine::Removed { old, .. } => format!("{old:>4}      "),
-            crate::history::DiffLine::Note(_) => String::new(),
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let gutter_text = diff_gutter_text(&lines);
     let columns = lines
         .iter()
         .map(|line| match line {
@@ -793,7 +807,11 @@ fn render_history_diff(
         .max()
         .unwrap_or(0) as f32;
     let content_width = (columns * font_size * 0.713 + 24.0).max(300.0);
-    let gutter_width = 74.0;
+    // The diff's gutter carries one line number (the new file's for
+    // context and added lines, the old file's for removed ones), so it is
+    // the same width as the file preview's gutter for this font size --
+    // no second column, and no overlap when the font grows.
+    let gutter_width = gutter_width_for(font_size);
     let (_, response) = ui
         .scroll()
         .both_axes()
@@ -810,7 +828,7 @@ fn render_history_diff(
                     ui.column()
                         .w(gutter_width)
                         .bg(crate::theme::gutter(dark))
-                        .px(4)
+                        .px(8)
                         .children(|ui| {
                             ui.text(gutter_text)
                                 .mono()
@@ -886,12 +904,7 @@ pub fn render(
                         (Panel::Search, "搜索", IconName::Search),
                         (Panel::History, "历史", IconName::History),
                     ] {
-                        let button = ui
-                            .button(label)
-                            .icon(icon)
-                            .icon_only()
-                            .small()
-                            .tooltip(label);
+                        let button = ui.button(label).icon(icon).icon_only().tooltip(label);
                         let button = if view.panel == panel {
                             button.outline()
                         } else {
@@ -1196,145 +1209,200 @@ pub fn render(
                             } else {
                                 0.0
                             };
-                            let minimap_width = if editor.minimap { MINIMAP_WIDTH } else { 0.0 };
                             let gutter_text = (1..=shown.len())
                                 .map(|i| format!("{i:>5}"))
                                 .collect::<Vec<_>>()
                                 .join("\n");
-                            let pane = ui
-                                .scroll()
-                                .both_axes()
-                                .w_fill()
-                                .h_fill()
-                                .rounded(theme.radius)
-                                .bg(paper)
-                                .scrollbar(cpui::Scrollbar::Auto)
-                                .children_with_response(|ui| {
-                                    ui.row()
-                                        .w(gutter_width + content_width + minimap_width)
-                                        .items_start()
-                                        .children(|ui| {
-                                            if editor.line_numbers {
-                                                ui.column()
-                                                    .w(gutter_width)
-                                                    .bg(crate::theme::gutter(dark))
-                                                    .px(8)
-                                                    .children(|ui| {
-                                                        ui.text(gutter_text)
-                                                            .mono()
-                                                            .text_size(font_size)
-                                                            .text_color(crate::theme::gutter_ink(
-                                                                dark,
-                                                            ))
-                                                            .line_height(line_height);
-                                                    });
-                                            }
-                                            let search = view.search_file.clone();
-                                            ui.column().w(content_width).children(|ui| {
-                                                ui.rich_text::<()>(|t| {
-                                                    for (index, _line) in shown.iter().enumerate() {
-                                                        match crate::highlight::line_for(
-                                                            dark, &file_name, index, &shown,
-                                                        ) {
-                                                            Some(styled) => push_runs(
-                                                                t,
-                                                                styled.runs,
-                                                                &search,
-                                                                theme.selection,
-                                                                weight,
-                                                            ),
-                                                            None => {
-                                                                t.text(shown[index].clone())
-                                                                    .mono()
-                                                                    .font_weight(weight);
+                            let content_height =
+                                (shown.len() as f32 * line_height).max(line_height);
+                            let pending_scroll = view.pending_scroll.take();
+                            // The preview: the scrolling code pane, and --
+                            // beside it, outside the scroll -- the minimap
+                            // pinned to the right edge. It does not scroll
+                            // sideways with the code and its width does not
+                            // depend on the longest line.
+                            ui.row().w_fill().h_fill().gap(6).children(|ui| {
+                                let pane = ui
+                                    .scroll()
+                                    .both_axes()
+                                    .w_fill()
+                                    .h_fill()
+                                    .rounded(theme.radius)
+                                    .bg(paper)
+                                    .scrollbar(cpui::Scrollbar::Auto)
+                                    .children_with_response(|ui| {
+                                        ui.row()
+                                            .w(gutter_width + content_width)
+                                            .items_start()
+                                            .children(|ui| {
+                                                if editor.line_numbers {
+                                                    ui.column()
+                                                        .w(gutter_width)
+                                                        .bg(crate::theme::gutter(dark))
+                                                        .px(8)
+                                                        .children(|ui| {
+                                                            ui.text(gutter_text)
+                                                                .mono()
+                                                                .text_size(font_size)
+                                                                .text_color(
+                                                                    crate::theme::gutter_ink(dark),
+                                                                )
+                                                                .line_height(line_height);
+                                                        });
+                                                }
+                                                let search = view.search_file.clone();
+                                                ui.column().w(content_width).children(|ui| {
+                                                    ui.rich_text::<()>(|t| {
+                                                        for (index, _line) in
+                                                            shown.iter().enumerate()
+                                                        {
+                                                            match crate::highlight::line_for(
+                                                                dark, &file_name, index, &shown,
+                                                            ) {
+                                                                Some(styled) => push_runs(
+                                                                    t,
+                                                                    styled.runs,
+                                                                    &search,
+                                                                    theme.selection,
+                                                                    weight,
+                                                                ),
+                                                                None => {
+                                                                    t.text(shown[index].clone())
+                                                                        .mono()
+                                                                        .font_weight(weight);
+                                                                }
+                                                            }
+                                                            if index + 1 < shown.len() {
+                                                                t.text("\n").font_weight(weight);
                                                             }
                                                         }
-                                                        if index + 1 < shown.len() {
-                                                            t.text("\n").font_weight(weight);
-                                                        }
-                                                    }
-                                                })
-                                                // No truncate(): that is the
-                                                // single-line widget. The column
-                                                // is wide enough for the longest
-                                                // line, so wrapping never triggers
-                                                // and every \n stays one line.
-                                                .selectable()
-                                                .text_size(font_size)
-                                                .line_height(line_height);
+                                                    })
+                                                    // No truncate(): that is the
+                                                    // single-line widget. The column
+                                                    // is wide enough for the longest
+                                                    // line, so wrapping never triggers
+                                                    // and every \n stays one line.
+                                                    .selectable()
+                                                    .text_size(font_size)
+                                                    .line_height(line_height);
+                                                });
                                             });
-                                            // The minimap: one thin bar
-                                            // per code line on the right,
-                                            // indented and sized to the
-                                            // line's own text, so the shape
-                                            // of the file is read without
-                                            // reading it.
-                                            if editor.minimap {
-                                                let mini_line =
-                                                    (line_height * 0.12).clamp(2.0, 3.5);
-                                                let map_height =
-                                                    (shown.len() as f32 * mini_line).max(1.0);
-                                                let map_lines = shown.clone();
-                                                let ink = crate::theme::gutter_ink(dark);
-                                                ui.column()
-                                                    .w(MINIMAP_WIDTH)
-                                                    .bg(crate::theme::gutter(dark))
-                                                    .children(|ui| {
-                                                        ui.canvas(MINIMAP_WIDTH, map_height)
-                                                            .pointer_events_none()
-                                                            .paint(move |p| {
-                                                                for (index, line) in
-                                                                    map_lines.iter().enumerate()
-                                                                {
-                                                                    let trimmed = line.trim_end();
-                                                                    if trimmed.trim().is_empty() {
-                                                                        continue;
-                                                                    }
-                                                                    let indent = trimmed
-                                                                        .chars()
-                                                                        .take_while(|c| *c == ' ')
-                                                                        .count()
-                                                                        as f32;
-                                                                    let len =
-                                                                        trimmed.chars().count()
-                                                                            as f32
-                                                                            - indent;
-                                                                    let x = 4.0 + indent * 0.5;
-                                                                    if x >= MINIMAP_WIDTH - 6.0 {
-                                                                        continue;
-                                                                    }
-                                                                    let width = (len * 0.7).clamp(
-                                                                        2.0,
-                                                                        MINIMAP_WIDTH - x - 4.0,
-                                                                    );
-                                                                    let y =
-                                                                        index as f32 * mini_line;
-                                                                    p.rect(
-                                                                        cpui::Rect::new(
-                                                                            x,
-                                                                            y,
-                                                                            width,
-                                                                            (mini_line - 0.6)
-                                                                                .max(1.0),
-                                                                        ),
-                                                                        ink,
-                                                                    );
-                                                                }
-                                                            });
-                                                    });
-                                            }
-                                        });
-                                });
-                            inspector.add("代码预览区", file_name.clone(), pane.1.rect());
-                            if let Some(row) = view.pending_scroll.take() {
-                                ui.set_scroll_offset(&pane.1, row as f32 * line_height);
-                            }
+                                    });
+                                inspector.add("代码预览区", file_name.clone(), pane.1.rect());
+                                if let Some(row) = pending_scroll {
+                                    ui.set_scroll_offset(&pane.1, row as f32 * line_height);
+                                }
+                                // The minimap: pinned right, whole file
+                                // scaled in, viewport slider and drag to
+                                // scroll -- the same behaviour winc's
+                                // minimap has.
+                                if editor.minimap {
+                                    render_minimap(ui, &pane.1, &shown, content_height, dark);
+                                }
+                            });
                         }
                     }
                 }
             });
         });
     });
+}
+
+/// The preview's minimap, pinned to the right of `pane`: one thin bar per
+/// code line (indented and sized to the line's text), a translucent slider
+/// for the visible range, and drag-to-scroll -- pressing and moving on it
+/// centres the viewport where the pointer points.
+fn render_minimap(
+    ui: &mut Ui<'_>,
+    pane: &cpui::Response,
+    shown: &[String],
+    content_height: f32,
+    dark: bool,
+) {
+    let scroll = ui.scroll_offset(pane);
+    let ink = crate::theme::gutter_ink(dark);
+    let slider = if dark {
+        cpui::Color::hex(0xffffff).alpha(0.16)
+    } else {
+        cpui::Color::hex(0x000000).alpha(0.08)
+    };
+    let lines: Vec<String> = shown.to_vec();
+    ui.column()
+        .w(MINIMAP_WIDTH)
+        .h_fill()
+        .bg(crate::theme::gutter(dark))
+        .children(|ui| {
+            let map = ui
+                .canvas(MINIMAP_WIDTH, cpui::Sizing::FILL)
+                .aria_label("小地图")
+                .paint(move |p| {
+                    let (_, viewport_h) = p.size();
+                    if viewport_h <= 0.0 {
+                        return;
+                    }
+                    let max_scroll = (content_height - viewport_h).max(0.0);
+                    let line_count = lines.len().max(1);
+                    // Fit the whole document in one viewport-height of
+                    // minimap when the lines stay at least 0.75px apart; a
+                    // longer document keeps 0.75px per line and the minimap
+                    // itself scrolls in proportion to the main scroll.
+                    let fit_row = viewport_h / line_count as f32;
+                    let (row_h, map_scroll) = if fit_row >= 0.75 {
+                        (fit_row.min(3.0), 0.0)
+                    } else {
+                        let row_h = 0.75_f32;
+                        let map_content = line_count as f32 * row_h;
+                        let scroll_range = (map_content - viewport_h).max(0.0);
+                        let ratio = if max_scroll > 0.0 {
+                            (scroll / max_scroll).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        (row_h, scroll_range * ratio)
+                    };
+                    for (index, line) in lines.iter().enumerate() {
+                        let y = index as f32 * row_h - map_scroll;
+                        if y + row_h < 0.0 || y > viewport_h {
+                            continue;
+                        }
+                        let trimmed = line.trim_end();
+                        if trimmed.trim().is_empty() {
+                            continue;
+                        }
+                        let indent = trimmed.chars().take_while(|c| *c == ' ').count() as f32;
+                        let len = trimmed.chars().count() as f32 - indent;
+                        let x = 4.0 + indent * 0.5;
+                        if x >= MINIMAP_WIDTH - 6.0 {
+                            continue;
+                        }
+                        let width = (len * 0.7).clamp(2.0, MINIMAP_WIDTH - x - 4.0);
+                        p.rect(cpui::Rect::new(x, y, width, (row_h - 0.6).max(1.0)), ink);
+                    }
+                    // The viewport slider: where the visible range sits.
+                    let slider_h = (viewport_h / content_height * viewport_h)
+                        .clamp(14.0_f32.min(viewport_h), viewport_h);
+                    let slider_top = if max_scroll > 0.0 {
+                        (scroll / max_scroll).clamp(0.0, 1.0) * (viewport_h - slider_h)
+                    } else {
+                        0.0
+                    };
+                    p.rounded(
+                        cpui::Rect::new(0.0, slider_top, MINIMAP_WIDTH, slider_h),
+                        4.0,
+                        slider,
+                    );
+                });
+            let map_rect = map.rect();
+            if map.pressed() {
+                if let Some((_, pointer_y)) = ui.pointer() {
+                    let viewport_h = map_rect.h.max(1.0);
+                    let local = (pointer_y - map_rect.y).clamp(0.0, viewport_h);
+                    let target =
+                        minimap_target_scroll(local / viewport_h, content_height, viewport_h);
+                    ui.set_scroll_offset(pane, target);
+                }
+            }
+        });
 }
 
 /// A line with its tabs expanded to spaces at `tab_size` columns, each tab
@@ -2421,5 +2489,52 @@ mod editor_settings_tests {
         );
         assert!(super::gutter_width_for(16.0) > width);
         assert!(super::gutter_width_for(6.0) >= 44.0);
+    }
+
+    /// The history diff's gutter carries one number per line: the new
+    /// file's for context and additions, the old file's for removals.
+    #[test]
+    fn the_diff_gutter_shows_one_number_per_line() {
+        use crate::history::DiffLine;
+        let lines = vec![
+            DiffLine::Hunk {
+                header: "@@ -1,2 +1,2 @@".to_string(),
+                old: 1,
+                new: 1,
+            },
+            DiffLine::Context {
+                old: 1,
+                new: 1,
+                text: "a".to_string(),
+            },
+            DiffLine::Removed {
+                old: 2,
+                text: "b".to_string(),
+            },
+            DiffLine::Added {
+                new: 2,
+                text: "c".to_string(),
+            },
+        ];
+        let text = super::diff_gutter_text(&lines);
+        let rows: Vec<&str> = text.split('\n').collect();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].trim(), "");
+        assert_eq!(rows[1].trim(), "1");
+        assert_eq!(rows[2].trim(), "2");
+        assert_eq!(rows[3].trim(), "2");
+    }
+
+    /// Dragging the minimap maps the pointer's fraction to a clamped
+    /// scroll offset with the viewport centred on it.
+    #[test]
+    fn the_minimap_drag_centres_the_viewport_and_clamps() {
+        // 1000px of content in a 200px viewport: max scroll 800.
+        assert_eq!(super::minimap_target_scroll(0.0, 1000.0, 200.0), 0.0);
+        assert_eq!(super::minimap_target_scroll(1.0, 1000.0, 200.0), 800.0);
+        // The middle of the document puts the viewport centre on 500.
+        assert_eq!(super::minimap_target_scroll(0.5, 1000.0, 200.0), 400.0);
+        // A document that fits does not scroll.
+        assert_eq!(super::minimap_target_scroll(0.5, 100.0, 200.0), 0.0);
     }
 }

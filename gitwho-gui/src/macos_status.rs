@@ -11,6 +11,10 @@ use std::sync::mpsc::Sender;
 
 use cpui::{Appearance, Waker};
 
+/// kova's mark (the two overlapping circles of the app icon) as a white
+/// glyph on transparent, for the menu bar's template image.
+const MENU_MARK: &[u8] = include_bytes!("../assets/menu-mark.png");
+
 /// 菜单项发出的动作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusAction {
@@ -118,7 +122,7 @@ mod imp {
     use objc2::{class, msg_send, sel};
     use objc2_core_foundation::CGSize;
 
-    use super::{menu_entries, StatusAction, StatusItem};
+    use super::{menu_entries, StatusAction, StatusItem, MENU_MARK};
 
     /// 菜单动作的接收端：一次安装，进程生命周期内不变。
     static SINK: OnceLock<Mutex<Option<Sender<StatusAction>>>> = OnceLock::new();
@@ -191,22 +195,25 @@ mod imp {
             let _: *mut AnyObject = msg_send![raw_item, retain];
             let item = Retained::from_raw(raw_item)?;
 
-            // The menu bar mark is a monochrome template symbol, as the
-            // system's own items are (the app icon stays multi-colour in
-            // the Dock and Finder). 20x20 rather than the default glyph
-            // size: at the default size it read as a speck next to the
-            // system's items.
+            // The menu bar mark is kova's own glyph -- the two overlapping
+            // circles of the app icon -- as a monochrome template image,
+            // the way menu bar items are drawn (the Dock keeps the
+            // multi-colour icon). The PNG is the white mark extracted from
+            // the icon, embedded so the binary carries no resource lookup;
+            // 20x20 so it reads at the system items' weight.
             let button: *mut AnyObject = msg_send![&*item, button];
-            let symbol = ns_string("person.crop.circle");
-            let image: *mut AnyObject = msg_send![
-                class!(NSImage),
-                imageWithSystemSymbolName: symbol,
-                accessibilityDescription: std::ptr::null_mut::<AnyObject>()
+            let data: *mut AnyObject = msg_send![
+                class!(NSData),
+                dataWithBytes: MENU_MARK.as_ptr().cast::<std::ffi::c_void>(),
+                length: MENU_MARK.len()
             ];
+            let alloc: *mut AnyObject = msg_send![class!(NSImage), alloc];
+            let image: *mut AnyObject = msg_send![alloc, initWithData: data];
             if !image.is_null() {
                 let () = msg_send![image, setTemplate: Bool::YES];
                 let () = msg_send![image, setSize: CGSize::new(20.0, 20.0)];
                 let () = msg_send![button, setImage: image];
+                let _: *mut AnyObject = msg_send![image, autorelease];
             }
             let tooltip = ns_string("kova");
             let () = msg_send![button, setToolTip: tooltip];
