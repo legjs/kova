@@ -45,6 +45,8 @@ pub struct GitwhoApp {
     /// The element picker (⌘I): the desktop's answer to a browser's
     /// element selector, so a UI report names one widget and its bounds.
     inspector: crate::inspector::Inspector,
+    /// The account management dialog, opened from the account menu.
+    accounts_dialog: crate::accounts_dialog::AccountsDialog,
     /// Where the accounts file is, if there is one.
     path: Option<PathBuf>,
     /// Whether the avatar fetch has been asked for (once per run).
@@ -66,6 +68,7 @@ impl Default for GitwhoApp {
             avatars_asked: false,
             avatars_taken: false,
             inspector: crate::inspector::Inspector::new(),
+            accounts_dialog: crate::accounts_dialog::AccountsDialog::new(None),
         }
     }
 }
@@ -83,10 +86,11 @@ impl GitwhoApp {
             ),
             files: files_view::FilesView::new(),
             waker: None,
+            inspector: crate::inspector::Inspector::new(),
+            accounts_dialog: crate::accounts_dialog::AccountsDialog::new(path.as_deref()),
             path,
             avatars_asked: false,
             avatars_taken: false,
-            inspector: crate::inspector::Inspector::new(),
         }
     }
 
@@ -188,6 +192,7 @@ impl App for GitwhoApp {
                 render_main(ui, self);
             });
         });
+        crate::accounts_dialog::show(ui, &mut self.accounts_dialog, self.path.as_deref());
         // Last, so it is the topmost hit: the picker's click copies the
         // element under it instead of pressing it.
         self.inspector.overlay(ui);
@@ -655,7 +660,10 @@ fn render_account(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                 }
             }
             ui.menu_separator();
-            if ui.menu_item("编辑账号…").clicked() {
+            if ui.menu_item("管理账号…").clicked() {
+                app.accounts_dialog.open(app.path.as_deref());
+            }
+            if ui.menu_item("打开 accounts.toml…").clicked() {
                 if let Some(path) = app.path.clone() {
                     std::process::Command::new("open").arg(path).spawn().ok();
                 }

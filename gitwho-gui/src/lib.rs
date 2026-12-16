@@ -10,6 +10,7 @@
 //! CI on a machine with no screen. `config_edit` and `model` are free of the
 //! framework entirely.
 
+pub mod accounts_dialog;
 pub mod accounts_view;
 pub mod app;
 pub mod config_edit;

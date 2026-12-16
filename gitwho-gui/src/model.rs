@@ -463,6 +463,51 @@ pub fn write_account(
     Ok(written)
 }
 
+/// Appends a new account to the file, as its own `[[accounts]]` table.
+///
+/// The rest of the document is left as it was (comments kept): the
+/// file is edited through toml_edit, validated by parsing the result
+/// with the library's own parser, and written atomically with the
+/// baseline check the edit path uses (R8).
+pub fn add_account(path: &Path, baseline: &str, row: &AccountRow) -> Result<String, String> {
+    let mut doc = load_document(path).map_err(edit_error)?;
+    let mut table = toml_edit::Table::new();
+    for (key, value) in edited_fields(row) {
+        if !value.is_none() {
+            table[key] = value;
+        }
+    }
+    match doc["accounts"].as_array_of_tables_mut() {
+        Some(accounts) => accounts.push(table),
+        None => {
+            let mut array = toml_edit::ArrayOfTables::new();
+            array.push(table);
+            doc["accounts"] = toml_edit::Item::ArrayOfTables(array);
+        }
+    }
+    let text = doc.to_string();
+    Config::parse(&text).map_err(|error| error.to_string())?;
+    save_document(&doc, path, baseline).map_err(edit_error)?;
+    Ok(text)
+}
+
+/// Deletes the account at `index` from the file: its `[[accounts]]`
+/// table goes; everything else (comments, other accounts) stays.
+pub fn delete_account(path: &Path, baseline: &str, index: usize) -> Result<String, String> {
+    let mut doc = load_document(path).map_err(edit_error)?;
+    let Some(accounts) = doc["accounts"].as_array_of_tables_mut() else {
+        return Err(format!("no account at index {index} in {}", path.display()));
+    };
+    if index >= accounts.len() {
+        return Err(format!("no account at index {index} in {}", path.display()));
+    }
+    accounts.remove(index);
+    let text = doc.to_string();
+    Config::parse(&text).map_err(|error| error.to_string())?;
+    save_document(&doc, path, baseline).map_err(edit_error)?;
+    Ok(text)
+}
+
 /// Whether the config declares an account by that name.
 fn declares(config: &Config, name: &str) -> bool {
     config.accounts.iter().any(|account| account.name == name)
@@ -2904,5 +2949,76 @@ match = ["git.example.com/acme/**"]
             "the identity check must report the two claimants: {:?}",
             state.findings
         );
+    }
+}
+
+#[cfg(test)]
+mod account_edit_tests {
+    use super::*;
+
+    const ACCOUNTS: &str = "# header comment\n[defaults]\naccount = \"Acme\"\n\n# acme account\n[[accounts]]\nname = \"Acme\"\nprovider = \"github\"\nlogin = \"acme-user\"\nemail = \"acme@example.com\"\nmatch = [\"github.com/acme/**\"]\n";
+
+    fn row(name: &str, login: &str) -> AccountRow {
+        AccountRow {
+            name: name.to_string(),
+            provider: "github".to_string(),
+            login: login.to_string(),
+            url: None,
+            email: "acme@example.com".to_string(),
+            ssh_key: None,
+            git_name: None,
+            matches: Some(vec![format!("github.com/{login}/**")]),
+            paths: None,
+        }
+    }
+
+    /// A new account is appended as its own table, comments kept.
+    #[test]
+    fn add_appends_an_account_and_keeps_comments() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("accounts.toml");
+        std::fs::write(&path, ACCOUNTS).expect("write");
+        add_account(&path, ACCOUNTS, &row("Work", "acme-work")).expect("add");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("name = \"Work\""), "{text}");
+        assert!(text.contains("login = \"acme-work\""), "{text}");
+        assert!(
+            text.contains("# header comment"),
+            "the file comment stays: {text}"
+        );
+        assert!(
+            text.contains("# acme account"),
+            "the field comment stays: {text}"
+        );
+        let config = Config::parse(&text).expect("parses");
+        assert_eq!(config.accounts.len(), 2);
+    }
+
+    /// Deleting an account removes its table; the others and the comments stay.
+    #[test]
+    fn delete_removes_the_account_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("accounts.toml");
+        std::fs::write(&path, ACCOUNTS).expect("write");
+        delete_account(&path, ACCOUNTS, 0).expect("delete");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(!text.contains("acme-user"), "{text}");
+        assert!(
+            text.contains("# header comment"),
+            "the file comment stays: {text}"
+        );
+    }
+
+    /// An invalid account (bad glob, empty login) is refused and the file
+    /// is left untouched.
+    #[test]
+    fn an_invalid_new_account_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("accounts.toml");
+        std::fs::write(&path, ACCOUNTS).expect("write");
+        let mut bad = row("Work", "");
+        bad.matches = Some(vec!["github.com/[".to_string()]);
+        assert!(add_account(&path, ACCOUNTS, &bad).is_err());
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), ACCOUNTS);
     }
 }
