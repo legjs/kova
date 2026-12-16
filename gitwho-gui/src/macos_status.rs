@@ -18,6 +18,8 @@ pub enum StatusAction {
     ShowWindow,
     /// 切换外观。
     Theme(Appearance),
+    /// 打开设置。
+    Settings,
     /// 检查更新。
     CheckUpdate,
     /// 退出应用。
@@ -34,6 +36,7 @@ impl StatusAction {
             StatusAction::Theme(Appearance::System) => 4,
             StatusAction::CheckUpdate => 5,
             StatusAction::Quit => 6,
+            StatusAction::Settings => 7,
         }
     }
 
@@ -46,6 +49,7 @@ impl StatusAction {
             4 => StatusAction::Theme(Appearance::System),
             5 => StatusAction::CheckUpdate,
             6 => StatusAction::Quit,
+            7 => StatusAction::Settings,
             _ => return None,
         })
     }
@@ -62,6 +66,7 @@ pub fn menu_entries() -> Vec<Option<(isize, &'static str)>> {
         Some((StatusAction::Theme(Appearance::Dark).tag(), "深色")),
         Some((StatusAction::Theme(Appearance::System).tag(), "跟随系统")),
         None,
+        Some((StatusAction::Settings.tag(), "设置…")),
         Some((StatusAction::CheckUpdate.tag(), "检查更新…")),
         None,
         Some((StatusAction::Quit.tag(), "退出 kova")),
@@ -111,6 +116,7 @@ mod imp {
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
     use objc2::{class, msg_send, sel};
+    use objc2_core_foundation::CGSize;
 
     use super::{menu_entries, StatusAction, StatusItem};
 
@@ -185,18 +191,28 @@ mod imp {
             let _: *mut AnyObject = msg_send![raw_item, retain];
             let item = Retained::from_raw(raw_item)?;
 
-            // The button: a template SF Symbol so it follows the menu
-            // bar's dark/light rendering, with a tooltip naming the app.
+            // The button shows the app's own icon, at menu bar size -- the
+            // same mark as the Dock, not a different symbol (the icon the
+            // user asked to match). NSApplication.applicationIconImage is
+            // the bundle's icon; a plain `cargo run` gets the generic one,
+            // and a null answer falls back to a symbol.
             let button: *mut AnyObject = msg_send![&*item, button];
-            let symbol = ns_string("person.crop.circle");
-            let image: *mut AnyObject = msg_send![
-                class!(NSImage),
-                imageWithSystemSymbolName: symbol,
-                accessibilityDescription: std::ptr::null_mut::<AnyObject>()
-            ];
-            if !image.is_null() {
-                let () = msg_send![image, setTemplate: Bool::YES];
-                let () = msg_send![button, setImage: image];
+            let application: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let icon: *mut AnyObject = msg_send![application, applicationIconImage];
+            if !icon.is_null() {
+                let () = msg_send![icon, setSize: CGSize::new(18.0, 18.0)];
+                let () = msg_send![button, setImage: icon];
+            } else {
+                let symbol = ns_string("person.crop.circle");
+                let image: *mut AnyObject = msg_send![
+                    class!(NSImage),
+                    imageWithSystemSymbolName: symbol,
+                    accessibilityDescription: std::ptr::null_mut::<AnyObject>()
+                ];
+                if !image.is_null() {
+                    let () = msg_send![image, setTemplate: Bool::YES];
+                    let () = msg_send![button, setImage: image];
+                }
             }
             let tooltip = ns_string("kova");
             let () = msg_send![button, setToolTip: tooltip];
@@ -263,6 +279,7 @@ mod tests {
                 StatusAction::Theme(Appearance::Light),
                 StatusAction::Theme(Appearance::Dark),
                 StatusAction::Theme(Appearance::System),
+                StatusAction::Settings,
                 StatusAction::CheckUpdate,
                 StatusAction::Quit,
             ]
@@ -281,6 +298,7 @@ mod tests {
         assert!(titles.contains(&"浅色"));
         assert!(titles.contains(&"深色"));
         assert!(titles.contains(&"跟随系统"));
+        assert!(titles.contains(&"设置…"));
         assert!(titles.contains(&"检查更新…"));
         assert!(titles.contains(&"退出 kova"));
     }

@@ -211,7 +211,12 @@ fn git_status(repo: &Path) -> HashMap<PathBuf, String> {
 }
 
 /// Draws the tab: the header, the tree, and the selected file.
-pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, inspector: &mut crate::inspector::Inspector) {
+pub fn render(
+    ui: &mut Ui<'_>,
+    view: &mut FilesView,
+    inspector: &mut crate::inspector::Inspector,
+    editor: &crate::settings::EditorSettings,
+) {
     let theme = ui.theme();
 
     ui.column().w_fill().h_fill().children(|ui| {
@@ -318,12 +323,12 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, inspector: &mut crate::insp
                                 } else {
                                     crate::file_icons::material_for(row.entry.name.as_str())
                                 };
-                                crate::material_icons::paint_icon(
-                                    ui,
-                                    icon,
-                                    16.0,
-                                    theme.muted_foreground,
-                                );
+                                let ink = if row.entry.is_dir {
+                                    crate::file_icons::folder_color()
+                                } else {
+                                    crate::file_icons::color_for(&row.entry.name)
+                                };
+                                crate::material_icons::paint_icon(ui, icon, 16.0, ink);
                                 // The name, in the colour of its git state:
                                 // changed orange, added green, untracked
                                 // grey -- the tree answers "what have I
@@ -440,7 +445,7 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, inspector: &mut crate::insp
                                         ui,
                                         crate::file_icons::material_for(&name),
                                         14.0,
-                                        theme.muted_foreground,
+                                        crate::file_icons::color_for(&name),
                                     );
                                     ui.text(name.clone()).text_sm();
                                     if ui
@@ -633,7 +638,19 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, inspector: &mut crate::insp
                         // Monospace 11.5px Menlo is ~7.8px a Latin column;
                         // a CJK glyph is two. The estimate errs wide -- the
                         // pane scrolls sideways to whatever overflows.
-                        let columns = lines
+                        // Tabs become spaces at the configured width before
+                        // anything is measured or coloured, so the columns,
+                        // the highlight runs and the line numbers all see the
+                        // same text.
+                        let shown: Vec<String> = lines
+                            .iter()
+                            .map(|line| expand_tabs(line, editor.tab_size))
+                            .collect();
+                        let line_height = editor.line_height;
+                        let font_size = editor.font_size;
+                        let weight = cpui::FontWeight(editor.font_weight);
+                        let width_of_column = font_size * 0.713;
+                        let columns = shown
                             .iter()
                             .map(|line| {
                                 line.chars()
@@ -647,8 +664,13 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, inspector: &mut crate::insp
                                     .sum::<f32>()
                             })
                             .fold(0.0f32, f32::max);
-                        let content_width = (columns * 8.2 + 24.0).max(200.0);
-                        let gutter_text = (1..=lines.len())
+                        let content_width = (columns * width_of_column + 24.0).max(200.0);
+                        let gutter_width = if editor.line_numbers {
+                            GUTTER_WIDTH
+                        } else {
+                            0.0
+                        };
+                        let gutter_text = (1..=shown.len())
                             .map(|i| format!("{i:>5}"))
                             .collect::<Vec<_>>()
                             .join("\n");
@@ -662,39 +684,44 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, inspector: &mut crate::insp
                             .scrollbar(cpui::Scrollbar::Auto)
                             .children_with_response(|ui| {
                                 ui.row()
-                                    .w(GUTTER_WIDTH + content_width)
+                                    .w(gutter_width + content_width)
                                     .items_start()
                                     .children(|ui| {
-                                        ui.column()
-                                            .w(GUTTER_WIDTH)
-                                            .bg(crate::theme::gutter(dark))
-                                            .px(8)
-                                            .children(|ui| {
-                                                ui.text(gutter_text)
-                                                    .mono()
-                                                    .text_sm()
-                                                    .text_color(crate::theme::gutter_ink(dark))
-                                                    .line_height(ROW_HEIGHT);
-                                            });
+                                        if editor.line_numbers {
+                                            ui.column()
+                                                .w(GUTTER_WIDTH)
+                                                .bg(crate::theme::gutter(dark))
+                                                .px(8)
+                                                .children(|ui| {
+                                                    ui.text(gutter_text)
+                                                        .mono()
+                                                        .text_size(font_size)
+                                                        .text_color(crate::theme::gutter_ink(dark))
+                                                        .line_height(line_height);
+                                                });
+                                        }
                                         let search = view.search_file.clone();
                                         ui.column().w(content_width).children(|ui| {
                                             ui.rich_text::<()>(|t| {
-                                                for (index, _line) in lines.iter().enumerate() {
+                                                for (index, _line) in shown.iter().enumerate() {
                                                     match crate::highlight::line_for(
-                                                        dark, &file_name, index, &lines,
+                                                        dark, &file_name, index, &shown,
                                                     ) {
                                                         Some(styled) => push_runs(
                                                             t,
                                                             styled.runs,
                                                             &search,
                                                             theme.selection,
+                                                            weight,
                                                         ),
                                                         None => {
-                                                            t.text(lines[index].clone()).mono();
+                                                            t.text(shown[index].clone())
+                                                                .mono()
+                                                                .font_weight(weight);
                                                         }
                                                     }
-                                                    if index + 1 < lines.len() {
-                                                        t.text("\n");
+                                                    if index + 1 < shown.len() {
+                                                        t.text("\n").font_weight(weight);
                                                     }
                                                 }
                                             })
@@ -704,20 +731,46 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, inspector: &mut crate::insp
                                             // line, so wrapping never triggers
                                             // and every \n stays one line.
                                             .selectable()
-                                            .text_sm()
-                                            .line_height(ROW_HEIGHT);
+                                            .text_size(font_size)
+                                            .line_height(line_height);
                                         });
                                     });
                             });
                         inspector.add("代码预览区", file_name.clone(), pane.1.rect());
                         if let Some(row) = view.pending_scroll.take() {
-                            ui.set_scroll_offset(&pane.1, row as f32 * ROW_HEIGHT);
+                            ui.set_scroll_offset(&pane.1, row as f32 * line_height);
                         }
                     }
                 }
             });
         });
     });
+}
+
+/// A line with its tabs expanded to spaces at `tab_size` columns, each tab
+/// reaching the next multiple of the width (an editor's own tab stops).
+pub fn expand_tabs(line: &str, tab_size: u8) -> String {
+    let tab_size = usize::from(tab_size.max(1));
+    if !line.contains('\t') {
+        return line.to_string();
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut column = 0usize;
+    for ch in line.chars() {
+        if ch == '\t' {
+            let spaces = tab_size - (column % tab_size);
+            out.extend(std::iter::repeat_n(' ', spaces));
+            column += spaces;
+        } else {
+            out.push(ch);
+            column += if (ch as u32) > 0x2e7f && (ch as u32) < 0xa000 {
+                2
+            } else {
+                1
+            };
+        }
+    }
+    out
 }
 
 /// Pushes a line's highlighted runs into the rich text, marking every
@@ -729,10 +782,11 @@ fn push_runs(
     runs: Vec<(String, cpui::Color)>,
     search: &str,
     mark: cpui::Color,
+    weight: cpui::FontWeight,
 ) {
     if search.is_empty() {
         for (text, colour) in runs {
-            t.text(text).text_color(colour).mono();
+            t.text(text).text_color(colour).mono().font_weight(weight);
         }
         return;
     }
@@ -743,7 +797,7 @@ fn push_runs(
         // length (ASCII, the common case); any mismatch falls back to
         // the run unmarked rather than cutting a character in half.
         if lower.len() != text.len() {
-            t.text(text).text_color(colour).mono();
+            t.text(text).text_color(colour).mono().font_weight(weight);
             continue;
         }
         let mut at = 0;
@@ -753,16 +807,21 @@ fn push_runs(
             if start > at {
                 t.text(text[at..start].to_string())
                     .text_color(colour)
-                    .mono();
+                    .mono()
+                    .font_weight(weight);
             }
             t.text(text[start..end].to_string())
                 .text_color(colour)
                 .mono()
+                .font_weight(weight)
                 .bg(mark);
             at = end;
         }
         if at < text.len() {
-            t.text(text[at..].to_string()).text_color(colour).mono();
+            t.text(text[at..].to_string())
+                .text_color(colour)
+                .mono()
+                .font_weight(weight);
         }
     }
 }
@@ -781,7 +840,12 @@ mod tests {
 
     impl App for Host {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            render(ui, &mut self.view, &mut self.inspector);
+            render(
+                ui,
+                &mut self.view,
+                &mut self.inspector,
+                &crate::settings::EditorSettings::default(),
+            );
         }
     }
 
@@ -1712,5 +1776,20 @@ mod dark_render_tests {
             snapshot.pixels.contains(&dark_paper),
             "the dark paper must be painted"
         );
+    }
+}
+
+#[cfg(test)]
+mod editor_settings_tests {
+    use super::expand_tabs;
+
+    #[test]
+    fn tabs_expand_to_the_configured_tab_stops() {
+        assert_eq!(expand_tabs("\tx", 4), "    x");
+        assert_eq!(expand_tabs("a\tb", 4), "a   b");
+        assert_eq!(expand_tabs("abcd\te", 4), "abcd    e");
+        assert_eq!(expand_tabs("a\tb", 2), "a b");
+        assert_eq!(expand_tabs("汉字\tx", 4), "汉字    x");
+        assert_eq!(expand_tabs("no tabs", 4), "no tabs");
     }
 }

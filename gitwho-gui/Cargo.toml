@@ -39,6 +39,8 @@ globset = "0.4"
 # this GUI is a macOS tool.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
+# NSImage.setSize: takes an NSSize, which is CGSize on macOS.
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["CFCGTypes", "objc2"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -1,0 +1,580 @@
+//! The settings dialog: appearance and the editor's display.
+//!
+//! The layout follows the reference's settings window: a category list on
+//! the left (通用 / 外观 / 编辑器 / 关于), the chosen category's form on
+//! the right. Every change is written to `gui.toml` at once and reported
+//! back so the app applies it to the live interface; nothing waits for a
+//! "save" button that can be forgotten (R8).
+
+use std::path::PathBuf;
+
+use cpui::{Appearance, IconName, Ui};
+
+use crate::settings::{EditorSettings, Settings};
+
+/// The categories on the left rail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Category {
+    General,
+    Appearance,
+    Editor,
+    About,
+}
+
+impl Category {
+    const ALL: [Category; 4] = [
+        Category::General,
+        Category::Appearance,
+        Category::Editor,
+        Category::About,
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            Category::General => "通用",
+            Category::Appearance => "外观",
+            Category::Editor => "编辑器",
+            Category::About => "关于",
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Category::General => IconName::Settings,
+            Category::Appearance => IconName::Palette,
+            Category::Editor => IconName::Code,
+            Category::About => IconName::Info,
+        }
+    }
+}
+
+/// The dialog's state.
+pub struct SettingsDialog {
+    pub open: bool,
+    pub category: Category,
+    /// The pending settings, as the form shows them.
+    settings: Settings,
+    /// The file to save into (`gui.toml` beside accounts.toml).
+    path: Option<PathBuf>,
+    /// The last save's outcome, shown in the dialog's foot.
+    pub status: Option<String>,
+    /// Set when a change was written and the app should apply it.
+    changed: bool,
+    /// Set when the 关于 page's "检查更新" was clicked; the app takes it.
+    check_update_requested: bool,
+}
+
+impl Default for SettingsDialog {
+    fn default() -> Self {
+        SettingsDialog {
+            open: false,
+            category: Category::Editor,
+            settings: Settings::default(),
+            path: None,
+            status: None,
+            changed: false,
+            check_update_requested: false,
+        }
+    }
+}
+
+impl SettingsDialog {
+    /// Opens the dialog over the current settings, saved at `path`.
+    pub fn open_with(&mut self, settings: Settings, path: Option<PathBuf>) {
+        self.open = true;
+        self.settings = settings;
+        self.path = path;
+        self.status = None;
+        self.changed = false;
+        self.category = Category::Editor;
+    }
+
+    /// The settings as the form now holds them.
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Takes the changed settings, if any change was saved since the last
+    /// call.
+    pub fn take_changed(&mut self) -> Option<Settings> {
+        if self.changed {
+            self.changed = false;
+            Some(self.settings.clone())
+        } else {
+            None
+        }
+    }
+
+    /// Takes the "check for updates" click from the 关于 page.
+    pub fn take_check_update_requested(&mut self) -> bool {
+        std::mem::take(&mut self.check_update_requested)
+    }
+
+    /// Edits the editor settings and writes them at once, as a form change
+    /// does; returns whether anything actually changed.
+    pub fn edit_editor(&mut self, edit: impl FnOnce(&mut EditorSettings)) -> bool {
+        let before = self.settings.editor.clone();
+        edit(&mut self.settings.editor);
+        if self.settings.editor == before {
+            return false;
+        }
+        self.persist();
+        true
+    }
+
+    /// Writes `settings` to the file, recording the outcome.
+    fn persist(&mut self) {
+        self.changed = true;
+        match &self.path {
+            Some(path) => match self.settings.save(path) {
+                Ok(()) => self.status = Some("已保存".to_string()),
+                Err(error) => self.status = Some(format!("保存失败：{error}")),
+            },
+            None => self.status = Some("没有可保存设置的位置".to_string()),
+        }
+    }
+}
+
+/// Sets a value and persists when it actually changed. Returns whether
+/// the form changed.
+fn apply<T: PartialEq>(slot: &mut T, value: T) -> bool {
+    if *slot == value {
+        false
+    } else {
+        *slot = value;
+        true
+    }
+}
+
+/// Draws the dialog when open.
+pub fn show(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) {
+    if !dialog.open {
+        return;
+    }
+    let theme = ui.theme();
+    let (w, h) = ui.window_size();
+    let card_w = 760.0_f32.min(w - 60.0);
+    let card_h = (h - 90.0).min(580.0);
+    let left = (w - card_w) / 2.0;
+    let top = (h - card_h) / 2.0;
+
+    let mut dirty = false;
+    ui.column()
+        .absolute()
+        .left(0.0)
+        .top(0.0)
+        .w(w)
+        .h(h)
+        .children_with_response(|ui| {
+            ui.canvas(w, h)
+                .pointer_events_none()
+                .paint(|p| p.rect(cpui::Rect::new(0.0, 0.0, w, h), theme.scrim));
+            ui.column()
+                .absolute()
+                .left(left)
+                .top(top)
+                .w(card_w)
+                .h(card_h)
+                .bg(theme.surface)
+                .border(1.0, theme.border_strong)
+                .rounded(theme.radius_lg)
+                .children(|ui| {
+                    // Header.
+                    ui.row()
+                        .w_fill()
+                        .px(16)
+                        .py(12)
+                        .items_center()
+                        .children(|ui| {
+                            ui.text("设置").font_semibold().text_size(17.0);
+                            ui.spacer();
+                            if ui
+                                .button("关闭设置")
+                                .icon(IconName::Close)
+                                .icon_only()
+                                .ghost()
+                                .tooltip("关闭")
+                                .clicked()
+                            {
+                                dialog.open = false;
+                            }
+                        });
+                    ui.row().w_fill().h(1.0).bg(theme.border);
+
+                    // Body: the category rail, then the form.
+                    ui.row().w_fill().h_fill().children(|ui| {
+                        ui.column()
+                            .w(170.0)
+                            .h_fill()
+                            .bg(theme.muted)
+                            .pt(10.0)
+                            .px(8)
+                            .gap(2)
+                            .children(|ui| {
+                                for category in Category::ALL {
+                                    let selected = dialog.category == category;
+                                    let button =
+                                        ui.button(category.title()).icon(category.icon()).w_fill();
+                                    let button = if selected {
+                                        button.outline()
+                                    } else {
+                                        button.ghost()
+                                    };
+                                    if button.clicked() {
+                                        dialog.category = category;
+                                    }
+                                }
+                            });
+                        ui.column().w_fill().h_fill().children(|ui| {
+                            ui.column()
+                                .w_fill()
+                                .h_fill()
+                                .px(20)
+                                .py(14)
+                                .gap(4)
+                                .children(|ui| match dialog.category {
+                                    Category::General => {
+                                        general_page(ui);
+                                    }
+                                    Category::Appearance => {
+                                        dirty |= appearance_page(ui, dialog);
+                                    }
+                                    Category::Editor => {
+                                        dirty |= editor_page(ui, dialog);
+                                    }
+                                    Category::About => {
+                                        about_page(ui, dialog);
+                                    }
+                                });
+                            // Foot: the last save's outcome.
+                            if let Some(status) = &dialog.status {
+                                ui.row()
+                                    .w_fill()
+                                    .px(20)
+                                    .py(8)
+                                    .bg(theme.muted)
+                                    .children(|ui| {
+                                        ui.text(status.clone()).text_sm().muted();
+                                    });
+                            }
+                        });
+                    });
+                });
+        });
+
+    if dirty {
+        dialog.persist();
+    }
+}
+
+/// One settings row: the label and its explanation on the left, the
+/// control on the right.
+fn row(ui: &mut Ui<'_>, label: &str, help: &str, control: impl FnOnce(&mut Ui<'_>)) {
+    ui.row()
+        .w_fill()
+        .py(7)
+        .gap(12)
+        .items_center()
+        .children(|ui| {
+            ui.column().w_fill().gap(2).children(|ui| {
+                ui.text(label).text_sm();
+                if !help.is_empty() {
+                    ui.text(help).muted().text_size(11.0);
+                }
+            });
+            control(ui);
+        });
+}
+
+fn general_page(ui: &mut Ui<'_>) {
+    let theme = ui.theme();
+    ui.text("通用").font_semibold();
+    ui.column().w_fill().gap(2).children(|ui| {
+        row(
+            ui,
+            "界面语言",
+            "界面为中文，CLI 输出为英文",
+            |ui| {
+                ui.text("中文").muted().text_sm();
+            },
+        );
+        row(
+            ui,
+            "更新源",
+            if crate::update_check::DEFAULT_FEED.is_some() {
+                "构建时配置了 KOVA_UPDATE_FEED"
+            } else {
+                "未配置 KOVA_UPDATE_FEED，检查更新会如实报告未配置"
+            },
+            |ui| {
+                let (text, colour) = if crate::update_check::DEFAULT_FEED.is_some() {
+                    ("已配置", theme.success)
+                } else {
+                    ("未配置", theme.muted_foreground)
+                };
+                ui.text(text).text_sm().text_color(colour);
+            },
+        );
+        row(ui, "账号配置", "由 gitwho 读写 accounts.toml", |ui| {
+            ui.text("accounts.toml").muted().text_sm();
+        });
+    });
+}
+
+fn appearance_page(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) -> bool {
+    ui.text("外观").font_semibold();
+    let mut current = dialog.settings.appearance.unwrap_or(Appearance::System);
+    let before = current;
+    row(
+        ui,
+        "主题",
+        "跟随系统，或固定浅色 / 深色",
+        |ui| {
+            ui.select(
+                &mut current,
+                &[
+                    (Appearance::System, "跟随系统"),
+                    (Appearance::Light, "浅色"),
+                    (Appearance::Dark, "深色"),
+                ],
+            );
+        },
+    );
+    if current != before {
+        dialog.settings.appearance = Some(current);
+        true
+    } else {
+        false
+    }
+}
+
+fn editor_page(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) -> bool {
+    let mut changed = false;
+    let editor = &mut dialog.settings.editor;
+
+    ui.row().w_fill().items_center().children(|ui| {
+        ui.text("编辑器").font_semibold();
+        ui.spacer();
+        if ui.button("恢复默认").small().ghost().clicked() {
+            changed |= apply(editor, EditorSettings::default());
+        }
+    });
+
+    // 字体与缩进
+    ui.text("字体与缩进").muted().text_size(11.0);
+    let fonts = ["Menlo", "Monaco", "SF Mono", "JetBrains Mono", "Fira Code"];
+    let before_font = editor.font.clone();
+    row(
+        ui,
+        "字体",
+        "等宽字体，下次启动生效（CPUI 启动时固定字体集）",
+        |ui| {
+            let current = fonts
+                .iter()
+                .copied()
+                .find(|font| *font == before_font.as_str())
+                .unwrap_or("Menlo");
+            let options: Vec<(&str, &str)> = fonts.iter().map(|font| (*font, *font)).collect();
+            let mut picked = current;
+            ui.select(&mut picked, &options);
+            if picked != current {
+                editor.font = picked.to_string();
+            }
+        },
+    );
+    let mut inputs_changed = false;
+
+    inputs_changed |= number_row(
+        ui,
+        "字号",
+        "代码与行号的字号，单位像素",
+        &mut editor.font_size,
+        8.0,
+        24.0,
+        0.5,
+        "px",
+    );
+    inputs_changed |= number_row(
+        ui,
+        "行高",
+        "每一行的高度，行号与代码共用",
+        &mut editor.line_height,
+        14.0,
+        48.0,
+        1.0,
+        "px",
+    );
+    {
+        let mut weight = editor.font_weight;
+        let before = weight;
+        row(ui, "字重", "代码的字重", |ui| {
+            ui.select(
+                &mut weight,
+                &[
+                    (300u16, "300 细"),
+                    (400u16, "400 常规"),
+                    (500u16, "500 中等"),
+                    (600u16, "600 半粗"),
+                ],
+            );
+        });
+        if weight != before {
+            editor.font_weight = weight;
+            inputs_changed = true;
+        }
+    }
+    inputs_changed |= number_row(
+        ui,
+        "制表符长度",
+        "一个制表符显示为几个空格宽",
+        &mut editor.tab_size,
+        1.0,
+        8.0,
+        1.0,
+        "",
+    );
+
+    // 显示
+    ui.text("显示").muted().text_size(11.0);
+    row(ui, "行号", "在代码左侧显示行号", |ui| {
+        if ui.switch(&mut editor.line_numbers, "").changed() {
+            inputs_changed = true;
+        }
+    });
+
+    changed |= inputs_changed;
+    changed |= editor.font != before_font;
+    changed
+}
+
+/// A number a stepper can adjust: f32 for sizes, u8 for tab width.
+trait Steppable: Copy {
+    fn to_f32(self) -> f32;
+    fn from_f32(value: f32) -> Self;
+}
+
+impl Steppable for f32 {
+    fn to_f32(self) -> f32 {
+        self
+    }
+    fn from_f32(value: f32) -> Self {
+        value
+    }
+}
+
+impl Steppable for u8 {
+    fn to_f32(self) -> f32 {
+        f32::from(self)
+    }
+    fn from_f32(value: f32) -> Self {
+        value.round() as u8
+    }
+}
+
+/// The stepper row: label, help, `− value +`.
+#[allow(clippy::too_many_arguments)]
+fn number_row<T: Steppable>(
+    ui: &mut Ui<'_>,
+    label: &str,
+    help: &str,
+    value: &mut T,
+    min: f32,
+    max: f32,
+    step: f32,
+    suffix: &str,
+) -> bool {
+    let mut current = value.to_f32();
+    let before = current;
+    row(ui, label, help, |ui| {
+        if ui
+            .button("−")
+            .small()
+            .ghost()
+            .tooltip(format!("减小{label}"))
+            .clicked()
+        {
+            current = (current - step).max(min);
+        }
+        ui.text(format!("{}{suffix}", trim_number(current)))
+            .w(52.0)
+            .text_sm();
+        if ui
+            .button("+")
+            .small()
+            .ghost()
+            .tooltip(format!("增加{label}"))
+            .clicked()
+        {
+            current = (current + step).min(max);
+        }
+    });
+    if current != before {
+        *value = T::from_f32(current);
+        true
+    } else {
+        false
+    }
+}
+
+fn trim_number(value: f32) -> String {
+    if (value - value.round()).abs() < f32::EPSILON {
+        format!("{}", value as i64)
+    } else {
+        format!("{value}")
+    }
+}
+
+fn about_page(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) {
+    ui.text("关于").font_semibold();
+    row(
+        ui,
+        "kova",
+        "多账号 git 身份与凭据管理（本地 GitLab / GitHub）",
+        |ui| {
+            ui.text(format!("v{}", gitwho::VERSION)).muted().text_sm();
+        },
+    );
+    row(
+        ui,
+        "检查更新",
+        "从 GitHub Releases 比对最新版本",
+        |ui| {
+            if ui.button("检查更新").small().clicked() {
+                dialog.check_update_requested = true;
+            }
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_editor_change_is_saved_and_reported() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("gui.toml");
+        let mut dialog = SettingsDialog::default();
+        dialog.open_with(Settings::default(), Some(path.clone()));
+
+        assert!(dialog.edit_editor(|editor| {
+            editor.font_size = 14.0;
+            editor.line_numbers = false;
+        }));
+        assert_eq!(dialog.status.as_deref(), Some("已保存"));
+        let changed = dialog.take_changed().expect("the change is reported");
+        assert_eq!(changed.editor.font_size, 14.0);
+        assert!(!changed.editor.line_numbers);
+        assert!(dialog.take_changed().is_none(), "reported once");
+        assert_eq!(Settings::load(&path).editor.font_size, 14.0);
+
+        // The same value is not a change and writes nothing new.
+        assert!(!dialog.edit_editor(|editor| editor.font_size = 14.0));
+    }
+
+    #[test]
+    fn the_categories_are_the_references_rail() {
+        let titles: Vec<&str> = Category::ALL.iter().map(|c| c.title()).collect();
+        assert_eq!(titles, vec!["通用", "外观", "编辑器", "关于"]);
+    }
+}

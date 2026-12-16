@@ -27,6 +27,8 @@ pub mod messages;
 pub mod model;
 pub mod repos_cache;
 pub mod repos_view;
+pub mod settings;
+pub mod settings_dialog;
 pub mod theme;
 pub mod update_check;
 pub mod widgets;

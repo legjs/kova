@@ -74,6 +74,10 @@ pub struct GitwhoApp {
     /// it up. It is a flag rather than a direct call so the menu bar's
     /// action handling stays synchronous and testable.
     update_check_requested: bool,
+    /// The GUI's own settings: appearance and the editor's display.
+    settings: crate::settings::Settings,
+    /// The settings dialog, opened from the toolbar's gear or the menu bar.
+    settings_dialog: crate::settings_dialog::SettingsDialog,
 }
 
 /// A window-level request an action made, for `update` to apply to the
@@ -83,6 +87,7 @@ pub struct GitwhoApp {
 pub(crate) enum AppRequest {
     OpenMain,
     Quit,
+    OpenSettings,
 }
 
 impl Default for GitwhoApp {
@@ -106,6 +111,8 @@ impl Default for GitwhoApp {
             update_checking: false,
             update_rx: None,
             update_check_requested: false,
+            settings: crate::settings::Settings::default(),
+            settings_dialog: crate::settings_dialog::SettingsDialog::default(),
             inspector: crate::inspector::Inspector::new(),
             accounts_dialog: crate::accounts_dialog::AccountsDialog::new(None),
         }
@@ -115,6 +122,10 @@ impl Default for GitwhoApp {
 impl GitwhoApp {
     /// The app, reading the accounts file at `path`.
     pub fn with_accounts_path(path: Option<PathBuf>) -> GitwhoApp {
+        let settings = crate::settings::Settings::path_for(path.as_deref())
+            .map(|settings_path| crate::settings::Settings::load(&settings_path))
+            .unwrap_or_default();
+        let appearance = settings.appearance.unwrap_or(Appearance::System);
         GitwhoApp {
             nav_collapsed: false,
             accounts: AccountsView::new(path.as_deref()),
@@ -130,7 +141,7 @@ impl GitwhoApp {
             path,
             avatars_asked: false,
             avatars_taken: false,
-            appearance: Appearance::System,
+            appearance,
             applied_appearance: None,
             status_booted: false,
             status_rx: None,
@@ -139,6 +150,8 @@ impl GitwhoApp {
             update_checking: false,
             update_rx: None,
             update_check_requested: false,
+            settings,
+            settings_dialog: crate::settings_dialog::SettingsDialog::default(),
         }
     }
 
@@ -160,8 +173,35 @@ impl GitwhoApp {
                 self.update_check_requested = true;
                 None
             }
+            StatusAction::Settings => Some(AppRequest::OpenSettings),
             StatusAction::Quit => Some(AppRequest::Quit),
         }
+    }
+
+    /// Opens the settings dialog over the current settings.
+    pub(crate) fn open_settings_dialog(&mut self) {
+        let path = crate::settings::Settings::path_for(self.path.as_deref());
+        let settings = self.settings.clone();
+        self.settings_dialog.open_with(settings, path);
+    }
+
+    /// Takes saved settings from the dialog: appearance goes to the UI now,
+    /// the editor settings are read by the preview every frame.
+    fn apply_settings(&mut self, new: crate::settings::Settings, ui: Option<&mut Ui<'_>>) {
+        self.settings = new;
+        let appearance = self.settings.appearance.unwrap_or(Appearance::System);
+        if self.appearance != appearance {
+            self.appearance = appearance;
+            if let Some(ui) = ui {
+                ui.set_appearance(appearance);
+                self.applied_appearance = Some(appearance);
+            }
+        }
+    }
+
+    /// The GUI's current settings (appearance + editor display).
+    pub fn settings(&self) -> &crate::settings::Settings {
+        &self.settings
     }
 
     /// The appearance the app is switching to / showing.
@@ -211,6 +251,7 @@ impl App for GitwhoApp {
             match self.handle_status_action(action) {
                 Some(AppRequest::OpenMain) => app.open_window(Window::MAIN, main_options()),
                 Some(AppRequest::Quit) => app.quit(),
+                Some(AppRequest::OpenSettings) => self.open_settings_dialog(),
                 None => {}
             }
         }
@@ -330,6 +371,16 @@ impl App for GitwhoApp {
             });
         });
         crate::accounts_dialog::show(ui, &mut self.accounts_dialog, self.path.as_deref());
+        crate::settings_dialog::show(ui, &mut self.settings_dialog);
+        if let Some(new) = self.settings_dialog.take_changed() {
+            self.apply_settings(new, Some(ui));
+        }
+        if self.settings_dialog.take_check_update_requested() {
+            self.update_check_requested = true;
+            if let Some(waker) = &self.waker {
+                waker.wake();
+            }
+        }
         // Last, so it is the topmost hit: the picker's click copies the
         // element under it instead of pressing it.
         self.inspector.overlay(ui);
@@ -570,6 +621,19 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                         .add("工具栏按钮", "刷新仓库列表", refresh.rect());
                     if refresh.clicked() {
                         repos_view::refresh(&mut app.repos, app.path.as_deref());
+                    }
+                    // The settings: the gear at the toolbar's right end, as
+                    // the reference puts it in the window's corner.
+                    let gear = ui
+                        .button("设置")
+                        .icon(IconName::Gear)
+                        .icon_only()
+                        .ghost()
+                        .tooltip("设置")
+                        .response();
+                    app.inspector.add("工具栏按钮", "设置", gear.rect());
+                    if gear.clicked() {
+                        app.open_settings_dialog();
                     }
                 });
         });
@@ -864,7 +928,7 @@ fn render_main(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                 render_recent(ui, app);
                 return;
             }
-            files_view::render(ui, &mut app.files, &mut app.inspector);
+            files_view::render(ui, &mut app.files, &mut app.inspector, &app.settings.editor);
         });
 }
 
@@ -1084,6 +1148,10 @@ mod tests {
             Some(AppRequest::OpenMain)
         );
         assert_eq!(
+            app.handle_status_action(StatusAction::Settings),
+            Some(AppRequest::OpenSettings)
+        );
+        assert_eq!(
             app.handle_status_action(StatusAction::Quit),
             Some(AppRequest::Quit)
         );
@@ -1159,6 +1227,97 @@ mod tests {
             !has(&ctx, "未配置更新源"),
             "the cleared banner must be gone"
         );
+    }
+
+    /// A gui.toml beside the accounts file is read at startup: its
+    /// appearance and editor values reach the app.
+    #[test]
+    fn settings_are_loaded_from_the_file_beside_the_accounts() {
+        let (dir, path) = two_accounts();
+        let settings = crate::settings::Settings {
+            appearance: Some(Appearance::Dark),
+            editor: crate::settings::EditorSettings {
+                font_size: 14.0,
+                line_numbers: false,
+                ..Default::default()
+            },
+        };
+        settings
+            .save(&dir.path().join("gui.toml"))
+            .expect("save settings");
+        let app = GitwhoApp::with_accounts_path(Some(path));
+        assert_eq!(app.appearance(), Appearance::Dark);
+        assert_eq!(app.settings().editor.font_size, 14.0);
+        assert!(!app.settings().editor.line_numbers);
+    }
+
+    /// Applying changed settings updates the appearance and the editor
+    /// settings the preview reads.
+    #[test]
+    fn applying_settings_updates_appearance_and_editor() {
+        let mut app = GitwhoApp::default();
+        assert_eq!(app.appearance(), Appearance::System);
+        let mut new = app.settings().clone();
+        new.appearance = Some(Appearance::Light);
+        new.editor.font_size = 16.0;
+        new.editor.font_weight = 500;
+        app.apply_settings(new, None);
+        assert_eq!(app.appearance(), Appearance::Light);
+        assert_eq!(app.settings().editor.font_size, 16.0);
+        assert_eq!(app.settings().editor.font_weight, 500);
+    }
+
+    /// The toolbar's gear opens the settings dialog, and its rail offers
+    /// the four categories with the editor's controls.
+    #[test]
+    fn the_toolbar_gear_opens_the_settings_dialog() {
+        let (_dir, path) = two_accounts();
+        let mut ctx = Context::new(theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        ctx.frame(&mut target, &mut app);
+        let gear_bounds = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("设置"))
+            .and_then(|(_, node)| node.bounds())
+            .expect("the gear is on the toolbar");
+        let at = (
+            (gear_bounds.x0 + gear_bounds.x1) as f32 / 2.0,
+            (gear_bounds.y0 + gear_bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+        assert!(app.settings_dialog.open, "the gear must open the dialog");
+
+        let text: String = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().or_else(|| node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        for expected in [
+            "通用",
+            "外观",
+            "编辑器",
+            "关于",
+            "字体",
+            "字号",
+            "行高",
+            "字重",
+            "制表符长度",
+            "行号",
+        ] {
+            assert!(
+                text.contains(expected),
+                "the editor settings page must show {expected}: {text}"
+            );
+        }
     }
 
     /// The toolbar offers the fold, the doctor and the refresh, as icons.
