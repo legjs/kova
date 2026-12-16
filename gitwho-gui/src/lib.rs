@@ -20,6 +20,7 @@ mod files_view;
 pub mod highlight;
 pub mod inspector;
 pub mod markdown;
+pub mod material_icons;
 pub mod messages;
 pub mod model;
 pub mod repos_cache;

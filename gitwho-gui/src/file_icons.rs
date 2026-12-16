@@ -1,48 +1,46 @@
-//! The file tree's icons, by what a file is.
+//! The file tree's icons, by what a file is: Google's Material Symbols.
 //!
-//! winc's file tree tells file kinds apart at a glance -- a Rust file from a
-//! JSON one, a Dockerfile from a lock -- and the eye finds the file it came
-//! for by shape before it reads the name. This is kova's translation of
-//! that, on cpui-icons' own file glyphs: the same idea, the icons already
-//! in the binary (R8: no icons of our own to draw and keep in step).
-//!
-//! The mapping is by the whole name first (Dockerfile, lock files, package
-//! manifests -- the files whose *name* is their kind), then by extension.
-//! What nothing recognises is a plain document, which is what it is.
+//! The user asked for the file browser's directory and file icons in
+//! Google's scheme, so the mapping now paints Material Symbols (the
+//! rounded, 400-weight set; see material_icons.rs for the paths) rather
+//! than cpui-icons' glyphs. The classification is unchanged: winc's file
+//! tree tells file kinds apart at a glance, by the whole name first
+//! (Dockerfile, lock files, package manifests), then by extension. What
+//! nothing recognises is a plain document.
 
-use cpui::IconName;
+use crate::material_icons::MaterialIcon;
 
 /// The icon for a file called `name`, by its kind.
-pub fn file_icon(name: &str) -> IconName {
+pub fn material_for(name: &str) -> MaterialIcon {
     let lower = name.to_ascii_lowercase();
     let stem = lower.split('.').next().unwrap_or(&lower);
 
     // The files whose whole name is their kind.
     match lower.as_str() {
-        "dockerfile" | "containerfile" | ".dockerignore" => return IconName::FileDocker,
+        "dockerfile" | "containerfile" | ".dockerignore" => return MaterialIcon::DeployedCode,
         ".gitignore"
         | ".gitattributes"
         | ".gitmodules"
         | ".gitkeep"
         | ".gitconfig"
         | ".git-blame-ignore-revs"
-        | ".mailmap" => return IconName::FileGit,
-        "license" | "licence" | "copying" | "notice" => return IconName::FileLicense,
-        "makefile" | "gnumakefile" | "cmakelists.txt" => return IconName::FileShell,
+        | ".mailmap" => return MaterialIcon::ForkRight,
+        "license" | "licence" | "copying" | "notice" => return MaterialIcon::License,
+        "makefile" | "gnumakefile" | "cmakelists.txt" => return MaterialIcon::Terminal,
         _ => {}
     }
     // README, by its stem: README.md, Readme.rst -- the name before the
     // extension is what says it.
     if stem == "readme" {
-        return IconName::FileInfo;
+        return MaterialIcon::Article;
     }
     if lower.starts_with("dockerfile.") || lower.ends_with(".dockerfile") {
-        return IconName::FileDocker;
+        return MaterialIcon::DeployedCode;
     }
     if (stem == "docker-compose" || stem == "compose")
         && (lower.ends_with(".yml") || lower.ends_with(".yaml"))
     {
-        return IconName::FileDocker;
+        return MaterialIcon::DeployedCode;
     }
     // Lock files: a lock, whatever their format would say.
     let locks = [
@@ -74,7 +72,7 @@ pub fn file_icon(name: &str) -> IconName {
         "conan.lock",
     ];
     if locks.contains(&lower.as_str()) {
-        return IconName::FileLock;
+        return MaterialIcon::Lock;
     }
     // Package manifests: the project's own file, the one the tree is
     // opened to find.
@@ -121,10 +119,10 @@ pub fn file_icon(name: &str) -> IconName {
         "cmakelists.txt",
     ];
     if manifests.contains(&lower.as_str()) || stem.starts_with("requirements") {
-        return IconName::FilePackage;
+        return MaterialIcon::Package2;
     }
     if stem == "requirements" && (lower.ends_with(".txt") || lower.ends_with(".in")) {
-        return IconName::FilePackage;
+        return MaterialIcon::Package2;
     }
 
     // By extension.
@@ -134,39 +132,39 @@ pub fn file_icon(name: &str) -> IconName {
         | "tsx" | "go" | "java" | "kt" | "kts" | "rb" | "php" | "swift" | "scala" | "zig"
         | "lua" | "nim" | "cr" | "ex" | "exs" | "erl" | "hs" | "ml" | "clj" | "dart" | "m"
         | "mm" | "cs" | "fs" | "jl" | "r" | "pl" | "sh" | "asm" | "s" | "v" | "sv" | "vue"
-        | "svelte" => IconName::FileCode,
-        "json" | "jsonc" | "json5" | "ndjson" => IconName::FileJson,
+        | "svelte" => MaterialIcon::Code,
+        "json" | "jsonc" | "json5" | "ndjson" => MaterialIcon::DataObject,
         "toml" | "yaml" | "yml" | "ini" | "cfg" | "conf" | "rc" | "properties" | "editorconfig"
-        | "plist" => IconName::FileConfig,
-        "md" | "markdown" | "mdx" | "rst" | "adoc" => IconName::FileMarkdown,
+        | "plist" => MaterialIcon::Settings,
+        "md" | "markdown" | "mdx" | "rst" | "adoc" => MaterialIcon::Markdown,
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "ico" | "tiff" | "exr"
         | "hdr" | "psd" | "sketch" | "fig" | "xcf" | "raw" | "cr2" | "nef" | "dng" => {
-            IconName::FileImage
+            MaterialIcon::Image
         }
         "zip" | "tar" | "gz" | "bz2" | "xz" | "zst" | "lz4" | "rar" | "7z" | "dmg" | "iso"
         | "jar" | "war" | "apk" | "aab" | "ipa" | "deb" | "rpm" | "pkg" | "msi" | "tgz"
-        | "tbz2" => IconName::FileArchive,
+        | "tbz2" => MaterialIcon::Archive,
         "mp3" | "wav" | "flac" | "aac" | "ogg" | "oga" | "m4a" | "wma" | "aiff" | "opus"
-        | "mid" | "midi" => IconName::FileAudio,
+        | "mid" | "midi" => MaterialIcon::AudioFile,
         "mp4" | "m4v" | "mov" | "avi" | "mkv" | "webm" | "flv" | "wmv" | "mpg" | "mpeg" | "3gp"
-        | "ogv" => IconName::FileVideo,
-        "ttf" | "otf" | "woff" | "woff2" | "eot" | "pfb" => IconName::FileFont,
+        | "ogv" => MaterialIcon::VideoFile,
+        "ttf" | "otf" | "woff" | "woff2" | "eot" | "pfb" => MaterialIcon::FontDownload,
         "csv" | "tsv" | "xlsx" | "xls" | "numbers" | "ods" | "parquet" | "arrow" | "feather"
-        | "orc" | "npz" | "npy" | "pkl" | "pickle" => IconName::FileData,
-        "sql" | "db" | "sqlite" | "sqlite3" | "duckdb" | "mdb" => IconName::Database,
+        | "orc" | "npz" | "npy" | "pkl" | "pickle" => MaterialIcon::TableChart,
+        "sql" | "db" | "sqlite" | "sqlite3" | "duckdb" | "mdb" => MaterialIcon::Database,
         "pem" | "crt" | "cer" | "key" | "p12" | "pfx" | "pub" | "asc" | "gpg" | "p7c" | "p7b"
-        | "csr" => IconName::FileLock,
-        "env" | "local" => IconName::FileKey,
-        "lock" => IconName::FileLock,
+        | "csr" => MaterialIcon::Lock,
+        "env" | "local" => MaterialIcon::Key,
+        "lock" => MaterialIcon::Lock,
         "log" | "txt" | "text" | "doc" | "docx" | "pages" | "odt" | "rtf" | "nfo" => {
-            IconName::FileText
+            MaterialIcon::Description
         }
-        "html" | "htm" | "xhtml" | "css" | "scss" | "sass" | "less" | "styl" => IconName::FileCode,
-        "pdf" | "epub" | "mobi" | "azw3" | "djvu" | "fb2" => IconName::FileBinary,
+        "html" | "htm" | "xhtml" | "css" | "scss" | "sass" | "less" | "styl" => MaterialIcon::Code,
+        "pdf" | "epub" | "mobi" | "azw3" | "djvu" | "fb2" => MaterialIcon::Binary,
         "dylib" | "so" | "dll" | "exe" | "bin" | "o" | "a" | "pyc" | "class" | "wasm" | "elf"
-        | "node" | "dSYM" => IconName::FileBinary,
-        "" => IconName::FileText,
-        _ => IconName::FileText,
+        | "node" | "dSYM" => MaterialIcon::Binary,
+        "" => MaterialIcon::Description,
+        _ => MaterialIcon::Description,
     }
 }
 
@@ -177,30 +175,30 @@ mod tests {
     /// The files whose name is their kind, recognised by the whole name.
     #[test]
     fn the_files_whose_name_is_their_kind() {
-        assert_eq!(file_icon("Dockerfile"), IconName::FileDocker);
-        assert_eq!(file_icon(".gitignore"), IconName::FileGit);
-        assert_eq!(file_icon("LICENSE"), IconName::FileLicense);
-        assert_eq!(file_icon("README.md"), IconName::FileInfo);
-        assert_eq!(file_icon("Cargo.lock"), IconName::FileLock);
-        assert_eq!(file_icon("package-lock.json"), IconName::FileLock);
-        assert_eq!(file_icon("Cargo.toml"), IconName::FilePackage);
-        assert_eq!(file_icon("package.json"), IconName::FilePackage);
+        assert_eq!(material_for("Dockerfile"), MaterialIcon::DeployedCode);
+        assert_eq!(material_for(".gitignore"), MaterialIcon::ForkRight);
+        assert_eq!(material_for("LICENSE"), MaterialIcon::License);
+        assert_eq!(material_for("README.md"), MaterialIcon::Article);
+        assert_eq!(material_for("Cargo.lock"), MaterialIcon::Lock);
+        assert_eq!(material_for("package-lock.json"), MaterialIcon::Lock);
+        assert_eq!(material_for("Cargo.toml"), MaterialIcon::Package2);
+        assert_eq!(material_for("package.json"), MaterialIcon::Package2);
     }
 
     /// The languages, by extension.
     #[test]
     fn the_languages_by_extension() {
-        assert_eq!(file_icon("main.rs"), IconName::FileCode);
-        assert_eq!(file_icon("app.tsx"), IconName::FileCode);
-        assert_eq!(file_icon("config.json"), IconName::FileJson);
-        assert_eq!(file_icon("kova.toml"), IconName::FileConfig);
-        assert_eq!(file_icon("notes.md"), IconName::FileMarkdown);
-        assert_eq!(file_icon("logo.png"), IconName::FileImage);
-        assert_eq!(file_icon("bundle.zip"), IconName::FileArchive);
-        assert_eq!(file_icon("song.mp3"), IconName::FileAudio);
-        assert_eq!(file_icon("clip.mp4"), IconName::FileVideo);
-        assert_eq!(file_icon("data.csv"), IconName::FileData);
-        assert_eq!(file_icon("server.pem"), IconName::FileLock);
-        assert_eq!(file_icon("main"), IconName::FileText);
+        assert_eq!(material_for("main.rs"), MaterialIcon::Code);
+        assert_eq!(material_for("app.tsx"), MaterialIcon::Code);
+        assert_eq!(material_for("config.json"), MaterialIcon::DataObject);
+        assert_eq!(material_for("kova.toml"), MaterialIcon::Settings);
+        assert_eq!(material_for("notes.md"), MaterialIcon::Markdown);
+        assert_eq!(material_for("logo.png"), MaterialIcon::Image);
+        assert_eq!(material_for("bundle.zip"), MaterialIcon::Archive);
+        assert_eq!(material_for("song.mp3"), MaterialIcon::AudioFile);
+        assert_eq!(material_for("clip.mp4"), MaterialIcon::VideoFile);
+        assert_eq!(material_for("data.csv"), MaterialIcon::TableChart);
+        assert_eq!(material_for("server.pem"), MaterialIcon::Lock);
+        assert_eq!(material_for("main"), MaterialIcon::Description);
     }
 }

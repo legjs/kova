@@ -309,15 +309,21 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, inspector: &mut crate::insp
                                 // the eye finds its file by shape before it
                                 // reads the name (winc's own way of telling
                                 // them apart).
-                                if row.entry.is_dir {
-                                    ui.icon(if row.expanded {
-                                        IconName::FolderOpen
+                                let icon = if row.entry.is_dir {
+                                    if row.expanded {
+                                        crate::material_icons::MaterialIcon::FolderOpen
                                     } else {
-                                        IconName::Folder
-                                    });
+                                        crate::material_icons::MaterialIcon::Folder
+                                    }
                                 } else {
-                                    ui.icon(crate::file_icons::file_icon(row.entry.name.as_str()));
-                                }
+                                    crate::file_icons::material_for(row.entry.name.as_str())
+                                };
+                                crate::material_icons::paint_icon(
+                                    ui,
+                                    icon,
+                                    16.0,
+                                    theme.muted_foreground,
+                                );
                                 // The name, in the colour of its git state:
                                 // changed orange, added green, untracked
                                 // grey -- the tree answers "what have I
@@ -430,7 +436,12 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, inspector: &mut crate::insp
                                     }
                                 })
                                 .children_with_response(|ui| {
-                                    ui.icon(crate::file_icons::file_icon(&name));
+                                    crate::material_icons::paint_icon(
+                                        ui,
+                                        crate::file_icons::material_for(&name),
+                                        14.0,
+                                        theme.muted_foreground,
+                                    );
                                     ui.text(name.clone()).text_sm();
                                     if ui
                                         .button(format!("关闭 {name}"))
