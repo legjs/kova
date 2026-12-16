@@ -316,7 +316,7 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                     // it runs on demand and says what it found, there (R12).
                     let doctor = ui
                         .button("诊断")
-                        .icon(IconName::Heart)
+                        .icon(IconName::ShieldCheck)
                         .icon_only()
                         .ghost()
                         .tooltip("诊断接线")
@@ -441,11 +441,11 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
             // things in it. The filter choices are all spelled out --
             // three visible options, not an icon whose meaning the user
             // has to guess (the mystery icon the user marked wrong).
-            ui.row().px(8).children(|ui| {
+            ui.row().w_fill().px(8).children(|ui| {
                 let search = ui
                     .text_input(&mut app.repos.search)
+                    .icon(IconName::Search)
                     .placeholder("搜索仓库")
-                    .small()
                     .w_fill()
                     .response();
                 app.inspector.add("侧栏搜索框", "搜索仓库", search.rect());
@@ -1773,5 +1773,64 @@ mod inspector_snap {
             out.extend(std::iter::repeat_n(0, padding as usize));
         }
         std::fs::write("/tmp/kova-picker.bmp", out).expect("w");
+    }
+}
+
+#[cfg(test)]
+mod picker_tree_app_probe {
+    use super::*;
+    use cpui::{Context, Offscreen, Shortcut};
+
+    /// The file tree's rows are pickable: hovering one names it in the
+    /// picker (the user reported the content area not selectable).
+    #[test]
+    fn the_picker_names_file_tree_rows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).expect("mkdir");
+        std::fs::write(repo.join("README.md"), "# hi\n").expect("write");
+        let config = dir.path().join("accounts.toml");
+        std::fs::write(
+            &config,
+            "[defaults]\naccount = \"Acme\"\n\n[[accounts]]\nname = \"Acme\"\nprovider = \"github\"\nlogin = \"acme-user\"\nemail = \"acme@example.com\"\nmatch = [\"github.com/acme/**\"]\n",
+        )
+        .expect("write");
+
+        let mut app = GitwhoApp::with_accounts_path(Some(config));
+        app.files.open(&repo);
+
+        let mut ctx = Context::new(theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("o");
+        ctx.frame(&mut target, &mut app);
+
+        ctx.input.shortcuts.push(Shortcut::command('i'));
+        ctx.frame(&mut target, &mut app);
+        assert!(app.inspector.open);
+
+        // Hover the README row of the tree.
+        let b = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, n)| {
+                n.bounds().is_some_and(|b| b.x0 < 300.0 && b.y0 > 30.0)
+                    && n.value().is_some_and(|v| v.contains("README.md"))
+            })
+            .and_then(|(_, n)| n.bounds())
+            .expect("README tree row");
+        ctx.input.pointer = Some((((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32));
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| n.value().or(n.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains("文件树文件 · README.md"),
+            "the tree row must be named in the picker: {text}"
+        );
     }
 }

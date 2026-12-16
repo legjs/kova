@@ -158,22 +158,58 @@ impl Inspector {
                 });
                 // The card, near the pointer, flipped to stay in the window.
                 let Some(item) = &hovered else {
-                    // The hint, at the window's bottom centre.
+                    // Nothing under the pointer: say so, and name the
+                    // nearest registered elements -- a miss the user can
+                    // read beats an empty picker they have to guess at
+                    // (R8).
+                    let nearest: Vec<&Item> = match pointer {
+                        Some(at) => {
+                            let mut items: Vec<&Item> = self.items.iter().collect();
+                            items.sort_by(|a, b| {
+                                let d = |item: &Item| {
+                                    let (cx, cy) = (
+                                        item.rect.x + item.rect.w / 2.0,
+                                        item.rect.y + item.rect.h / 2.0,
+                                    );
+                                    (at.0 - cx) * (at.0 - cx) + (at.1 - cy) * (at.1 - cy)
+                                };
+                                d(a).partial_cmp(&d(b)).unwrap_or(std::cmp::Ordering::Equal)
+                            });
+                            items.truncate(3);
+                            items
+                        }
+                        None => Vec::new(),
+                    };
                     ui.column()
                         .absolute()
-                        .left(w / 2.0 - 150.0)
-                        .top(h - 44.0)
+                        .left(w / 2.0 - 220.0)
+                        .top(h - 120.0)
                         .children(|ui| {
-                            ui.row()
-                                .px(10)
-                                .py(6)
+                            ui.column()
+                                .w(440.0)
+                                .p(10)
+                                .gap(3)
                                 .rounded(theme.radius)
                                 .bg(surface)
                                 .border(1.0, border)
                                 .children(|ui| {
-                                    ui.text("检查器：悬停高亮，点击复制元素描述 · ⌘I 关闭")
-                                        .text_sm()
-                                        .text_color(muted);
+                                    let hint = if nearest.is_empty() {
+                                        "检查器：此处没有登记元素（当前页面没有登记任何元素）"
+                                    } else {
+                                        "检查器：此处没有登记元素 · 最近的："
+                                    };
+                                    ui.text(hint).text_sm().text_color(muted);
+                                    for item in &nearest {
+                                        ui.text(format!(
+                                            "· {} · {}（{:.0}, {:.0}）",
+                                            item.kind, item.label, item.rect.x, item.rect.y
+                                        ))
+                                        .text_size(11.0)
+                                        .text_color(ink);
+                                    }
+                                    ui.text("悬停高亮 · 点击复制 · ⌘I 关闭")
+                                        .text_size(11.0)
+                                        .text_color(accent);
                                 });
                         });
                     return;
