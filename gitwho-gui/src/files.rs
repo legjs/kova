@@ -138,7 +138,7 @@ pub enum FileContent {
 /// A file larger than this is read only up to it, and said so.
 pub const MAX_BYTES: u64 = 1024 * 1024;
 /// A file longer than this is cut at it, and said so.
-pub const MAX_LINES: usize = 5000;
+pub const MAX_LINES: usize = 2000;
 
 /// The repository's README, as GitHub's own page opens on: the first
 /// `README` (any case, any extension) at the top level, or `None`.

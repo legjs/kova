@@ -602,13 +602,25 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, inspector: &mut crate::insp
                         // paper, so the colours are read as they were tuned
                         // to be (R8).
                         let paper = crate::highlight::background();
-                        // The widest line sets the code column's width; a
-                        // line longer than the pane is not wrapped and not
-                        // cut with an ellipsis -- the pane scrolls sideways
-                        // to it, as an editor with wrap off does (winc's
-                        // own behaviour, and the point of the no-wrap
-                        // requirement). Monospace: one column of Latin is
-                        // ~7.8px at 11.5px Menlo; a CJK glyph is two.
+                        // The code pane scrolls both ways: vertically by
+                        // the wheel, horizontally when a line outruns the
+                        // pane -- both bars at the pane's own edges (the
+                        // vertical at the right, the horizontal at the
+                        // bottom), shown as soon as the content overflows
+                        // (Scrollbar::Auto). No wrap, no ellipsis.
+                        //
+                        // One rich text carries every line: a selection can
+                        // then cross lines, which per-line texts could not
+                        // (the "I can only select a few letters" bug). The
+                        // gutter is one multi-line text beside it, both on
+                        // the same 24px line rhythm.
+                        // The widest line sets the code column's width: the
+                        // one rich text is told not to wrap (truncate with
+                        // wrap off), so the column must be wide enough for
+                        // its longest line or the ellipsis would eat code.
+                        // Monospace 11.5px Menlo is ~7.8px a Latin column;
+                        // a CJK glyph is two. The estimate errs wide -- the
+                        // pane scrolls sideways to whatever overflows.
                         let columns = lines
                             .iter()
                             .map(|line| {
@@ -623,14 +635,12 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, inspector: &mut crate::insp
                                     .sum::<f32>()
                             })
                             .fold(0.0f32, f32::max);
-                        let content_width = (columns * 7.8 + 70.0).max(300.0);
-                        // The code pane scrolls both ways: vertically by
-                        // the wheel, horizontally when a line outruns the
-                        // pane -- both bars at the pane's own edges (the
-                        // vertical at the right, the horizontal at the
-                        // bottom), shown as soon as the content overflows
-                        // (Scrollbar::Auto). No wrap, no ellipsis: a long
-                        // line is read by scrolling to it.
+                        let content_width = (columns * 8.2 + 24.0).max(200.0);
+                        let dark = ui.theme().is_dark();
+                        let gutter_text = (1..=lines.len())
+                            .map(|i| format!("{i:>5}"))
+                            .collect::<Vec<_>>()
+                            .join("\n");
                         let pane = ui
                             .scroll()
                             .both_axes()
@@ -640,59 +650,53 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, inspector: &mut crate::insp
                             .bg(paper)
                             .scrollbar(cpui::Scrollbar::Auto)
                             .children_with_response(|ui| {
-                                let _ = &ui;
-                                ui.column().w(content_width).gap(0).children(|ui| {
-                                    for (index, _line) in lines.iter().enumerate() {
-                                        let highlighted =
-                                            crate::highlight::line(&file_name, index, &lines);
-                                        ui.row()
-                                            .w_fill()
-                                            .h(ROW_HEIGHT)
-                                            .gap(10)
-                                            .items_center()
+                                ui.row()
+                                    .w(GUTTER_WIDTH + content_width)
+                                    .items_start()
+                                    .children(|ui| {
+                                        ui.column()
+                                            .w(GUTTER_WIDTH)
+                                            .bg(crate::theme::gutter(dark))
                                             .px(8)
                                             .children(|ui| {
-                                                let dark = ui.theme().is_dark();
-                                                ui.column()
-                                                    .w(GUTTER_WIDTH)
-                                                    .h_fill()
-                                                    .bg(crate::theme::gutter(dark))
-                                                    .items_center()
-                                                    .children(|ui| {
-                                                        ui.text(format!("{:>5}", index + 1))
-                                                            .mono()
-                                                            .text_sm()
-                                                            .text_color(crate::theme::gutter_ink(
-                                                                dark,
-                                                            ));
-                                                    });
-                                                match highlighted {
-                                                    Some(styled) => {
-                                                        // Selectable (read
-                                                        // and copied from),
-                                                        // never wrapped.
-                                                        let search = view.search_file.clone();
-                                                        ui.rich_text::<()>(|t| {
-                                                            push_runs(
-                                                                t,
-                                                                styled.runs,
-                                                                &search,
-                                                                theme.selection,
-                                                            );
-                                                        })
-                                                        .truncate()
-                                                        .selectable();
+                                                ui.text(gutter_text)
+                                                    .mono()
+                                                    .text_sm()
+                                                    .text_color(crate::theme::gutter_ink(dark))
+                                                    .line_height(ROW_HEIGHT);
+                                            });
+                                        let search = view.search_file.clone();
+                                        ui.column().w(content_width).children(|ui| {
+                                            ui.rich_text::<()>(|t| {
+                                                for (index, _line) in lines.iter().enumerate() {
+                                                    match crate::highlight::line(
+                                                        &file_name, index, &lines,
+                                                    ) {
+                                                        Some(styled) => push_runs(
+                                                            t,
+                                                            styled.runs,
+                                                            &search,
+                                                            theme.selection,
+                                                        ),
+                                                        None => {
+                                                            t.text(lines[index].clone()).mono();
+                                                        }
                                                     }
-                                                    None => {
-                                                        ui.text(lines[index].as_str())
-                                                            .mono()
-                                                            .text_sm()
-                                                            .truncate();
+                                                    if index + 1 < lines.len() {
+                                                        t.text("\n");
                                                     }
                                                 }
-                                            });
-                                    }
-                                });
+                                            })
+                                            // No truncate(): that is the
+                                            // single-line widget. The column
+                                            // is wide enough for the longest
+                                            // line, so wrapping never triggers
+                                            // and every \n stays one line.
+                                            .selectable()
+                                            .text_sm()
+                                            .line_height(ROW_HEIGHT);
+                                        });
+                                    });
                             });
                         inspector.add("代码预览区", file_name.clone(), pane.1.rect());
                         if let Some(row) = view.pending_scroll.take() {
@@ -1319,35 +1323,46 @@ mod no_wrap_tests {
         };
         let x_before = line_x(&ctx);
 
-        // The code line row is one row tall: the number of line 1 and the
-        // number of line 2 are 24px apart, with 500 characters between.
-        let gutter_y = |ctx: &cpui::Context, label: &str| {
-            ctx.accessibility()
-                .nodes
-                .iter()
-                .filter_map(|(_, node)| {
-                    let text = node.value().or_else(|| node.label())?;
-                    (text.trim() == label && text.starts_with(' '))
-                        .then(|| node.bounds().map(|b| b.y0))
-                        .flatten()
-                })
-                .next()
-                .unwrap_or_else(|| panic!("line number {label} is on screen"))
-        };
-        let gap = gutter_y(&ctx, "2") - gutter_y(&ctx, "1");
+        // Two source lines, each 24px tall: the code block is 48px tall
+        // (a wrapped long line would make it taller), and the gutter text
+        // spans the same 48px.
+        let block = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.value().is_some_and(|v| v.contains("let y")))
+            .and_then(|(_, n)| n.bounds())
+            .expect("the code block is on screen");
         assert!(
-            (gap - 24.0).abs() < 1.0,
-            "the line numbers must stay one row apart (24px), got {gap}"
+            ((block.y1 - block.y0) - 48.0).abs() < 2.0,
+            "two unwrapped lines must be 48px tall, got {}",
+            block.y1 - block.y0
+        );
+        let gutter = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, n)| {
+                n.value()
+                    .is_some_and(|v| v.contains("    1") && v.contains("    2"))
+            })
+            .and_then(|(_, n)| n.bounds())
+            .expect("the gutter text is on screen");
+        assert!(
+            ((gutter.y1 - gutter.y0) - 48.0).abs() < 2.0,
+            "the gutter must align with the code lines, got {}",
+            gutter.y1 - gutter.y0
         );
 
         // Scroll sideways: the code moves left (the content is wider than
         // the pane and the horizontal scroll reaches it). One frame
         // registers the scroll area, the next applies the offset.
-        ctx.input.pointer = Some((600.0, 300.0));
+        ctx.input.pointer = Some((320.0, 120.0));
         ctx.input.scroll_x = 300.0;
-        ctx.frame(&mut target, &mut app);
+        for _ in 0..3 {
+            ctx.frame(&mut target, &mut app);
+        }
         ctx.input.scroll_x = 0.0;
-        ctx.frame(&mut target, &mut app);
         ctx.frame(&mut target, &mut app);
         let x_after = line_x(&ctx);
         assert!(
@@ -1524,8 +1539,15 @@ mod spike_single_rich_text {
     impl App for Pane {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             let n = self.lines.len();
-            let rows = self.lines.iter().map(|l| format!("{l}\n")).collect::<String>();
-            let gutter = (1..=n).map(|i| format!("{i:>5}")).collect::<Vec<_>>().join("\n");
+            let rows = self
+                .lines
+                .iter()
+                .map(|l| format!("{l}\n"))
+                .collect::<String>();
+            let gutter = (1..=n)
+                .map(|i| format!("{i:>5}"))
+                .collect::<Vec<_>>()
+                .join("\n");
             ui.scroll().both_axes().w_fill().h_fill().children(|ui| {
                 ui.row().w(1400.0).children(|ui| {
                     ui.text(gutter).mono().text_sm().line_height(24.0);
@@ -1571,5 +1593,60 @@ mod spike_single_rich_text {
             }
             println!("{n}-line single-text frame avg: {:?}", t.elapsed() / 5);
         }
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::tests::host;
+    use super::FilesView;
+
+    /// Drag selection spans lines: press on line 1, drag to line 12,
+    /// release, copy — the clipboard carries both lines' text. This is
+    /// what "I can only select a few letters" was about: one rich text
+    /// per line could not cross its own line.
+    #[test]
+    fn drag_selecting_spans_lines() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let body: String = (0..20)
+            .map(|i| format!("line{i:02} some content here\n"))
+            .collect();
+        std::fs::write(dir.path().join("a.rs"), body).expect("write");
+        let mut view = FilesView::new();
+        view.open(dir.path());
+        view.open_file(&dir.path().join("a.rs"));
+        let (mut ctx, mut target, mut app) = host(view);
+        ctx.frame(&mut target, &mut app);
+
+        // One rich text holds the whole file: its bounds are the block,
+        // and line N sits at y0 + N * 24.
+        let block = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.value().is_some_and(|v| v.contains("line00")))
+            .and_then(|(_, n)| n.bounds())
+            .expect("the code block is on screen");
+        let line_y = |row: usize| block.y0 + row as f64 * 24.0 + 12.0;
+
+        // Press at the start of line 1 (a pixel into the block's edge).
+        ctx.input.pointer = Some(((block.x0 + 1.0) as f32, line_y(0) as f32));
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        // Drag to the middle of line 12.
+        (ctx.input.pressed, ctx.input.down) = (false, true);
+        ctx.input.pointer = Some(((block.x0 + 40.0) as f32, line_y(11) as f32));
+        ctx.frame(&mut target, &mut app);
+        // Release.
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+        // Copy the selection.
+        ctx.input.keys.push(cpui::Key::Copy);
+        let output = ctx.frame(&mut target, &mut app);
+        let copied = output.clipboard.expect("the selection must be copyable");
+        assert!(
+            copied.contains("line00") && copied.contains("line11"),
+            "the selection must span from line 1 to line 12: {copied}"
+        );
     }
 }
