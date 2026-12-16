@@ -13,7 +13,7 @@
 
 use std::path::PathBuf;
 
-use cpui::{App, IconName, Options, Ui};
+use cpui::{App, Appearance, IconName, Options, Ui, Window};
 
 use crate::accounts_view::AccountsView;
 use crate::doctor_view::{self, DoctorView};
@@ -53,6 +53,30 @@ pub struct GitwhoApp {
     avatars_asked: bool,
     /// Whether the fetched avatars have landed in the view.
     avatars_taken: bool,
+    /// The appearance the menu bar asked for; applied in `ui` through
+    /// `Ui::set_appearance` -- the trait's `update` has no way to set it.
+    appearance: Appearance,
+    /// The appearance last handed to the UI; `None` until a frame ran.
+    applied_appearance: Option<Appearance>,
+    /// Whether the menu bar item was set up (once per run).
+    status_booted: bool,
+    /// The menu bar's actions; `None` when no menu bar exists (non-macOS).
+    status_rx: Option<std::sync::mpsc::Receiver<crate::macos_status::StatusAction>>,
+    /// Keeps the menu bar item alive for as long as the app runs.
+    status: Option<crate::macos_status::StatusItem>,
+    /// A "check for updates" was asked from the menu bar; Task 11 picks
+    /// it up. It is a flag rather than a direct call so the menu bar's
+    /// action handling stays synchronous and testable.
+    update_check_requested: bool,
+}
+
+/// A window-level request an action made, for `update` to apply to the
+/// app -- `AppControl` cannot be built in a test, so the gap is where the
+/// offscreen tests meet the action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AppRequest {
+    OpenMain,
+    Quit,
 }
 
 impl Default for GitwhoApp {
@@ -67,6 +91,12 @@ impl Default for GitwhoApp {
             path: None,
             avatars_asked: false,
             avatars_taken: false,
+            appearance: Appearance::System,
+            applied_appearance: None,
+            status_booted: false,
+            status_rx: None,
+            status: None,
+            update_check_requested: false,
             inspector: crate::inspector::Inspector::new(),
             accounts_dialog: crate::accounts_dialog::AccountsDialog::new(None),
         }
@@ -91,7 +121,40 @@ impl GitwhoApp {
             path,
             avatars_asked: false,
             avatars_taken: false,
+            appearance: Appearance::System,
+            applied_appearance: None,
+            status_booted: false,
+            status_rx: None,
+            status: None,
+            update_check_requested: false,
         }
+    }
+
+    /// Applies one menu bar action: themes and the update request change
+    /// state here; window-level requests are returned for `update` to
+    /// hand to `AppControl`.
+    pub(crate) fn handle_status_action(
+        &mut self,
+        action: crate::macos_status::StatusAction,
+    ) -> Option<AppRequest> {
+        use crate::macos_status::StatusAction;
+        match action {
+            StatusAction::ShowWindow => Some(AppRequest::OpenMain),
+            StatusAction::Theme(appearance) => {
+                self.appearance = appearance;
+                None
+            }
+            StatusAction::CheckUpdate => {
+                self.update_check_requested = true;
+                None
+            }
+            StatusAction::Quit => Some(AppRequest::Quit),
+        }
+    }
+
+    /// The appearance the app is switching to / showing.
+    pub fn appearance(&self) -> Appearance {
+        self.appearance
     }
 
     /// The account the sidebar's foot shows: the one whose repositories are
@@ -113,6 +176,32 @@ impl App for GitwhoApp {
     /// clone into the browser.
     fn update(&mut self, app: &mut cpui::AppControl<'_>) {
         self.waker = Some(app.waker());
+        // The menu bar item is created once, after the event loop is up
+        // so its actions have a waker to call. Without one (non-macOS)
+        // the app keeps plain window behaviour and quits with its last
+        // window.
+        if !self.status_booted {
+            self.status_booted = true;
+            let (sender, receiver) = std::sync::mpsc::channel();
+            self.status_rx = Some(receiver);
+            self.status = crate::macos_status::spawn(sender, app.waker());
+        }
+        // A Dock click on macOS asks for a window back.
+        if app.reopened() && app.windows().is_empty() {
+            app.open_window(Window::MAIN, main_options());
+        }
+        let actions: Vec<_> = self
+            .status_rx
+            .as_ref()
+            .map(|rx| rx.try_iter().collect())
+            .unwrap_or_default();
+        for action in actions {
+            match self.handle_status_action(action) {
+                Some(AppRequest::OpenMain) => app.open_window(Window::MAIN, main_options()),
+                Some(AppRequest::Quit) => app.quit(),
+                None => {}
+            }
+        }
         let cache = repos_cache_path(self.path.as_deref());
         if let Some(repo) = self.repos.poll(cache.as_deref()) {
             self.files.open(&repo);
@@ -181,9 +270,19 @@ impl App for GitwhoApp {
                 self.repos.avatars = std::mem::take(&mut *store);
             }
         }
+        // With a menu bar item the app outlives its windows -- that is
+        // what the Quit item is for. Without one, closing the window
+        // still ends the app, as before.
+        if self.status_booted && self.status.is_none() && app.windows().is_empty() {
+            app.quit();
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        if self.applied_appearance != Some(self.appearance) {
+            ui.set_appearance(self.appearance);
+            self.applied_appearance = Some(self.appearance);
+        }
         self.inspector.begin();
         ui.column().w_fill().h_fill().children(|ui| {
             render_title_bar(ui, self);
@@ -766,16 +865,16 @@ fn render_recent(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
     });
 }
 
-/// Opens the app's window and runs until it closes.
-pub fn run() -> Result<(), cpui::Error> {
-    // The prototype's macOS-light tokens, Menlo for the monospaced parts,
-    // Han characters in their simplified forms. One theme: the prototype
-    // has no dark mode, so neither does the app. See `crate::theme`.
-    // The system's own title bar, integrated: the system's traffic
-    // lights -- the real ones, with the system's glyphs, hover and window
-    // corner radius -- over content that draws up beside them. The app's
-    // toolbar aligns to them through the title bar insets, which the
-    // alignment test pins.
+/// The main window's options, shared by the first launch and the menu
+/// bar's "show window" when the window was closed.
+fn main_options() -> Options {
+    // The prototype's macOS-light tokens (and their dark counterparts,
+    // Task 7), Menlo for the monospaced parts, Han characters in their
+    // simplified forms. The system's own title bar, integrated: the
+    // system's traffic lights -- the real ones, with the system's glyphs,
+    // hover and window corner radius -- over content that draws up beside
+    // them. The app's toolbar aligns to them through the title bar insets,
+    // which the alignment test pins.
     let mut options = Options::new("kova")
         .size(1120, 740)
         .centered()
@@ -783,7 +882,17 @@ pub fn run() -> Result<(), cpui::Error> {
         .themes(theme::kova(), theme::kova_dark())
         .mono_font(cpui::FontSpec::Name("Menlo".into()));
     options.fonts = theme::fonts();
-    cpui::run(options, GitwhoApp::with_accounts_path(accounts_path()))
+    options
+}
+
+/// Opens the app and runs it in the background: the menu bar item keeps
+/// the app alive after its window closes, and its "show window" item asks
+/// for the window back.
+pub fn run() -> Result<(), cpui::Error> {
+    cpui::run_in_background(
+        main_options(),
+        GitwhoApp::with_accounts_path(accounts_path()),
+    )
 }
 
 /// The listing cache's path: beside the accounts file, where this app
@@ -866,6 +975,58 @@ mod tests {
         let output = ctx.frame(&mut target, &mut app);
         assert!(output.drawn, "the frame drew something");
         assert!(!output.quit, "the app did not ask to quit");
+    }
+
+    /// The menu bar's actions land where the app reads them: a theme
+    /// changes the stored appearance, window actions become requests,
+    /// and the update check raises its flag.
+    #[test]
+    fn the_menu_bar_actions_reach_the_app_state() {
+        use crate::macos_status::StatusAction;
+        let (_dir, path) = two_accounts();
+        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        assert_eq!(app.appearance(), Appearance::System);
+
+        assert_eq!(
+            app.handle_status_action(StatusAction::Theme(Appearance::Dark)),
+            None
+        );
+        assert_eq!(app.appearance(), Appearance::Dark);
+        assert_eq!(
+            app.handle_status_action(StatusAction::Theme(Appearance::Light)),
+            None
+        );
+        assert_eq!(app.appearance(), Appearance::Light);
+        assert_eq!(
+            app.handle_status_action(StatusAction::Theme(Appearance::System)),
+            None
+        );
+        assert_eq!(app.appearance(), Appearance::System);
+
+        assert_eq!(
+            app.handle_status_action(StatusAction::ShowWindow),
+            Some(AppRequest::OpenMain)
+        );
+        assert_eq!(
+            app.handle_status_action(StatusAction::Quit),
+            Some(AppRequest::Quit)
+        );
+
+        assert!(!app.update_check_requested);
+        assert_eq!(app.handle_status_action(StatusAction::CheckUpdate), None);
+        assert!(app.update_check_requested);
+    }
+
+    /// The next frame hands the chosen appearance to the UI, once.
+    #[test]
+    fn a_frame_hands_the_chosen_appearance_to_the_ui() {
+        use crate::macos_status::StatusAction;
+        let mut ctx = Context::new(theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::default();
+        app.handle_status_action(StatusAction::Theme(Appearance::Dark));
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(app.applied_appearance, Some(Appearance::Dark));
     }
 
     /// The toolbar offers the fold, the doctor and the refresh, as icons.

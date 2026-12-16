@@ -34,5 +34,11 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 toml_edit = "0.22"
 globset = "0.4"
 
+# The menu bar item (Task 10): NSStatusItem/NSMenu are reached through
+# objc2's Objective-C runtime -- CPUI 0.2 has no tray wrapper. macOS only:
+# this GUI is a macOS tool.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+
 [dev-dependencies]
 tempfile = "3"

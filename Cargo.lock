@@ -1247,6 +1247,7 @@ dependencies = [
  "cpui",
  "gitwho",
  "globset",
+ "objc2 0.6.5",
  "reqwest",
  "serde_json",
  "syntect",
