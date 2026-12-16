@@ -10,9 +10,7 @@ use std::path::{Path, PathBuf};
 
 use cpui::{IconName, Ui};
 
-use crate::app::RepoTab;
 use crate::files::{self, FileContent};
-use crate::history_view::HistorySignal;
 
 /// The width of the tree column, in logical pixels.
 const TREE_WIDTH: f32 = 300.0;
@@ -82,14 +80,6 @@ impl FilesView {
     /// The repository whose tree is shown, if any.
     pub fn repo(&self) -> Option<&Path> {
         self.repo.as_deref()
-    }
-
-    /// Closes the repository, back to no repository.
-    pub fn close(&mut self) {
-        self.repo = None;
-        self.expanded.clear();
-        self.tabs.clear();
-        self.active = None;
     }
 
     /// Opens `repo`'s working tree, starting from its top level.
@@ -219,36 +209,10 @@ fn git_status(repo: &Path) -> HashMap<PathBuf, String> {
 }
 
 /// Draws the tab: the header, the tree, and the selected file.
-pub fn render(
-    ui: &mut Ui<'_>,
-    view: &mut FilesView,
-    tab: &mut RepoTab,
-    inspector: &mut crate::inspector::Inspector,
-) -> HistorySignal {
+pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, inspector: &mut crate::inspector::Inspector) {
     let theme = ui.theme();
-    let mut signal = HistorySignal::None;
-
-    if ui.key_pressed(cpui::Key::Escape) {
-        return HistorySignal::Back;
-    }
 
     ui.column().w_fill().h_fill().children(|ui| {
-        // The header: the way out, whose repository this is, and the two
-        // things there are to do with one.
-        ui.row().w_fill().gap(10).items_center().children(|ui| {
-            if ui.button("返回").clicked() {
-                signal = HistorySignal::Back;
-            }
-            let name = view
-                .repo
-                .as_ref()
-                .and_then(|path| path.file_name())
-                .map(|name| name.to_string_lossy().to_string())
-                .unwrap_or_else(|| "仓库".to_string());
-            ui.text(name).font_semibold();
-            render_tabs(ui, tab);
-        });
-
         let Some(repo) = view.repo.clone() else {
             ui.text("从仓库面板打开浏览").muted();
             return;
@@ -727,8 +691,6 @@ pub fn render(
             });
         });
     });
-
-    signal
 }
 
 /// Pushes a line's highlighted runs into the rich text, marking every
@@ -778,32 +740,21 @@ fn push_runs(
     }
 }
 
-/// The two tabs of an open repository, the same in every header that shows
-/// them: files and history are two questions about the same repository, and
-/// the way between them must not depend on which one is open (R8).
-pub fn render_tabs(ui: &mut Ui<'_>, tab: &mut RepoTab) {
-    ui.segmented(tab).children(|group| {
-        group.item(RepoTab::Files, "文件");
-        group.item(RepoTab::History, "历史");
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     use cpui::{App, Context, Offscreen, Theme};
 
-    /// A host that draws only the tab, the way the panel tests do.
+    /// A host that draws only the view, the way the panel tests do.
     pub(super) struct Host {
         pub(super) view: FilesView,
-        pub(super) tab: RepoTab,
         pub(super) inspector: crate::inspector::Inspector,
     }
 
     impl App for Host {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            let _ = render(ui, &mut self.view, &mut self.tab, &mut self.inspector);
+            render(ui, &mut self.view, &mut self.inspector);
         }
     }
 
@@ -822,7 +773,6 @@ mod tests {
             Offscreen::new(1100.0, 720.0, 1.0).expect("an offscreen target"),
             Host {
                 view,
-                tab: RepoTab::Files,
                 inspector: crate::inspector::Inspector::new(),
             },
         )
@@ -1003,7 +953,7 @@ mod tree_search_tests {
             .accessibility()
             .nodes
             .iter()
-            .filter(|(_, node)| node.bounds().is_some_and(|b| b.x0 < 300.0 && b.y0 > 30.0))
+            .filter(|(_, node)| node.bounds().is_some_and(|b| b.x0 < 300.0))
             .filter_map(|(_, node)| node.value().or(node.label()))
             .collect::<Vec<_>>()
             .join(" | ");
@@ -1198,7 +1148,6 @@ mod ui_regression_tests {
         let mut target = Offscreen::new(1100.0, 720.0, 1.0).expect("an offscreen target");
         let mut app = super::tests::Host {
             view,
-            tab: super::RepoTab::Files,
             inspector: crate::inspector::Inspector::new(),
         };
         ctx.frame(&mut target, &mut app);
@@ -1247,7 +1196,6 @@ mod ui_regression_tests {
         let mut target = Offscreen::new(1100.0, 720.0, 1.0).expect("an offscreen target");
         let mut app = super::tests::Host {
             view,
-            tab: super::RepoTab::Files,
             inspector: crate::inspector::Inspector::new(),
         };
         ctx.frame(&mut target, &mut app);

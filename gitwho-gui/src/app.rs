@@ -18,7 +18,6 @@ use cpui::{App, IconName, Options, Ui};
 use crate::accounts_view::AccountsView;
 use crate::doctor_view::{self, DoctorView};
 use crate::files_view;
-use crate::history_view::{self, HistorySignal, HistoryView};
 use crate::model;
 use crate::repos_view::{self, ReposView};
 use crate::theme;
@@ -38,10 +37,8 @@ pub struct GitwhoApp {
     doctor: DoctorView,
     /// The repositories, as data: the sidebar's list.
     repos: ReposView,
-    /// The repository browser on the right, and its two tabs.
-    history: HistoryView,
+    /// The repository browser on the right.
     files: files_view::FilesView,
-    repo_tab: RepoTab,
     /// The frame waker, kept from the last update: a background job that
     /// finishes between frames has to be able to ask for the next one.
     waker: Option<cpui::Waker>,
@@ -56,16 +53,6 @@ pub struct GitwhoApp {
     avatars_taken: bool,
 }
 
-/// The two tabs of an open repository: what is in it, and how it came to
-/// be. The files tab is the default -- a repository is opened to be looked
-/// at, and its history is the second question, not the first.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum RepoTab {
-    #[default]
-    Files,
-    History,
-}
-
 impl Default for GitwhoApp {
     fn default() -> Self {
         GitwhoApp {
@@ -73,9 +60,7 @@ impl Default for GitwhoApp {
             accounts: AccountsView::new(None),
             doctor: DoctorView::new(),
             repos: ReposView::restored(None, None),
-            history: HistoryView::new(),
             files: files_view::FilesView::new(),
-            repo_tab: RepoTab::Files,
             waker: None,
             path: None,
             avatars_asked: false,
@@ -96,9 +81,7 @@ impl GitwhoApp {
                 repos_cache_path(path.as_deref()).as_deref(),
                 path.as_deref(),
             ),
-            history: HistoryView::new(),
             files: files_view::FilesView::new(),
-            repo_tab: RepoTab::Files,
             waker: None,
             path,
             avatars_asked: false,
@@ -130,7 +113,6 @@ impl App for GitwhoApp {
         if let Some(repo) = self.repos.poll(cache.as_deref()) {
             self.files.open(&repo);
             self.repos.remember(&repo_full_name(&repo));
-            self.repo_tab = RepoTab::Files;
         }
         // The avatars, once per run: the account at the foot is the first
         // thing the eye finds, and a faceless first minute is a first
@@ -561,7 +543,6 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                             if let Some(path) = repo.local_path.clone() {
                                 app.files.open(&path);
                                 app.repos.remember(&repo.full_name);
-                                app.repo_tab = RepoTab::Files;
                             } else if app.repos.clone.is_none() {
                                 app.repos.confirm_clone =
                                     Some((repo.full_name.clone(), repo.clone_url.clone()));
@@ -700,31 +681,7 @@ fn render_main(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                 render_recent(ui, app);
                 return;
             }
-            let back = match app.repo_tab {
-                RepoTab::Files => {
-                    files_view::render(ui, &mut app.files, &mut app.repo_tab, &mut app.inspector)
-                }
-                RepoTab::History => {
-                    if let Some(repo) = app
-                        .files
-                        .repo()
-                        .filter(|repo| !app.history.is_open_for(repo))
-                    {
-                        app.history.open(repo);
-                    }
-                    history_view::render(
-                        ui,
-                        &mut app.history,
-                        &mut app.repo_tab,
-                        &mut app.inspector,
-                    )
-                }
-            };
-            if let HistorySignal::Back = back {
-                // The browser's back button closes the repository, back to
-                // the recent list.
-                app.files.close();
-            }
+            files_view::render(ui, &mut app.files, &mut app.inspector);
         });
 }
 
@@ -795,7 +752,6 @@ fn render_recent(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                 if let Some(path) = path {
                     app.files.open(&path);
                     app.repos.remember(name);
-                    app.repo_tab = RepoTab::Files;
                 }
             }
         }
@@ -1218,7 +1174,6 @@ mod recent_tests {
             }],
         });
         app.repos.remember("zulezhe/one");
-        app.files.close();
 
         let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
@@ -1541,6 +1496,34 @@ mod toolbar_sidebar_tests {
         )
         .expect("write");
         (dir, path)
+    }
+
+    /// The repository browser has no header row of 返回/文件/历史: the tree
+    /// and the preview are the whole view (the user asked for the history
+    /// feature gone).
+    #[test]
+    fn the_browser_has_no_history_controls() {
+        let (_dir, path) = two_accounts();
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.txt"), "x\n").expect("write");
+        let mut ctx = Context::new(theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        app.files.open(dir.path());
+        ctx.frame(&mut target, &mut app);
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| n.value().or(n.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        for gone in ["返回", "历史"] {
+            assert!(
+                !text.contains(gone),
+                "the browser must not offer {gone}: {text}"
+            );
+        }
     }
 
     /// The sidebar content starts with breathing room: the search field
