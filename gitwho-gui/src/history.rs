@@ -57,6 +57,119 @@ pub enum DiffLine {
     Note(String),
 }
 
+/// Which side of a split diff a cell stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CellKind {
+    Context,
+    Added,
+    Removed,
+}
+
+/// One side (old or new) of an aligned diff row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffCell {
+    /// The line number on that side.
+    pub number: u32,
+    pub text: String,
+    pub kind: CellKind,
+}
+
+/// One row of winc's split diff: an aligned pair of old/new cells, a fold
+/// of unchanged lines, a hunk header, or a note (binary file).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffRow {
+    /// `N` unchanged lines between hunks, shown as "N 行未改动".
+    Fold(usize),
+    /// The raw hunk header line.
+    Hunk(String),
+    /// Old and new side aligned on one row; either side may be absent
+    /// (a pure addition or a pure deletion).
+    Pair {
+        left: Option<DiffCell>,
+        right: Option<DiffCell>,
+    },
+    Note(String),
+}
+
+/// Aligns a unified diff into the side-by-side rows winc shows: removed
+/// lines pair up with the added lines that replaced them, context lines
+/// sit on both sides, pure additions/removals leave the other side empty,
+/// and the unchanged gaps between hunks become fold rows.
+pub fn split_rows(lines: &[DiffLine]) -> Vec<DiffRow> {
+    let mut rows = Vec::new();
+    let mut removed: Vec<DiffCell> = Vec::new();
+    let mut added: Vec<DiffCell> = Vec::new();
+    let mut old_next: Option<u32> = None;
+    for line in lines {
+        match line {
+            DiffLine::Hunk { header, old, .. } => {
+                flush_pair(&mut removed, &mut added, &mut rows);
+                match old_next {
+                    Some(next) if *old > next => rows.push(DiffRow::Fold((*old - next) as usize)),
+                    None if *old > 1 => rows.push(DiffRow::Fold((*old - 1) as usize)),
+                    _ => {}
+                }
+                rows.push(DiffRow::Hunk(header.clone()));
+                old_next = Some(*old);
+            }
+            DiffLine::Context { old, new, text } => {
+                flush_pair(&mut removed, &mut added, &mut rows);
+                rows.push(DiffRow::Pair {
+                    left: Some(DiffCell {
+                        number: *old,
+                        text: text.clone(),
+                        kind: CellKind::Context,
+                    }),
+                    right: Some(DiffCell {
+                        number: *new,
+                        text: text.clone(),
+                        kind: CellKind::Context,
+                    }),
+                });
+                old_next = Some(*old + 1);
+            }
+            DiffLine::Removed { old, text } => {
+                removed.push(DiffCell {
+                    number: *old,
+                    text: text.clone(),
+                    kind: CellKind::Removed,
+                });
+                old_next = Some(*old + 1);
+            }
+            DiffLine::Added { new, text } => {
+                added.push(DiffCell {
+                    number: *new,
+                    text: text.clone(),
+                    kind: CellKind::Added,
+                });
+            }
+            DiffLine::Note(text) => {
+                flush_pair(&mut removed, &mut added, &mut rows);
+                rows.push(DiffRow::Note(text.clone()));
+            }
+        }
+    }
+    flush_pair(&mut removed, &mut added, &mut rows);
+    rows
+}
+
+/// Pairs the pending removed and added lines in order into rows; the
+/// longer list's extras get an empty other side.
+fn flush_pair(removed: &mut Vec<DiffCell>, added: &mut Vec<DiffCell>, rows: &mut Vec<DiffRow>) {
+    if removed.is_empty() && added.is_empty() {
+        return;
+    }
+    let removed = std::mem::take(removed);
+    let added = std::mem::take(added);
+    let count = removed.len().max(added.len());
+    for index in 0..count {
+        rows.push(DiffRow::Pair {
+            left: removed.get(index).cloned(),
+            right: added.get(index).cloned(),
+        });
+    }
+}
+
 /// The last `limit` commits of `repo` with their changed files.
 pub fn log(repo: &Path, limit: usize) -> Result<Vec<Commit>, String> {
     let output = Command::new("git")
@@ -306,6 +419,54 @@ mod tests {
                 "Binary files a/logo.png and b/logo.png differ".to_string()
             )]
         );
+    }
+
+    /// Split diff rows: a change pairing old and new, context on both
+    /// sides, pure additions leaving the old side empty, and the fold
+    /// counts between hunks.
+    #[test]
+    fn the_unified_diff_splits_into_aligned_rows_with_folds() {
+        let patch = "@@ -10,3 +10,4 @@\n a\n-b\n+c\n+d\n e\n@@ -30,2 +31,2 @@\n-x\n+y\n z\n";
+        let lines = parse_diff(patch);
+        let rows = split_rows(&lines);
+        // Leading gap: 9 unchanged lines before line 10.
+        assert_eq!(rows[0], DiffRow::Fold(9));
+        assert!(matches!(rows[1], DiffRow::Hunk(_)));
+        let pairs: Vec<(Option<u32>, Option<u32>)> = rows
+            .iter()
+            .filter_map(|row| match row {
+                DiffRow::Pair { left, right } => Some((
+                    left.as_ref().map(|c| c.number),
+                    right.as_ref().map(|c| c.number),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                (Some(10), Some(10)), // a
+                (Some(11), Some(11)), // -b / +c paired
+                (None, Some(12)),     // +d alone
+                (Some(12), Some(13)), // e
+                (Some(30), Some(31)), // -x / +y paired
+                (Some(31), Some(32)), // z
+            ]
+        );
+        // Between hunks: old lines 13..29 = 17 unchanged lines.
+        assert!(rows.contains(&DiffRow::Fold(17)));
+        // Kinds: the paired row is Removed on the left, Added on the right.
+        let paired = rows
+            .iter()
+            .find_map(|row| match row {
+                DiffRow::Pair {
+                    left: Some(l),
+                    right: Some(r),
+                } if l.text == "b" => Some((l.kind, r.kind)),
+                _ => None,
+            })
+            .expect("the paired row");
+        assert_eq!(paired, (CellKind::Removed, CellKind::Added));
     }
 
     #[test]

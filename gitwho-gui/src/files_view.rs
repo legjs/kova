@@ -30,22 +30,86 @@ fn gutter_width_for(font_size: f32) -> f32 {
     (font_size * 0.6 * 5.0 + 18.0).max(GUTTER_WIDTH)
 }
 
-/// The diff's single line-number column: the new file's number for
-/// context and added lines, the old file's for removed lines; hunk headers
-/// and notes carry none. One number per line, as the file preview shows.
-fn diff_gutter_text(lines: &[crate::history::DiffLine]) -> String {
-    use crate::history::DiffLine;
-    lines
-        .iter()
-        .map(|line| match line {
-            DiffLine::Hunk { .. } | DiffLine::Note(_) => "     ".to_string(),
-            DiffLine::Context { new, .. } | DiffLine::Added { new, .. } => {
-                format!("{new:>5}")
+/// The split diff's row tints, mixed the way winc mixes its diff shades:
+/// the git colour at 0.21 over the editor paper in the dark theme, 0.16
+/// in the light one. Added is green, modified blue, deleted grey.
+fn diff_tints(dark: bool, paper: cpui::Color) -> (cpui::Color, cpui::Color, cpui::Color) {
+    fn mix(fg: cpui::Color, bg: cpui::Color, t: f32) -> cpui::Color {
+        cpui::Color {
+            r: bg.r + (fg.r - bg.r) * t,
+            g: bg.g + (fg.g - bg.g) * t,
+            b: bg.b + (fg.b - bg.b) * t,
+            a: 1.0,
+        }
+    }
+    let t = if dark { 0.21 } else { 0.16 };
+    let (added, modified, deleted) = if dark {
+        (0x73bd79, 0x6c9fe8, 0x9da1a8)
+    } else {
+        (0x3e8f48, 0x3a6fd8, 0x70737d)
+    };
+    (
+        mix(cpui::Color::hex(added), paper, t),
+        mix(cpui::Color::hex(modified), paper, t),
+        mix(cpui::Color::hex(deleted), paper, t),
+    )
+}
+
+/// One gutter cell of the split diff: the line number right-aligned on
+/// the gutter's ground.
+fn diff_number_cell(
+    ui: &mut Ui<'_>,
+    number: Option<u32>,
+    width: f32,
+    font_size: f32,
+    line_height: f32,
+    dark: bool,
+) {
+    ui.column()
+        .w(width)
+        .h_fill()
+        .bg(crate::theme::gutter(dark))
+        .px(6)
+        .justify_center()
+        .children(|ui| {
+            if let Some(number) = number {
+                ui.text(number.to_string())
+                    .mono()
+                    .text_size(font_size)
+                    .text_color(crate::theme::gutter_ink(dark))
+                    .w_fill()
+                    .text_align(cpui::Align::End)
+                    .line_height(line_height);
             }
-            DiffLine::Removed { old, .. } => format!("{old:>5}"),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+        });
+}
+
+/// One code cell of the split diff: its syntax-highlighted runs, or the
+/// plain text in `fallback` when the highlighter has no language for it.
+fn push_diff_cell(
+    ui: &mut Ui<'_>,
+    styled: Option<crate::highlight::StyledLine>,
+    text: &str,
+    weight: cpui::FontWeight,
+    fallback: cpui::Color,
+    font_size: f32,
+    line_height: f32,
+) {
+    ui.rich_text::<()>(|t| match styled {
+        Some(styled) => {
+            for (part, colour) in styled.runs {
+                t.text(part).mono().text_color(colour).font_weight(weight);
+            }
+        }
+        None => {
+            t.text(text.to_string())
+                .mono()
+                .text_color(fallback)
+                .font_weight(weight);
+        }
+    })
+    .text_size(font_size)
+    .line_height(line_height);
 }
 
 /// Dragging the minimap: the pointer's vertical fraction `frac` says where
@@ -787,31 +851,59 @@ fn render_history_diff(
     let dark = theme.is_dark();
     let paper = crate::highlight::background(dark);
     let font_size = editor.font_size;
-    let line_height = (editor.line_height - 6.0).max(16.0);
-    let lines = view.history_diff.clone();
-    let hunk_color = if dark {
-        cpui::Color::hex(0x6cb6ff)
-    } else {
-        cpui::Color::hex(0x2f6faf)
-    };
-    let gutter_text = diff_gutter_text(&lines);
-    let columns = lines
+    let line_height = (editor.line_height - 4.0).max(16.0);
+    let weight = cpui::FontWeight(editor.font_weight);
+    let rows = crate::history::split_rows(&view.history_diff);
+    let file_name = file
+        .as_ref()
+        .map(|file| file.path.clone())
+        .unwrap_or_default();
+    // One text per row per side (blank where the side has no cell), so the
+    // syntax highlighter's row index lines up with the aligned rows.
+    let left_lines: Vec<String> = rows
         .iter()
-        .map(|line| match line {
-            crate::history::DiffLine::Hunk { header, .. } => header.chars().count(),
-            crate::history::DiffLine::Context { text, .. }
-            | crate::history::DiffLine::Added { text, .. }
-            | crate::history::DiffLine::Removed { text, .. } => text.chars().count() + 1,
-            crate::history::DiffLine::Note(text) => text.chars().count(),
+        .map(|row| match row {
+            crate::history::DiffRow::Pair {
+                left: Some(cell), ..
+            } => cell.text.clone(),
+            _ => String::new(),
+        })
+        .collect();
+    let right_lines: Vec<String> = rows
+        .iter()
+        .map(|row| match row {
+            crate::history::DiffRow::Pair {
+                right: Some(cell), ..
+            } => cell.text.clone(),
+            _ => String::new(),
+        })
+        .collect();
+    let char_w = font_size * 0.6;
+    let gutter_width = gutter_width_for(font_size);
+    let max_left = rows
+        .iter()
+        .filter_map(|row| match row {
+            crate::history::DiffRow::Pair {
+                left: Some(cell), ..
+            } => Some(cell.text.chars().count()),
+            _ => None,
         })
         .max()
-        .unwrap_or(0) as f32;
-    let content_width = (columns * font_size * 0.713 + 24.0).max(300.0);
-    // The diff's gutter carries one line number (the new file's for
-    // context and added lines, the old file's for removed ones), so it is
-    // the same width as the file preview's gutter for this font size --
-    // no second column, and no overlap when the font grows.
-    let gutter_width = gutter_width_for(font_size);
+        .unwrap_or(0);
+    let max_right = rows
+        .iter()
+        .filter_map(|row| match row {
+            crate::history::DiffRow::Pair {
+                right: Some(cell), ..
+            } => Some(cell.text.chars().count()),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    let half_left = (max_left as f32 * char_w + 20.0).max(180.0);
+    let half_right = (max_right as f32 * char_w + 20.0).max(180.0);
+    let row_width = gutter_width + half_left + 1.0 + gutter_width + half_right;
+    let (added_tint, modified_tint, deleted_tint) = diff_tints(dark, paper);
     let (_, response) = ui
         .scroll()
         .both_axes()
@@ -821,52 +913,145 @@ fn render_history_diff(
         .bg(paper)
         .scrollbar(cpui::Scrollbar::Auto)
         .children_with_response(|ui| {
-            ui.row()
-                .w(gutter_width + content_width)
-                .items_start()
-                .children(|ui| {
-                    ui.column()
-                        .w(gutter_width)
-                        .bg(crate::theme::gutter(dark))
-                        .px(8)
-                        .children(|ui| {
-                            ui.text(gutter_text)
-                                .mono()
-                                .text_size(font_size)
-                                .text_color(crate::theme::gutter_ink(dark))
-                                .line_height(line_height);
-                        });
-                    ui.column().w(content_width).children(|ui| {
-                        ui.rich_text::<()>(|t| {
-                            for (index, line) in lines.iter().enumerate() {
-                                let (text, colour) = match line {
-                                    crate::history::DiffLine::Hunk { header, .. } => {
-                                        (header.clone(), hunk_color)
-                                    }
-                                    crate::history::DiffLine::Context { text, .. } => {
-                                        (format!(" {text}"), theme.foreground)
-                                    }
-                                    crate::history::DiffLine::Added { text, .. } => {
-                                        (format!("+{text}"), theme.success)
-                                    }
-                                    crate::history::DiffLine::Removed { text, .. } => {
-                                        (format!("-{text}"), theme.danger)
-                                    }
-                                    crate::history::DiffLine::Note(text) => {
-                                        (text.clone(), theme.muted_foreground)
-                                    }
-                                };
-                                t.text(text).mono().text_color(colour);
-                                if index + 1 < lines.len() {
-                                    t.text("\n");
+            ui.column().w(row_width).children(|ui| {
+                for (index, row) in rows.iter().enumerate() {
+                    match row {
+                        crate::history::DiffRow::Fold(count) => {
+                            ui.row()
+                                .w(row_width)
+                                .h(22.0)
+                                .bg(theme.muted)
+                                .justify_center()
+                                .items_center()
+                                .children(|ui| {
+                                    ui.text(format!("{count} 行未改动")).text_size(11.0).muted();
+                                });
+                        }
+                        crate::history::DiffRow::Hunk(header) => {
+                            ui.row()
+                                .w(row_width)
+                                .h(20.0)
+                                .bg(theme.muted)
+                                .px(8)
+                                .items_center()
+                                .children(|ui| {
+                                    ui.text(header.clone())
+                                        .mono()
+                                        .text_size(10.0)
+                                        .text_color(theme.muted_foreground);
+                                });
+                        }
+                        crate::history::DiffRow::Note(text) => {
+                            ui.row()
+                                .w(row_width)
+                                .h(line_height)
+                                .px(8)
+                                .items_center()
+                                .children(|ui| {
+                                    ui.text(text.clone())
+                                        .text_size(font_size)
+                                        .text_color(theme.muted_foreground);
+                                });
+                        }
+                        crate::history::DiffRow::Pair { left, right } => {
+                            // A removed line paired with an added one is a
+                            // modification (blue); a pure addition is green,
+                            // a pure deletion grey -- winc's own shades.
+                            let modified = left
+                                .as_ref()
+                                .is_some_and(|c| c.kind == crate::history::CellKind::Removed)
+                                && right
+                                    .as_ref()
+                                    .is_some_and(|c| c.kind == crate::history::CellKind::Added);
+                            let left_bg = match left.as_ref().map(|c| c.kind) {
+                                Some(crate::history::CellKind::Removed) if modified => {
+                                    modified_tint
                                 }
-                            }
-                        })
-                        .selectable()
-                        .text_size(font_size)
-                        .line_height(line_height);
-                    });
-                });
+                                Some(crate::history::CellKind::Removed) => deleted_tint,
+                                _ => paper,
+                            };
+                            let right_bg = match right.as_ref().map(|c| c.kind) {
+                                Some(crate::history::CellKind::Added) if modified => modified_tint,
+                                Some(crate::history::CellKind::Added) => added_tint,
+                                _ => paper,
+                            };
+                            ui.row()
+                                .w(row_width)
+                                .h(line_height)
+                                .items_center()
+                                .children(|ui| {
+                                    diff_number_cell(
+                                        ui,
+                                        left.as_ref().map(|c| c.number),
+                                        gutter_width,
+                                        font_size,
+                                        line_height,
+                                        dark,
+                                    );
+                                    ui.column()
+                                        .w(half_left)
+                                        .h_fill()
+                                        .bg(left_bg)
+                                        .px(6)
+                                        .justify_center()
+                                        .children(|ui| {
+                                            if let Some(cell) = left {
+                                                let styled = crate::highlight::line_for(
+                                                    dark,
+                                                    &file_name,
+                                                    index,
+                                                    &left_lines,
+                                                );
+                                                push_diff_cell(
+                                                    ui,
+                                                    styled,
+                                                    &cell.text,
+                                                    weight,
+                                                    theme.foreground,
+                                                    font_size,
+                                                    line_height,
+                                                );
+                                            }
+                                        });
+                                    ui.column().w(1.0).h_fill().bg(theme.border);
+                                    diff_number_cell(
+                                        ui,
+                                        right.as_ref().map(|c| c.number),
+                                        gutter_width,
+                                        font_size,
+                                        line_height,
+                                        dark,
+                                    );
+                                    ui.column()
+                                        .w(half_right)
+                                        .h_fill()
+                                        .bg(right_bg)
+                                        .px(6)
+                                        .justify_center()
+                                        .children(|ui| {
+                                            if let Some(cell) = right {
+                                                let styled = crate::highlight::line_for(
+                                                    dark,
+                                                    &file_name,
+                                                    index,
+                                                    &right_lines,
+                                                );
+                                                push_diff_cell(
+                                                    ui,
+                                                    styled,
+                                                    &cell.text,
+                                                    weight,
+                                                    theme.foreground,
+                                                    font_size,
+                                                    line_height,
+                                                );
+                                            }
+                                        });
+                                });
+                        }
+                    }
+                }
+            });
         });
     inspector.add(
         "历史差异区",
@@ -943,12 +1128,14 @@ pub fn render(
                                 .collect();
                             let mut closed_this_frame = false;
                             for (index, name, active) in tabs {
-                                // The active tab is selected ground with
-                                // a semibold name: `surface` on the pane's
-                                // own ground was invisible in both themes
-                                // (the "no active tab" bug).
+                                // winc's tabs: the active tab wears the
+                                // editor's own paper with normal text, the
+                                // inactive ones are muted on the strip. A
+                                // flat selected-blue block read nothing
+                                // like it.
+                                let paper = crate::highlight::background(theme.is_dark());
                                 let ground = if active {
-                                    theme.selection
+                                    paper
                                 } else {
                                     cpui::Color::hex(0).alpha(0.0)
                                 };
@@ -975,18 +1162,19 @@ pub fn render(
                                             crate::file_icons::color_for(&name),
                                         );
                                         if active {
-                                            ui.text(name.clone()).text_sm().font_semibold();
+                                            ui.text(name.clone()).text_sm();
                                         } else {
                                             ui.text(name.clone()).text_sm().muted();
                                         }
-                                        if ui
-                                            .button(format!("关闭 {name}"))
-                                            .icon(IconName::Close)
-                                            .icon_only()
-                                            .ghost()
-                                            .small()
-                                            .tooltip("关闭")
-                                            .clicked()
+                                        if active
+                                            && ui
+                                                .button(format!("关闭 {name}"))
+                                                .icon(IconName::Close)
+                                                .icon_only()
+                                                .ghost()
+                                                .small()
+                                                .tooltip("关闭")
+                                                .clicked()
                                         {
                                             view.close_tab(index);
                                             closed_this_frame = true;
@@ -1297,7 +1485,14 @@ pub fn render(
                                 // scroll -- the same behaviour winc's
                                 // minimap has.
                                 if editor.minimap {
-                                    render_minimap(ui, &pane.1, &shown, content_height, dark);
+                                    render_minimap(
+                                        ui,
+                                        &pane.1,
+                                        &shown,
+                                        content_height,
+                                        dark,
+                                        &file_name,
+                                    );
                                 }
                             });
                         }
@@ -1318,19 +1513,22 @@ fn render_minimap(
     shown: &[String],
     content_height: f32,
     dark: bool,
+    file_name: &str,
 ) {
     let scroll = ui.scroll_offset(pane);
-    let ink = crate::theme::gutter_ink(dark);
+    let paper = crate::highlight::background(dark);
+    let fallback_ink = crate::theme::gutter_ink(dark);
     let slider = if dark {
-        cpui::Color::hex(0xffffff).alpha(0.16)
+        cpui::Color::hex(0xffffff).alpha(0.10)
     } else {
-        cpui::Color::hex(0x000000).alpha(0.08)
+        cpui::Color::hex(0x000000).alpha(0.06)
     };
     let lines: Vec<String> = shown.to_vec();
+    let file_name = file_name.to_string();
     ui.column()
         .w(MINIMAP_WIDTH)
         .h_fill()
-        .bg(crate::theme::gutter(dark))
+        .bg(paper)
         .children(|ui| {
             let map = ui
                 .canvas(MINIMAP_WIDTH, cpui::Sizing::FILL)
@@ -1342,45 +1540,73 @@ fn render_minimap(
                     }
                     let max_scroll = (content_height - viewport_h).max(0.0);
                     let line_count = lines.len().max(1);
-                    // Fit the whole document in one viewport-height of
-                    // minimap when the lines stay at least 0.75px apart; a
-                    // longer document keeps 0.75px per line and the minimap
-                    // itself scrolls in proportion to the main scroll.
-                    let fit_row = viewport_h / line_count as f32;
-                    let (row_h, map_scroll) = if fit_row >= 0.75 {
-                        (fit_row.min(3.0), 0.0)
-                    } else {
-                        let row_h = 0.75_f32;
-                        let map_content = line_count as f32 * row_h;
-                        let scroll_range = (map_content - viewport_h).max(0.0);
+                    // The minimap's glyph rows: 2.4px tall like winc's
+                    // miniature text, fitting the whole document when it
+                    // can, otherwise scrolling in proportion to the editor.
+                    let row_h = 2.4_f32;
+                    let map_content = line_count as f32 * row_h;
+                    let map_scroll = if map_content > viewport_h {
+                        let range = map_content - viewport_h;
                         let ratio = if max_scroll > 0.0 {
                             (scroll / max_scroll).clamp(0.0, 1.0)
                         } else {
                             0.0
                         };
-                        (row_h, scroll_range * ratio)
+                        range * ratio
+                    } else {
+                        0.0
                     };
-                    for (index, line) in lines.iter().enumerate() {
+                    const COLUMN: f32 = 0.62;
+                    const PAD: f32 = 4.0;
+                    for (index, _line) in lines.iter().enumerate() {
                         let y = index as f32 * row_h - map_scroll;
                         if y + row_h < 0.0 || y > viewport_h {
                             continue;
                         }
-                        let trimmed = line.trim_end();
-                        if trimmed.trim().is_empty() {
-                            continue;
+                        // Syntax colours per run, like winc's glyph minimap:
+                        // each run draws a thin bar at its column position.
+                        let runs: Vec<(String, cpui::Color)> =
+                            match crate::highlight::line_for(dark, &file_name, index, &lines) {
+                                Some(styled) => styled.runs,
+                                None => vec![(lines[index].clone(), fallback_ink)],
+                            };
+                        let mut column = 0usize;
+                        for (text, colour) in runs {
+                            let chars: Vec<char> = text.chars().collect();
+                            if chars.is_empty() {
+                                continue;
+                            }
+                            // Skip leading whitespace columns, draw the
+                            // non-space body, then advance past trailing
+                            // whitespace too.
+                            let leading = chars
+                                .iter()
+                                .take_while(|c| **c == ' ' || **c == '\t')
+                                .count();
+                            let trailing = chars
+                                .iter()
+                                .rev()
+                                .take_while(|c| **c == ' ' || **c == '\t')
+                                .count();
+                            column += leading;
+                            let body = chars.len().saturating_sub(leading + trailing);
+                            if body > 0 {
+                                let x = PAD + column as f32 * COLUMN;
+                                if x < MINIMAP_WIDTH - 2.0 {
+                                    let width =
+                                        (body as f32 * COLUMN).clamp(1.0, MINIMAP_WIDTH - x - 1.0);
+                                    p.rect(
+                                        cpui::Rect::new(x, y, width, (row_h - 0.5).max(1.0)),
+                                        colour,
+                                    );
+                                }
+                            }
+                            column += chars.len() - leading;
                         }
-                        let indent = trimmed.chars().take_while(|c| *c == ' ').count() as f32;
-                        let len = trimmed.chars().count() as f32 - indent;
-                        let x = 4.0 + indent * 0.5;
-                        if x >= MINIMAP_WIDTH - 6.0 {
-                            continue;
-                        }
-                        let width = (len * 0.7).clamp(2.0, MINIMAP_WIDTH - x - 4.0);
-                        p.rect(cpui::Rect::new(x, y, width, (row_h - 0.6).max(1.0)), ink);
                     }
                     // The viewport slider: where the visible range sits.
                     let slider_h = (viewport_h / content_height * viewport_h)
-                        .clamp(14.0_f32.min(viewport_h), viewport_h);
+                        .clamp(12.0_f32.min(viewport_h), viewport_h);
                     let slider_top = if max_scroll > 0.0 {
                         (scroll / max_scroll).clamp(0.0, 1.0) * (viewport_h - slider_h)
                     } else {
@@ -2489,40 +2715,6 @@ mod editor_settings_tests {
         );
         assert!(super::gutter_width_for(16.0) > width);
         assert!(super::gutter_width_for(6.0) >= 44.0);
-    }
-
-    /// The history diff's gutter carries one number per line: the new
-    /// file's for context and additions, the old file's for removals.
-    #[test]
-    fn the_diff_gutter_shows_one_number_per_line() {
-        use crate::history::DiffLine;
-        let lines = vec![
-            DiffLine::Hunk {
-                header: "@@ -1,2 +1,2 @@".to_string(),
-                old: 1,
-                new: 1,
-            },
-            DiffLine::Context {
-                old: 1,
-                new: 1,
-                text: "a".to_string(),
-            },
-            DiffLine::Removed {
-                old: 2,
-                text: "b".to_string(),
-            },
-            DiffLine::Added {
-                new: 2,
-                text: "c".to_string(),
-            },
-        ];
-        let text = super::diff_gutter_text(&lines);
-        let rows: Vec<&str> = text.split('\n').collect();
-        assert_eq!(rows.len(), 4);
-        assert_eq!(rows[0].trim(), "");
-        assert_eq!(rows[1].trim(), "1");
-        assert_eq!(rows[2].trim(), "2");
-        assert_eq!(rows[3].trim(), "2");
     }
 
     /// Dragging the minimap maps the pointer's fraction to a clamped
