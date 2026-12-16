@@ -45,6 +45,9 @@ pub struct GitwhoApp {
     /// The frame waker, kept from the last update: a background job that
     /// finishes between frames has to be able to ask for the next one.
     waker: Option<cpui::Waker>,
+    /// The element picker (⌘I): the desktop's answer to a browser's
+    /// element selector, so a UI report names one widget and its bounds.
+    inspector: crate::inspector::Inspector,
     /// Where the accounts file is, if there is one.
     path: Option<PathBuf>,
     /// Whether the avatar fetch has been asked for (once per run).
@@ -77,6 +80,7 @@ impl Default for GitwhoApp {
             path: None,
             avatars_asked: false,
             avatars_taken: false,
+            inspector: crate::inspector::Inspector::new(),
         }
     }
 }
@@ -99,6 +103,7 @@ impl GitwhoApp {
             path,
             avatars_asked: false,
             avatars_taken: false,
+            inspector: crate::inspector::Inspector::new(),
         }
     }
 
@@ -193,6 +198,7 @@ impl App for GitwhoApp {
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.inspector.begin();
         ui.column().w_fill().h_fill().children(|ui| {
             render_title_bar(ui, self);
             ui.row().w_fill().h_fill().children(|ui| {
@@ -200,6 +206,9 @@ impl App for GitwhoApp {
                 render_main(ui, self);
             });
         });
+        // Last, so it is the topmost hit: the picker's click copies the
+        // element under it instead of pressing it.
+        self.inspector.overlay(ui);
     }
 }
 
@@ -287,7 +296,17 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                             "展开侧栏"
                         } else {
                             "折叠侧栏"
-                        });
+                        })
+                        .response();
+                    app.inspector.add(
+                        "工具栏按钮",
+                        if app.nav_collapsed {
+                            "展开侧栏"
+                        } else {
+                            "折叠侧栏"
+                        },
+                        fold.rect(),
+                    );
                     if fold.clicked() {
                         app.nav_collapsed = !app.nav_collapsed;
                     }
@@ -302,6 +321,7 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                         .ghost()
                         .tooltip("诊断接线")
                         .response();
+                    app.inspector.add("工具栏按钮", "诊断", doctor.rect());
                     if doctor.clicked() && app.doctor.state.is_none() {
                         app.doctor.run(app.path.as_deref());
                     }
@@ -377,14 +397,16 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
 
                     // The refresh: the listing is the sidebar's content, so its
                     // refresh lives where the toolbar's actions live.
-                    if ui
+                    let refresh = ui
                         .button("刷新仓库列表")
                         .icon(IconName::Refresh)
                         .icon_only()
                         .ghost()
                         .tooltip("刷新仓库列表")
-                        .clicked()
-                    {
+                        .response();
+                    app.inspector
+                        .add("工具栏按钮", "刷新仓库列表", refresh.rect());
+                    if refresh.clicked() {
                         repos_view::refresh(&mut app.repos, app.path.as_deref());
                     }
                 });
@@ -420,12 +442,15 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
             // three visible options, not an icon whose meaning the user
             // has to guess (the mystery icon the user marked wrong).
             ui.row().px(8).children(|ui| {
-                ui.text_input(&mut app.repos.search)
+                let search = ui
+                    .text_input(&mut app.repos.search)
                     .placeholder("搜索仓库")
                     .small()
-                    .w_fill();
+                    .w_fill()
+                    .response();
+                app.inspector.add("侧栏搜索框", "搜索仓库", search.rect());
             });
-            ui.row().w_fill().px(8).children(|ui| {
+            let (_, filter) = ui.row().w_fill().px(8).children_with_response(|ui| {
                 ui.segmented(&mut app.repos.filter)
                     .small()
                     .children(|group| {
@@ -434,6 +459,8 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                         group.item(repos_view::RepoFilter::Public, "仅公开");
                     });
             });
+            app.inspector
+                .add("筛选", "全部 / 仅私有 / 仅公开", filter.rect());
 
             // The list, scrolling: the repositories in the shared order
             // (own first by recency, then the rest), the shared filter
@@ -524,6 +551,11 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                                         .truncate();
                                 }
                             });
+                        app.inspector.add(
+                            "仓库行",
+                            format!("{}（{}）", repo.full_name, repo.description),
+                            row.1.rect(),
+                        );
                         if row.1.clicked() {
                             if let Some(path) = repo.local_path.clone() {
                                 app.files.open(&path);
@@ -668,7 +700,9 @@ fn render_main(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                 return;
             }
             let back = match app.repo_tab {
-                RepoTab::Files => files_view::render(ui, &mut app.files, &mut app.repo_tab),
+                RepoTab::Files => {
+                    files_view::render(ui, &mut app.files, &mut app.repo_tab, &mut app.inspector)
+                }
                 RepoTab::History => {
                     if let Some(repo) = app
                         .files
@@ -677,7 +711,12 @@ fn render_main(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                     {
                         app.history.open(repo);
                     }
-                    history_view::render(ui, &mut app.history, &mut app.repo_tab)
+                    history_view::render(
+                        ui,
+                        &mut app.history,
+                        &mut app.repo_tab,
+                        &mut app.inspector,
+                    )
                 }
             };
             if let HistorySignal::Back = back {
@@ -1589,5 +1628,150 @@ mod toolbar_sidebar_tests {
             repos_view::RepoFilter::Private,
             "clicking 仅私有 must apply it"
         );
+    }
+}
+
+#[cfg(test)]
+mod inspector_tests {
+    use super::*;
+    use cpui::{Context, Offscreen, Shortcut};
+
+    fn app() -> GitwhoApp {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("accounts.toml");
+        std::fs::write(
+            &path,
+            "[defaults]\naccount = \"Acme\"\n\n[[accounts]]\nname = \"Acme\"\nprovider = \"github\"\nlogin = \"acme-user\"\nemail = \"acme@example.com\"\nmatch = [\"github.com/acme/**\"]\n",
+        )
+        .expect("write");
+        // The dir has to live as long as the app's reads; leak it for the test.
+        std::mem::forget(dir);
+        GitwhoApp::with_accounts_path(Some(path))
+    }
+
+    /// ⌘I opens the picker; hovering an element names it and gives its
+    /// bounds; a click copies the description; ⌘I closes it again.
+    #[test]
+    fn the_picker_names_and_copies_an_element() {
+        let mut ctx = Context::new(theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        let mut app = app();
+        ctx.frame(&mut target, &mut app);
+
+        // ⌘I: the picker opens.
+        ctx.input.shortcuts.push(Shortcut::command('i'));
+        ctx.frame(&mut target, &mut app);
+        assert!(app.inspector.open, "⌘I must open the picker");
+
+        // Hover the fold button: the card names it.
+        let fold = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("切换侧栏"))
+            .map(|(_, node)| node.clone())
+            .expect("the fold is on screen")
+            .bounds()
+            .expect("bounds");
+        ctx.input.pointer = Some((
+            ((fold.x0 + fold.x1) / 2.0) as f32,
+            ((fold.y0 + fold.y1) / 2.0) as f32,
+        ));
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains("工具栏按钮") && text.contains("折叠侧栏"),
+            "the card must name the element: {text}"
+        );
+        assert!(
+            text.contains("点击复制"),
+            "the card must say the click copies: {text}"
+        );
+
+        // Click: the description lands in the clipboard.
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.pressed, ctx.input.down) = (false, false);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        let output = ctx.frame(&mut target, &mut app);
+        let copied = output.clipboard.expect("the click must copy a description");
+        assert!(
+            copied.contains("\"kind\":\"工具栏按钮\"") && copied.contains("\"label\":\"折叠侧栏\""),
+            "the copied description must name the element: {copied}"
+        );
+        assert!(
+            copied.contains("\"x\":"),
+            "the description must carry the bounds: {copied}"
+        );
+
+        // ⌘I again: closed, and the card is gone.
+        ctx.input.shortcuts.push(Shortcut::command('i'));
+        ctx.frame(&mut target, &mut app);
+        assert!(!app.inspector.open, "⌘I must close the picker");
+    }
+}
+
+#[cfg(test)]
+mod inspector_snap {
+    use super::*;
+    use cpui::{Context, Offscreen, Shortcut};
+
+    #[test]
+    #[ignore = "writes a BMP to /tmp for eyeballing"]
+    fn snap_picker() {
+        let mut ctx = Context::new(theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("o");
+        let mut app = GitwhoApp::default();
+        ctx.frame(&mut target, &mut app);
+        ctx.input.shortcuts.push(Shortcut::command('i'));
+        ctx.frame(&mut target, &mut app);
+        // Hover the fold button.
+        if let Some(b) = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("切换侧栏"))
+            .and_then(|(_, node)| node.bounds())
+        {
+            ctx.input.pointer = Some((((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32));
+        }
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        let snapshot = target.snapshot();
+        let (w, h) = (snapshot.width, snapshot.height);
+        let row_bytes = w * 3;
+        let padding = (4 - row_bytes % 4) % 4;
+        let image_size = (row_bytes + padding) * h;
+        let mut out = Vec::new();
+        out.extend_from_slice(b"BM");
+        out.extend_from_slice(&(54 + image_size).to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&54u32.to_le_bytes());
+        out.extend_from_slice(&40u32.to_le_bytes());
+        out.extend_from_slice(&w.to_le_bytes());
+        out.extend_from_slice(&h.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&24u16.to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&image_size.to_le_bytes());
+        out.extend_from_slice(&2835u32.to_le_bytes());
+        out.extend_from_slice(&2835u32.to_le_bytes());
+        out.extend_from_slice(&[0; 8]);
+        for y in (0..h).rev() {
+            for x in 0..w {
+                let p = snapshot.pixels[(y * w + x) as usize];
+                out.extend_from_slice(&[p as u8, (p >> 8) as u8, (p >> 16) as u8]);
+            }
+            out.extend(std::iter::repeat_n(0, padding as usize));
+        }
+        std::fs::write("/tmp/kova-picker.bmp", out).expect("w");
     }
 }

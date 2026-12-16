@@ -219,7 +219,12 @@ fn git_status(repo: &Path) -> HashMap<PathBuf, String> {
 }
 
 /// Draws the tab: the header, the tree, and the selected file.
-pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> HistorySignal {
+pub fn render(
+    ui: &mut Ui<'_>,
+    view: &mut FilesView,
+    tab: &mut RepoTab,
+    inspector: &mut crate::inspector::Inspector,
+) -> HistorySignal {
     let theme = ui.theme();
     let mut signal = HistorySignal::None;
 
@@ -363,6 +368,15 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                                     _ => name,
                                 };
                             });
+                        inspector.add(
+                            if row.entry.is_dir {
+                                "文件树目录"
+                            } else {
+                                "文件树文件"
+                            },
+                            row.entry.name.clone(),
+                            response.rect(),
+                        );
                         if response.clicked() {
                             if row.entry.is_dir {
                                 if !view.expanded.remove(&row.entry.path) {
@@ -465,6 +479,7 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                                         closed_this_frame = true;
                                     }
                                 });
+                            inspector.add("标签页", name.clone(), tab.1.rect());
                             // A click that closed a tab must not also select
                             // its (now shifted) index -- close_tab already
                             // picked the neighbour (R8).
@@ -554,19 +569,22 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                                         view.search_file.clear();
                                         view.search_cursor = 0;
                                     }
-                                } else if ui
-                                    .button("查找")
-                                    .icon(IconName::Search)
-                                    .icon_only()
-                                    .ghost()
-                                    .small()
-                                    .tooltip("在文件中查找")
-                                    .clicked()
-                                {
-                                    view.searching = true;
-                                    view.focus_find = true;
-                                    view.search_file.clear();
-                                    view.search_cursor = 0;
+                                } else {
+                                    let find = ui
+                                        .button("查找")
+                                        .icon(IconName::Search)
+                                        .icon_only()
+                                        .ghost()
+                                        .small()
+                                        .tooltip("在文件中查找")
+                                        .response();
+                                    inspector.add("查找按钮", "在文件中查找", find.rect());
+                                    if find.clicked() {
+                                        view.searching = true;
+                                        view.focus_find = true;
+                                        view.search_file.clear();
+                                        view.search_cursor = 0;
+                                    }
                                 }
                             }
                             // Keeps the box (or the icon) clear of the
@@ -656,6 +674,7 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                             .bg(paper)
                             .scrollbar(cpui::Scrollbar::Auto)
                             .children_with_response(|ui| {
+                                let _ = &ui;
                                 ui.column().w(content_width).gap(0).children(|ui| {
                                     for (index, _line) in lines.iter().enumerate() {
                                         let highlighted =
@@ -699,6 +718,7 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, tab: &mut RepoTab) -> Histo
                                     }
                                 });
                             });
+                        inspector.add("代码预览区", file_name.clone(), pane.1.rect());
                         if let Some(row) = view.pending_scroll.take() {
                             ui.set_scroll_offset(&pane.1, row as f32 * ROW_HEIGHT);
                         }
@@ -778,11 +798,12 @@ mod tests {
     pub(super) struct Host {
         pub(super) view: FilesView,
         pub(super) tab: RepoTab,
+        pub(super) inspector: crate::inspector::Inspector,
     }
 
     impl App for Host {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            let _ = render(ui, &mut self.view, &mut self.tab);
+            let _ = render(ui, &mut self.view, &mut self.tab, &mut self.inspector);
         }
     }
 
@@ -802,6 +823,7 @@ mod tests {
             Host {
                 view,
                 tab: RepoTab::Files,
+                inspector: crate::inspector::Inspector::new(),
             },
         )
     }
@@ -1177,6 +1199,7 @@ mod ui_regression_tests {
         let mut app = super::tests::Host {
             view,
             tab: super::RepoTab::Files,
+            inspector: crate::inspector::Inspector::new(),
         };
         ctx.frame(&mut target, &mut app);
 
@@ -1225,6 +1248,7 @@ mod ui_regression_tests {
         let mut app = super::tests::Host {
             view,
             tab: super::RepoTab::Files,
+            inspector: crate::inspector::Inspector::new(),
         };
         ctx.frame(&mut target, &mut app);
 

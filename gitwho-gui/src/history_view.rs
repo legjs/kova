@@ -121,11 +121,12 @@ pub fn render(
     ui: &mut Ui<'_>,
     view: &mut HistoryView,
     tab: &mut crate::app::RepoTab,
+    inspector: &mut crate::inspector::Inspector,
 ) -> HistorySignal {
     let theme = ui.theme();
     let mut signal = HistorySignal::None;
 
-    ui.column().w_fill().h_fill().children(|ui| {
+    let (_, pane) = ui.column().w_fill().h_fill().children_with_response(|ui| {
         ui.row()
             .w_fill()
             .gap(8)
@@ -326,6 +327,7 @@ pub fn render(
                 });
         });
     });
+    inspector.add("仓库历史区", "提交历史", pane.rect());
     signal
 }
 
@@ -393,12 +395,15 @@ mod tests {
         view: HistoryView,
         tab: crate::app::RepoTab,
         signal: HistorySignal,
+        inspector: crate::inspector::Inspector,
     }
 
     impl cpui::App for App {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             // CPUI rebuilds until stable; retain an event from an earlier pass.
-            if let HistorySignal::Back = render(ui, &mut self.view, &mut self.tab) {
+            if let HistorySignal::Back =
+                render(ui, &mut self.view, &mut self.tab, &mut self.inspector)
+            {
                 self.signal = HistorySignal::Back;
             }
         }
@@ -412,6 +417,7 @@ mod tests {
                 tab: crate::app::RepoTab::History,
                 view,
                 signal: HistorySignal::None,
+                inspector: crate::inspector::Inspector::new(),
             },
         )
     }
