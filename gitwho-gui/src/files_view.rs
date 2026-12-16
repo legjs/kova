@@ -18,6 +18,8 @@ const TREE_WIDTH: f32 = 300.0;
 const INDENT: f32 = 14.0;
 /// The height of a row in the tree or a line of a file.
 const ROW_HEIGHT: f32 = 24.0;
+/// The gutter column's width: five digits and the padding on each side.
+const GUTTER_WIDTH: f32 = 44.0;
 
 /// The files tab's state: which repository, which of its directories are
 /// open, and which file is being read.
@@ -650,10 +652,20 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, inspector: &mut crate::insp
                                             .items_center()
                                             .px(8)
                                             .children(|ui| {
-                                                ui.text(format!("{:>5}", index + 1))
-                                                    .mono()
-                                                    .muted()
-                                                    .text_sm();
+                                                let dark = ui.theme().is_dark();
+                                                ui.column()
+                                                    .w(GUTTER_WIDTH)
+                                                    .h_fill()
+                                                    .bg(crate::theme::gutter(dark))
+                                                    .items_center()
+                                                    .children(|ui| {
+                                                        ui.text(format!("{:>5}", index + 1))
+                                                            .mono()
+                                                            .text_sm()
+                                                            .text_color(crate::theme::gutter_ink(
+                                                                dark,
+                                                            ));
+                                                    });
                                                 match highlighted {
                                                     Some(styled) => {
                                                         // Selectable (read
@@ -1433,5 +1445,67 @@ mod header_cleanup_tests {
             ib.x1 <= 1100.0 - 12.0,
             "the find box must keep clear of the right edge: {ib:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod gutter_tests {
+    use super::tests::host;
+    use super::FilesView;
+
+    fn ch(v: f32) -> i32 {
+        (v.clamp(0.0, 1.0) * 255.0 + 0.5) as i32
+    }
+
+    /// The gutter is told apart from the code: its ground differs from
+    /// the code's paper by at least 6/255 on some channel, and its ink
+    /// from the body text by at least 40/255.
+    #[test]
+    fn the_gutter_is_told_apart_from_the_code() {
+        let theme = crate::theme::kova();
+        let gutter = crate::theme::gutter(false);
+        let ink = crate::theme::gutter_ink(false);
+        let paper = crate::highlight::background();
+        let body = theme.foreground;
+        let ground_delta = [
+            (ch(gutter.r) - ch(paper.r)).abs(),
+            (ch(gutter.g) - ch(paper.g)).abs(),
+            (ch(gutter.b) - ch(paper.b)).abs(),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+        assert!(
+            ground_delta >= 6,
+            "the gutter ground must differ from the paper: {ground_delta}"
+        );
+        let ink_delta = [
+            (ch(ink.r) - ch(body.r)).abs(),
+            (ch(ink.g) - ch(body.g)).abs(),
+            (ch(ink.b) - ch(body.b)).abs(),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+        assert!(
+            ink_delta >= 40,
+            "the gutter ink must differ from the body text: {ink_delta}"
+        );
+
+        // And the drawn gutter column actually paints that ground.
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.rs"), "let a = 1;\nlet b = 2;\n").expect("write");
+        let mut view = FilesView::new();
+        view.open(dir.path());
+        view.open_file(&dir.path().join("a.rs"));
+        let (mut ctx, mut target, mut app) = host(view);
+        ctx.frame(&mut target, &mut app);
+        let snapshot = target.snapshot();
+        let want = (ch(gutter.a) as u32) << 24
+            | (ch(gutter.r) as u32) << 16
+            | (ch(gutter.g) as u32) << 8
+            | ch(gutter.b) as u32;
+        let painted = snapshot.pixels.contains(&want);
+        assert!(painted, "the gutter ground must be painted");
     }
 }

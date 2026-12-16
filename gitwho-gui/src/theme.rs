@@ -28,6 +28,26 @@ pub const LANE_PALETTE: [u32; 8] = [
 /// than an identity (R8). Orange is left out too: it is the warning colour.
 const ACCOUNT_PALETTE: [u32; 6] = [0x5e9a92, 0x8f7ab8, 0xc07a8c, 0x7da05f, 0xa05a78, 0x7d94b8];
 
+/// The gutter's ground: the strip behind the code's line numbers, told
+/// apart from the code paper so the numbers read as furniture, not code.
+pub fn gutter(dark: bool) -> Color {
+    if dark {
+        Color::hex(0x1b1d21)
+    } else {
+        Color::hex(0xf3f3f5)
+    }
+}
+
+/// The gutter's ink: fainter than the body text, by at least 40/255 on
+/// some channel in both themes.
+pub fn gutter_ink(dark: bool) -> Color {
+    if dark {
+        Color::hex(0x8c9098)
+    } else {
+        Color::hex(0xa8a8ad)
+    }
+}
+
 /// The row hover colour: darker than the sidebar's own ground, visible
 /// beside the white cards. One function, so every list that hovers a row
 /// hovers it the same visible way (R8).
