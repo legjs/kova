@@ -434,6 +434,7 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
     ui.column()
         .w(width)
         .h_fill()
+        .pt(10.0)
         .bg(theme.muted)
         .children(|ui| {
             // The search and the visibility filter, at the top: the list
@@ -1540,6 +1541,34 @@ mod toolbar_sidebar_tests {
         )
         .expect("write");
         (dir, path)
+    }
+
+    /// The sidebar content starts with breathing room: the search field
+    /// sits at least 8px below the title bar's bottom edge (the user
+    /// marked it as hugging the top).
+    #[test]
+    fn the_sidebar_content_keeps_top_spacing() {
+        let (_dir, path) = two_accounts();
+        let mut ctx = Context::new(theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        ctx.frame(&mut target, &mut app);
+        let node = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == cpui::accesskit::Role::TextInput
+                    && node.bounds().is_some_and(|b| b.x0 < 300.0)
+            })
+            .map(|(_, node)| node.clone())
+            .expect("the sidebar search is on screen");
+        let b = node.bounds().expect("bounds");
+        assert!(
+            b.y0 >= 46.0 + 8.0,
+            "the search field must sit below the title bar with padding, got y0={}",
+            b.y0
+        );
     }
 
     /// The toolbar icons are the readable default size (32px, not the
