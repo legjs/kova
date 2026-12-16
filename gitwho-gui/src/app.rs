@@ -772,7 +772,7 @@ pub fn run() -> Result<(), cpui::Error> {
         .size(1120, 740)
         .centered()
         .integrated_title_bar(true)
-        .theme(theme::kova())
+        .themes(theme::kova(), theme::kova_dark())
         .mono_font(cpui::FontSpec::Name("Menlo".into()));
     options.fonts = theme::fonts();
     cpui::run(options, GitwhoApp::with_accounts_path(accounts_path()))

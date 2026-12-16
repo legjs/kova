@@ -27,8 +27,8 @@ use syntect::highlighting::Theme as SyntectTheme;
 use syntect::parsing::{SyntaxReference, SyntaxSet};
 
 /// The theme's paper ground, for the pane behind the highlighted lines.
-pub fn background() -> Color {
-    let settings = theme().settings;
+pub fn background(dark: bool) -> Color {
+    let settings = theme(dark).settings;
     let rgb = settings
         .background
         .map(|color| Color::hex((color.r as u32) << 16 | (color.g as u32) << 8 | color.b as u32));
@@ -45,18 +45,54 @@ pub struct StyledLine {
 
 struct Cache {
     syntaxes: SyntaxSet,
-    theme: SyntectTheme,
-    /// The lines already highlighted, keyed by `(file name, line index)`.
-    lines: HashMap<(String, usize), StyledLine>,
+    light: SyntectTheme,
+    dark: SyntectTheme,
+    /// The lines already highlighted, keyed by theme, file digest and line.
+    lines: HashMap<(bool, String, usize), StyledLine>,
 }
 
 /// winc's light syntax palette as a syntect theme: the token colours of
 /// winc's 「晴空」 (its `LIGHT_TOKENS.syntax`), mapped onto TextMate scopes
-/// the way winc's own token kinds map. One 色相 per meaning -- keywords
-/// navy, strings green, numbers blue, functions teal, builtins purple,
-/// comments grey, decorators olive -- so the eye tells them apart by hue
-/// before it reads the word.
-fn winc_light() -> SyntectTheme {
+/// the way winc's own token kinds map.
+struct Palette {
+    text: u32,
+    keyword: u32,
+    builtin: u32,
+    string: u32,
+    number: u32,
+    comment: u32,
+    function: u32,
+    decorator: u32,
+    property: u32,
+}
+
+/// winc 「晴空」 (LIGHT_TOKENS.syntax, palettes.rs).
+const LIGHT_PALETTE: Palette = Palette {
+    text: 0x080808,
+    keyword: 0x0033b3,
+    builtin: 0x871094,
+    string: 0x057414,
+    number: 0x1750eb,
+    comment: 0x767676,
+    function: 0x00627a,
+    decorator: 0x736207,
+    property: 0x871094,
+};
+
+/// winc 「墨蓝」 (DARK_TOKENS.syntax, palettes.rs).
+const DARK_PALETTE: Palette = Palette {
+    text: 0xbcbec4,
+    keyword: 0xcf8e6d,
+    builtin: 0xc77dbb,
+    string: 0x6aab73,
+    number: 0x2aacb8,
+    comment: 0x7a7e85,
+    function: 0x56a8f5,
+    decorator: 0xb3ae60,
+    property: 0xc77dbb,
+};
+
+fn winc_theme(p: &Palette, name: &str, background: u32) -> SyntectTheme {
     use syntect::highlighting::{
         Color as SColor, FontStyle, StyleModifier, Theme, ThemeItem, ThemeSettings,
     };
@@ -84,56 +120,52 @@ fn winc_light() -> SyntectTheme {
         }
     }
 
-    // winc 「晴空」 palette (palettes.rs):
-    //   text 080808, keyword 0033B3, builtin 871094, string 057414,
-    //   number 1750EB, comment 767676, function 00627A,
-    //   decorator 736207, property 871094, interpolation 0033B3.
     Theme {
-        name: Some("winc-light".to_string()),
+        name: Some(name.to_string()),
         author: None,
         settings: ThemeSettings {
-            foreground: Some(rgb(0x080808)),
-            background: Some(rgb(0xffffff)),
+            foreground: Some(rgb(p.text)),
+            background: Some(rgb(background)),
             ..ThemeSettings::default()
         },
         // Order matters: specific after general (later items win).
         scopes: vec![
             // Comments: grey, italic as in most editors.
-            item("comment", 0x767676, true),
+            item("comment", p.comment, true),
             // Strings, including the regex of some languages.
-            item("string", 0x057414, false),
-            item("constant.character", 0x057414, false),
+            item("string", p.string, false),
+            item("constant.character", p.string, false),
             // Numbers and other constants (true/false/nil).
-            item("constant.numeric", 0x1750eb, false),
-            item("constant.language", 0x871094, false),
+            item("constant.numeric", p.number, false),
+            item("constant.language", p.builtin, false),
             // Keywords: control flow, storage (def/class/let), operators.
-            item("keyword", 0x0033b3, false),
-            item("storage", 0x0033b3, false),
-            item("keyword.operator", 0x0033b3, false),
-            // Builtins and type names: purple.
-            item("support", 0x871094, false),
-            item("entity.name.type", 0x871094, false),
-            item("entity.name.class", 0x871094, false),
-            item("support.type", 0x871094, false),
-            // Functions: teal (after support, so support.function is teal).
-            item("entity.name.function", 0x00627a, false),
-            item("support.function", 0x00627a, false),
-            item("meta.function-call", 0x00627a, false),
-            // Decorators, attributes: olive.
-            item("meta.annotation", 0x736207, false),
-            item("storage.type.annotation", 0x736207, false),
-            item("entity.other.attribute-name", 0x736207, false),
-            // Properties and object keys: purple.
-            item("variable.other.property", 0x871094, false),
-            item("meta.object-literal.key", 0x871094, false),
-            item("variable.other.member", 0x871094, false),
+            item("keyword", p.keyword, false),
+            item("storage", p.keyword, false),
+            item("keyword.operator", p.keyword, false),
+            // Builtins and type names.
+            item("support", p.builtin, false),
+            item("entity.name.type", p.builtin, false),
+            item("entity.name.class", p.builtin, false),
+            item("support.type", p.builtin, false),
+            // Functions (after support, so support.function is the function hue).
+            item("entity.name.function", p.function, false),
+            item("support.function", p.function, false),
+            item("meta.function-call", p.function, false),
+            // Decorators, attributes.
+            item("meta.annotation", p.decorator, false),
+            item("storage.type.annotation", p.decorator, false),
+            item("entity.other.attribute-name", p.decorator, false),
+            // Properties and object keys.
+            item("variable.other.property", p.property, false),
+            item("meta.object-literal.key", p.property, false),
+            item("variable.other.member", p.property, false),
             // The shebang of a script is a comment.
-            item("comment.line.number-sign", 0x767676, true),
-            // Tags in markup: keyword-coloured.
-            item("entity.name.tag", 0x0033b3, false),
+            item("comment.line.number-sign", p.comment, true),
+            // Tags in markup.
+            item("entity.name.tag", p.keyword, false),
             // Headings in markdown.
-            item("markup.heading", 0x0033b3, false),
-            item("markup.bold", 0x0033b3, false),
+            item("markup.heading", p.keyword, false),
+            item("markup.bold", p.keyword, false),
         ],
     }
 }
@@ -146,24 +178,25 @@ fn cache() -> &'static Mutex<Cache> {
     CACHE.get_or_init(|| {
         Mutex::new(Cache {
             syntaxes: two_face::syntax::extra_newlines(),
-            // winc's light palette (its 「晴空」 theme, palettes.rs): navy
-            // keywords, green strings, blue numbers, teal functions,
-            // purple builtins, grey comments -- the syntax colours of the
-            // editor this app is compared against, on the white card the
-            // rest of the interface uses (R8).
-            theme: winc_light(),
+            // winc's two syntax palettes (「晴空」 light, 「墨蓝」 dark),
+            // the syntax colours of the editor this app is compared
+            // against (R8).
+            light: winc_theme(&LIGHT_PALETTE, "winc-light", 0xffffff),
+            dark: winc_theme(&DARK_PALETTE, "winc-dark", 0x181a1e),
             lines: HashMap::new(),
         })
     })
 }
 
-/// The theme, for the ground colour.
-fn theme() -> SyntectTheme {
-    cache()
-        .lock()
-        .expect("the highlight cache is not poisoned")
-        .theme
-        .clone()
+/// The theme of one appearance.
+fn theme(dark: bool) -> SyntectTheme {
+    let cache = cache();
+    let cache = cache.lock().expect("the highlight cache is not poisoned");
+    if dark {
+        cache.dark.clone()
+    } else {
+        cache.light.clone()
+    }
 }
 
 /// The syntax for a file, by its name's extension; plain text when the
@@ -225,6 +258,13 @@ fn text_digest(lines: &[String]) -> u64 {
 /// per-line results are kept in the cache. `lines` is the file's whole
 /// text, line by line, as the preview read it.
 pub fn line(file_name: &str, index: usize, lines: &[String]) -> Option<StyledLine> {
+    line_for(false, file_name, index, lines)
+}
+
+/// Highlights `line` in the chosen appearance: the light and dark themes
+/// keep separate caches, so switching the appearance never reads the
+/// other theme's colours.
+pub fn line_for(dark: bool, file_name: &str, index: usize, lines: &[String]) -> Option<StyledLine> {
     if lines.is_empty() || index >= lines.len() {
         return None;
     }
@@ -232,7 +272,7 @@ pub fn line(file_name: &str, index: usize, lines: &[String]) -> Option<StyledLin
     // two files with the same name in different directories would
     // otherwise share cached lines -- one file's colours on another
     // (R8, the bug this replaces).
-    let key = (format!("{file_name}#{:x}", text_digest(lines)), index);
+    let key = (dark, format!("{file_name}#{:x}", text_digest(lines)), index);
 
     // The cached answer, if this line was asked for before. The lock is
     // held for the lookup and released before any highlighting happens:
@@ -253,7 +293,12 @@ pub fn line(file_name: &str, index: usize, lines: &[String]) -> Option<StyledLin
     let (theme, syntaxes) = {
         let cache = cache();
         let cache = cache.lock().expect("the highlight cache is not poisoned");
-        (cache.theme.clone(), cache.syntaxes.clone())
+        let theme = if dark {
+            cache.dark.clone()
+        } else {
+            cache.light.clone()
+        };
+        (theme, cache.syntaxes.clone())
     };
 
     // Highlight the whole file once; feed every line, so later lines see
@@ -303,7 +348,7 @@ pub fn line(file_name: &str, index: usize, lines: &[String]) -> Option<StyledLin
     for (at, styled) in highlighted.into_iter().enumerate() {
         cache
             .lines
-            .entry((format!("{file_name}#{:x}", text_digest(lines)), at))
+            .entry((dark, format!("{file_name}#{:x}", text_digest(lines)), at))
             .or_insert(styled);
     }
     cache.lines.get(&key).cloned()
@@ -328,7 +373,7 @@ mod tests {
             .runs
             .iter()
             .map(|(_, colour)| *colour)
-            .filter(|colour| *colour != background())
+            .filter(|colour| *colour != background(false))
             .collect();
         assert!(
             colours.len() >= 2,
@@ -347,6 +392,39 @@ mod tests {
         let lines = vec!["just words".to_string()];
         let styled = line("no-extension", 0, &lines).expect("the line is still returned");
         assert_eq!(styled.runs.len(), 1, "plain text is one run");
+    }
+
+    /// The dark theme paints with winc's dark syntax colours and is not
+    /// confused with the light one (separate caches): a keyword is
+    /// CF8E6D on dark against 0033B3 on light.
+    #[test]
+    fn the_dark_theme_has_its_own_colours() {
+        let lines = vec!["def main():".to_string()];
+        let light = line_for(false, "d.py", 0, &lines).expect("light");
+        let dark = line_for(true, "d.py", 0, &lines).expect("dark");
+        let dark_keyword = Color {
+            r: 0xcf as f32 / 255.0,
+            g: 0x8e as f32 / 255.0,
+            b: 0x6d as f32 / 255.0,
+            a: 1.0,
+        };
+        assert!(
+            dark.runs.iter().any(|(_, c)| *c == dark_keyword),
+            "dark keyword CF8E6D: {:?}",
+            dark.runs
+        );
+        assert_ne!(
+            light
+                .runs
+                .iter()
+                .map(|(_, c)| (c.r, c.g, c.b))
+                .collect::<Vec<_>>(),
+            dark.runs
+                .iter()
+                .map(|(_, c)| (c.r, c.g, c.b))
+                .collect::<Vec<_>>(),
+            "the two themes must not share the cached colours"
+        );
     }
 
     /// The same line is highlighted once: the second ask returns the

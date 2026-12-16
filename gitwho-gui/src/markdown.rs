@@ -188,7 +188,8 @@ pub fn local_link_target(url: &str, repo: &std::path::Path) -> Option<std::path:
 /// one that can be pointed at ("look at line 40").
 fn render_code(ui: &mut Ui<'_>, language: &str, code: &[String]) {
     let theme = ui.theme();
-    let paper = crate::highlight::background();
+    let dark = theme.is_dark();
+    let paper = crate::highlight::background(dark);
     let file_name = format!("snippet.{language}");
     ui.column()
         .w_fill()
@@ -204,7 +205,7 @@ fn render_code(ui: &mut Ui<'_>, language: &str, code: &[String]) {
                 });
             }
             for (index, line) in code.iter().enumerate() {
-                let highlighted = crate::highlight::line(&file_name, index, code);
+                let highlighted = crate::highlight::line_for(dark, &file_name, index, code);
                 ui.row().w_fill().gap(10).children(|ui| {
                     ui.text(format!("{:>3}", index + 1))
                         .mono()

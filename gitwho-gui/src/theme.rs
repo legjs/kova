@@ -28,6 +28,44 @@ pub const LANE_PALETTE: [u32; 8] = [
 /// than an identity (R8). Orange is left out too: it is the warning colour.
 const ACCOUNT_PALETTE: [u32; 6] = [0x5e9a92, 0x8f7ab8, 0xc07a8c, 0x7da05f, 0xa05a78, 0x7d94b8];
 
+/// The dark theme: winc's 「墨蓝」 palette (its DARK_TOKENS), mapped onto
+/// CPUI's theme fields: near-black blue-grey frame and cards, light text,
+/// its blue accent, and the git/semantic colours of the same set.
+pub fn kova_dark() -> Theme {
+    let mut theme = Theme::dark();
+    theme.background = Color::hex(0x101114);
+    theme.foreground = Color::hex(0xdfe1e5);
+    theme.surface = Color::hex(0x181a1e);
+    theme.muted = Color::hex(0x212328);
+    theme.muted_foreground = Color::hex(0x8c9098);
+    theme.border = Color::hex(0x2e3036);
+    theme.border_strong = Color::hex(0x4b5059);
+    theme.accent = Color::hex(0x548af7);
+    theme.accent_hover = Color::hex(0x6ba0ff);
+    theme.accent_active = Color::hex(0x3574f0);
+    theme.accent_foreground = Color::hex(0xffffff);
+    theme.secondary = Color::hex(0x2a2d32);
+    theme.secondary_foreground = Color::hex(0x8c9098);
+    theme.danger = Color::hex(0xf75464);
+    theme.danger_hover = Color::hex(0xff6e7c);
+    theme.danger_active = Color::hex(0xd84351);
+    theme.danger_foreground = Color::hex(0xffffff);
+    theme.success = Color::hex(0x73bd79);
+    theme.success_foreground = Color::hex(0x0e1a0f);
+    theme.warning = Color::hex(0xf2c55c);
+    theme.warning_foreground = Color::hex(0x2a1e00);
+    theme.ring = Color::hex(0x548af7).alpha(0.40);
+    theme.shadow = Color::hex(0x000000).alpha(0.45);
+    theme.scrim = Color::hex(0x000000).alpha(0.55);
+    theme.tooltip = Color::hex(0x2a2d32);
+    theme.tooltip_foreground = Color::hex(0xdfe1e5);
+    theme.selection = Color::hex(0x214283);
+    theme.radius_sm = 5.0;
+    theme.radius = 7.0;
+    theme.radius_lg = 10.0;
+    theme
+}
+
 /// The gutter's ground: the strip behind the code's line numbers, told
 /// apart from the code paper so the numbers read as furniture, not code.
 pub fn gutter(dark: bool) -> Color {
@@ -188,6 +226,21 @@ mod tests {
         assert_eq!(theme.radius_sm, 5.0);
         assert_eq!(theme.radius, 7.0);
         assert_eq!(theme.radius_lg, 10.0);
+    }
+
+    /// The dark theme is winc's 墨蓝 palette: near-black blue-grey cards,
+    /// light text, its blue accent.
+    #[test]
+    fn the_dark_theme_is_winc_ink_blue() {
+        let dark = kova_dark();
+        assert_eq!(dark.background, Color::hex(0x101114));
+        assert_eq!(dark.surface, Color::hex(0x181a1e));
+        assert_eq!(dark.foreground, Color::hex(0xdfe1e5));
+        assert_eq!(dark.accent, Color::hex(0x548af7));
+        assert_eq!(dark.success, Color::hex(0x73bd79));
+        assert_eq!(dark.warning, Color::hex(0xf2c55c));
+        assert_eq!(dark.danger, Color::hex(0xf75464));
+        assert!(dark.is_dark(), "the dark theme must be dark");
     }
 
     /// Body text stands well off the background -- the one contrast a light

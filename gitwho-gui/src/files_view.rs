@@ -612,7 +612,8 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, inspector: &mut crate::insp
                         // The preview's ground is the highlight theme's own
                         // paper, so the colours are read as they were tuned
                         // to be (R8).
-                        let paper = crate::highlight::background();
+                        let dark = ui.theme().is_dark();
+                        let paper = crate::highlight::background(dark);
                         // The code pane scrolls both ways: vertically by
                         // the wheel, horizontally when a line outruns the
                         // pane -- both bars at the pane's own edges (the
@@ -647,7 +648,6 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, inspector: &mut crate::insp
                             })
                             .fold(0.0f32, f32::max);
                         let content_width = (columns * 8.2 + 24.0).max(200.0);
-                        let dark = ui.theme().is_dark();
                         let gutter_text = (1..=lines.len())
                             .map(|i| format!("{i:>5}"))
                             .collect::<Vec<_>>()
@@ -680,8 +680,8 @@ pub fn render(ui: &mut Ui<'_>, view: &mut FilesView, inspector: &mut crate::insp
                                         ui.column().w(content_width).children(|ui| {
                                             ui.rich_text::<()>(|t| {
                                                 for (index, _line) in lines.iter().enumerate() {
-                                                    match crate::highlight::line(
-                                                        &file_name, index, &lines,
+                                                    match crate::highlight::line_for(
+                                                        dark, &file_name, index, &lines,
                                                     ) {
                                                         Some(styled) => push_runs(
                                                             t,
@@ -1491,7 +1491,7 @@ mod gutter_tests {
         let theme = crate::theme::kova();
         let gutter = crate::theme::gutter(false);
         let ink = crate::theme::gutter_ink(false);
-        let paper = crate::highlight::background();
+        let paper = crate::highlight::background(false);
         let body = theme.foreground;
         let ground_delta = [
             (ch(gutter.r) - ch(paper.r)).abs(),
@@ -1658,6 +1658,59 @@ mod selection_tests {
         assert!(
             copied.contains("line00") && copied.contains("line11"),
             "the selection must span from line 1 to line 12: {copied}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod dark_render_tests {
+    use super::tests::Host;
+    use super::FilesView;
+    use cpui::{Context, Offscreen};
+
+    /// Under the dark theme the preview paints winc's dark syntax colours
+    /// (a keyword CF8E6D on screen), not the light ones.
+    #[test]
+    fn the_dark_theme_previews_in_dark_colours() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let body: String = (0..12)
+            .map(|i| format!("fn work_{i}() {{ let x_{i} = {i}; }}\n"))
+            .collect();
+        std::fs::write(dir.path().join("d.rs"), body).expect("write");
+        let mut view = FilesView::new();
+        view.open(dir.path());
+        view.open_file(&dir.path().join("d.rs"));
+        let mut ctx = Context::new(crate::theme::kova_dark());
+        let mut target = Offscreen::new(1100.0, 720.0, 1.0).expect("offscreen");
+        let mut app = Host {
+            view,
+            inspector: crate::inspector::Inspector::new(),
+        };
+        ctx.frame(&mut target, &mut app);
+
+        let snapshot = target.snapshot();
+        let dark_paper = 0xff181a1eu32;
+        // The dark keyword colour CF8E6D (as painted) is present.
+        let mut any = false;
+        for p in &snapshot.pixels {
+            let (r, g, b) = (
+                ((*p >> 16) & 0xff) as i32,
+                ((*p >> 8) & 0xff) as i32,
+                (*p & 0xff) as i32,
+            );
+            if (r - 0xcf).abs() < 24 && (g - 0x8e).abs() < 24 && (b - 0x6d).abs() < 24 {
+                any = true;
+                break;
+            }
+        }
+        assert!(
+            any,
+            "the dark keyword colour must appear in the dark preview"
+        );
+        // And the pane's ground is the dark paper (0x181A1E), not white.
+        assert!(
+            snapshot.pixels.contains(&dark_paper),
+            "the dark paper must be painted"
         );
     }
 }
