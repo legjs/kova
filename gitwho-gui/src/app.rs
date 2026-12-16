@@ -1962,7 +1962,7 @@ mod toolbar_sidebar_tests {
     /// and the preview are the whole view (the user asked for the history
     /// feature gone).
     #[test]
-    fn the_browser_has_no_history_controls() {
+    fn the_browser_offers_the_three_panel_tabs() {
         let (_dir, path) = two_accounts();
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("a.txt"), "x\n").expect("write");
@@ -1978,12 +1978,16 @@ mod toolbar_sidebar_tests {
             .filter_map(|(_, n)| n.value().or(n.label()))
             .collect::<Vec<_>>()
             .join(" | ");
-        for gone in ["返回", "历史"] {
+        for present in ["文件", "搜索", "历史"] {
             assert!(
-                !text.contains(gone),
-                "the browser must not offer {gone}: {text}"
+                text.contains(present),
+                "the browser must offer the {present} panel: {text}"
             );
         }
+        assert!(
+            !text.contains("返回"),
+            "the old back button stays gone: {text}"
+        );
     }
 
     /// The sidebar content starts with breathing room: the search field

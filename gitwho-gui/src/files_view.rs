@@ -21,10 +21,25 @@ const ROW_HEIGHT: f32 = 24.0;
 /// The gutter column's width: five digits and the padding on each side.
 const GUTTER_WIDTH: f32 = 44.0;
 
+/// The left panel's three views, switched where the tree's search box used
+/// to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Panel {
+    /// The repository's file tree.
+    #[default]
+    Files,
+    /// Content search over the repository's text files.
+    Search,
+    /// The commit history with changed files and diffs.
+    History,
+}
+
 /// The files tab's state: which repository, which of its directories are
 /// open, and which file is being read.
 #[derive(Default)]
 pub struct FilesView {
+    /// Which of the three left-panel views is showing.
+    pub panel: Panel,
     /// The repository whose tree is shown.
     repo: Option<PathBuf>,
     /// The directories whose children are shown.
@@ -35,9 +50,28 @@ pub struct FilesView {
     tabs: Vec<OpenTab>,
     /// Which open file is shown, as an index into `tabs`.
     active: Option<usize>,
-    /// What the tree's search box holds: the tree shows the files whose
-    /// names contain it (and the directories on their way there).
-    pub search: String,
+    /// The search panel's query, as typed.
+    pub search_query: String,
+    /// The query `search_results` answered; a different box text re-runs
+    /// the search on the next frame.
+    search_loaded_for: String,
+    /// The search panel's hits (`git ls-files` + case-insensitive line
+    /// match), capped at 200 by the search itself.
+    search_results: Vec<files::SearchHit>,
+    /// The history panel's commits, loaded the first time it is shown.
+    history: Vec<crate::history::Commit>,
+    /// Whether the history was loaded for this repository.
+    history_loaded: bool,
+    /// Why loading the history failed, if it did.
+    history_error: Option<String>,
+    /// The selected commit, as an index into `history`.
+    history_selected: Option<usize>,
+    /// The selected file of that commit, as an index into its `files`.
+    history_file: Option<usize>,
+    /// The selected file's parsed diff for the right pane.
+    history_diff: Vec<crate::history::DiffLine>,
+    /// Why loading the diff failed, if it did.
+    history_diff_error: Option<String>,
     /// What the preview's search box holds: matching text in the code
     /// preview is marked, as an editor's find marks it.
     pub search_file: String,
@@ -95,13 +129,49 @@ impl FilesView {
         self.expanded.clear();
         self.tabs.clear();
         self.active = None;
-        self.search.clear();
+        self.panel = Panel::Files;
+        self.search_query.clear();
+        self.search_loaded_for.clear();
+        self.search_results.clear();
+        self.history.clear();
+        self.history_loaded = false;
+        self.history_error = None;
+        self.history_selected = None;
+        self.history_file = None;
+        self.history_diff.clear();
+        self.history_diff_error = None;
         self.search_file.clear();
         self.search_cursor = 0;
         self.searching = false;
         self.git_status = git_status(repo);
         if let Some(readme) = files::find_readme(repo) {
             self.open_file(&readme);
+        }
+    }
+
+    /// Selects a commit's file and loads its diff: the history panel's
+    /// single click action. A file index out of range keeps the commit
+    /// selected with an empty diff message instead of panicking.
+    pub fn select_history_file(&mut self, commit_index: usize, file_index: usize) {
+        let Some(commit) = self.history.get(commit_index) else {
+            return;
+        };
+        let sha = commit.sha.clone();
+        let file = commit.files.get(file_index).cloned();
+        self.history_selected = Some(commit_index);
+        self.history_diff.clear();
+        self.history_diff_error = None;
+        let Some(file) = file else {
+            self.history_file = None;
+            return;
+        };
+        self.history_file = Some(file_index);
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        match crate::history::file_diff(&repo, &sha, &file.path) {
+            Ok(patch) => self.history_diff = crate::history::parse_diff(&patch),
+            Err(error) => self.history_diff_error = Some(error),
         }
     }
 
@@ -210,6 +280,573 @@ fn git_status(repo: &Path) -> HashMap<PathBuf, String> {
     status
 }
 
+/// The files panel: the repository tree, expandable and with its
+/// context menu (new file / reveal in Finder / copy path), plus the
+/// inline new-file row when the context menu asked for it.
+fn render_file_tree(
+    ui: &mut Ui<'_>,
+    view: &mut FilesView,
+    repo: &Path,
+    inspector: &mut crate::inspector::Inspector,
+) {
+    let theme = ui.theme();
+    let rows = files::flatten(repo, &view.expanded);
+    // The new-file row, when the tree's context menu asked: the
+    // name typed here, and the file made in the directory the
+    // menu was on -- inline, where the file will be.
+    if let Some(dir) = view.new_file_in.clone() {
+        ui.row().w_fill().gap(4).items_center().children(|ui| {
+            let submitted = ui
+                .text_input(&mut view.new_file_name)
+                .placeholder("新文件名")
+                .small()
+                .w_fill()
+                .submitted();
+            let create = ui.button("创建").small().primary().clicked() || submitted;
+            let cancel = ui.button("取消").small().ghost().clicked();
+            if create {
+                let name = view.new_file_name.trim().to_string();
+                if !name.is_empty() && !name.contains('/') {
+                    let target = dir.join(&name);
+                    if !target.exists() {
+                        std::fs::write(&target, "").ok();
+                    }
+                    view.new_file_in = None;
+                    view.new_file_name.clear();
+                    view.open_file(&target);
+                }
+            }
+            if cancel {
+                view.new_file_in = None;
+                view.new_file_name.clear();
+            }
+        });
+    }
+    ui.list(rows.len())
+        .row_height(ROW_HEIGHT)
+        .w(TREE_WIDTH)
+        .h_fill()
+        .show(|ui, index| {
+            let row = &rows[index];
+            let selected = view
+                .active_tab()
+                .is_some_and(|tab| tab.path == row.entry.path);
+            let (_, response) = ui
+                .row()
+                .w_fill()
+                .h_fill()
+                .gap(4)
+                .items_center()
+                .px(4)
+                .bg(if selected {
+                    theme.selection
+                } else {
+                    cpui::Color::hex(0).alpha(0.0)
+                })
+                .hover(|s| {
+                    if !selected {
+                        s.bg(crate::theme::hover_row())
+                    } else {
+                        s
+                    }
+                })
+                .children_with_response(|ui| {
+                    ui.column().w(row.depth as f32 * INDENT);
+                    // The icon, by what the file is: a Rust file
+                    // from a JSON one, a Dockerfile from a lock --
+                    // the eye finds its file by shape before it
+                    // reads the name (winc's own way of telling
+                    // them apart).
+                    let icon = if row.entry.is_dir {
+                        if row.expanded {
+                            crate::material_icons::MaterialIcon::FolderOpen
+                        } else {
+                            crate::material_icons::MaterialIcon::Folder
+                        }
+                    } else {
+                        crate::file_icons::material_for(row.entry.name.as_str())
+                    };
+                    let ink = if row.entry.is_dir {
+                        crate::file_icons::folder_color()
+                    } else {
+                        crate::file_icons::color_for(&row.entry.name)
+                    };
+                    crate::material_icons::paint_icon(ui, icon, 16.0, ink);
+                    // The name, in the colour of its git state:
+                    // changed orange, added green, untracked
+                    // grey -- the tree answers "what have I
+                    // touched?" before the file is even opened
+                    // (winc's own way of marking the tree).
+                    let state = view.git_status.get(&row.entry.path);
+                    let name = ui.text(row.entry.name.as_str()).truncate();
+                    match state.map(String::as_str) {
+                        Some("M ") | Some(" M") | Some("MM") => name.text_color(theme.warning),
+                        Some("A ") | Some("AM") => name.text_color(theme.success),
+                        Some("??") => name.text_color(theme.muted_foreground),
+                        _ => name,
+                    };
+                });
+            inspector.add(
+                if row.entry.is_dir {
+                    "文件树目录"
+                } else {
+                    "文件树文件"
+                },
+                row.entry.name.clone(),
+                response.rect(),
+            );
+            if response.clicked() {
+                if row.entry.is_dir {
+                    if !view.expanded.remove(&row.entry.path) {
+                        view.expanded.insert(row.entry.path.clone());
+                    }
+                } else {
+                    view.open_file(&row.entry.path);
+                }
+            }
+            // The row's context menu, as winc's tree has: the
+            // file's own actions, on the file.
+            ui.context_menu(&response).children(|ui| {
+                if ui.menu_item("新建文件").clicked() {
+                    let dir = if row.entry.is_dir {
+                        row.entry.path.clone()
+                    } else {
+                        row.entry
+                            .path
+                            .parent()
+                            .map(|p| p.to_path_buf())
+                            .unwrap_or_else(|| row.entry.path.clone())
+                    };
+                    view.new_file_in = Some(dir);
+                    view.new_file_name.clear();
+                }
+                if ui.menu_item("在访达中显示").clicked() {
+                    std::process::Command::new("open")
+                        .arg("-R")
+                        .arg(&row.entry.path)
+                        .spawn()
+                        .ok();
+                }
+                if ui.menu_item("复制路径").clicked() {
+                    if let Ok(mut child) = std::process::Command::new("pbcopy")
+                        .stdin(std::process::Stdio::piped())
+                        .spawn()
+                    {
+                        use std::io::Write;
+                        if let Some(stdin) = child.stdin.as_mut() {
+                            let _ =
+                                stdin.write_all(row.entry.path.display().to_string().as_bytes());
+                        }
+                    }
+                }
+            });
+        });
+}
+
+/// The search panel: a query box over the repository's tracked and
+/// untracked-but-not-ignored text files, listing matching lines; clicking
+/// a hit opens the file at that line in the preview (the match is marked
+/// by the preview's own find).
+fn render_search_panel(
+    ui: &mut Ui<'_>,
+    view: &mut FilesView,
+    repo: &Path,
+    inspector: &mut crate::inspector::Inspector,
+) {
+    ui.text_input(&mut view.search_query)
+        .placeholder("搜索仓库内容")
+        .small()
+        .w_fill();
+    if view.search_loaded_for != view.search_query {
+        view.search_results = files::search(repo, &view.search_query, 200);
+        view.search_loaded_for = view.search_query.clone();
+    }
+    if view.search_query.trim().is_empty() {
+        ui.text("输入关键词搜索仓库文件内容").muted().text_sm();
+        return;
+    }
+    if view.search_results.is_empty() {
+        ui.text("没有匹配的行").muted().text_sm();
+        return;
+    }
+    let hits = view.search_results.clone();
+    ui.text(format!("{} 条匹配", hits.len()))
+        .muted()
+        .text_size(11.0);
+    ui.list(hits.len())
+        .row_height(40.0)
+        .w(TREE_WIDTH)
+        .h_fill()
+        .show(|ui, index| {
+            let hit = &hits[index];
+            let (_, response) = ui
+                .row()
+                .w_fill()
+                .h_fill()
+                .gap(6)
+                .items_center()
+                .px(4)
+                .hover(|s| s.bg(crate::theme::hover_row()))
+                .children_with_response(|ui| {
+                    let name = hit
+                        .relative
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&hit.relative)
+                        .to_string();
+                    crate::material_icons::paint_icon(
+                        ui,
+                        crate::file_icons::material_for(&name),
+                        14.0,
+                        crate::file_icons::color_for(&name),
+                    );
+                    ui.column().w_fill().gap(1).children(|ui| {
+                        ui.row().w_fill().gap(4).items_center().children(|ui| {
+                            ui.text(name).text_sm().truncate();
+                            ui.text(format!("{}:{}", hit.relative, hit.line))
+                                .muted()
+                                .text_size(10.0)
+                                .truncate();
+                        });
+                        ui.text(hit.text.clone()).muted().text_size(11.0).truncate();
+                    });
+                });
+            inspector.add(
+                "搜索结果",
+                format!("{}:{}", hit.relative, hit.line),
+                response.rect(),
+            );
+            if response.clicked() {
+                view.open_file(&hit.path);
+                view.search_file = view.search_query.trim().to_string();
+                view.searching = true;
+                view.search_cursor = 0;
+                view.pending_scroll = Some(hit.line.saturating_sub(1));
+            }
+        });
+}
+
+/// One row of the history panel's list: a commit, or (under the selected
+/// commit) one of its changed files.
+#[derive(Clone, Copy)]
+enum HistoryRow {
+    Commit(usize),
+    File(usize, usize),
+}
+
+/// The history panel: the last commits, the selected commit's changed
+/// files with their line counts; clicking a file loads its diff for the
+/// right pane.
+fn render_history_panel(
+    ui: &mut Ui<'_>,
+    view: &mut FilesView,
+    repo: &Path,
+    inspector: &mut crate::inspector::Inspector,
+) {
+    let theme = ui.theme();
+    if !view.history_loaded {
+        view.history_loaded = true;
+        match crate::history::log(repo, 60) {
+            Ok(commits) => {
+                view.history = commits;
+                view.history_error = None;
+            }
+            Err(error) => {
+                view.history.clear();
+                view.history_error = Some(error);
+            }
+        }
+    }
+    if let Some(error) = &view.history_error {
+        ui.text(error.clone()).text_color(theme.danger).text_sm();
+        return;
+    }
+    if view.history.is_empty() {
+        ui.text("没有提交历史").muted().text_sm();
+        return;
+    }
+    let mut rows = Vec::new();
+    for (ci, commit) in view.history.iter().enumerate() {
+        rows.push(HistoryRow::Commit(ci));
+        if view.history_selected == Some(ci) {
+            for fi in 0..commit.files.len() {
+                rows.push(HistoryRow::File(ci, fi));
+            }
+        }
+    }
+    ui.list(rows.len())
+        .row_height(38.0)
+        .w(TREE_WIDTH)
+        .h_fill()
+        .show(|ui, index| match rows[index] {
+            HistoryRow::Commit(ci) => {
+                let commit = &view.history[ci];
+                let selected = view.history_selected == Some(ci);
+                let (_, response) = ui
+                    .row()
+                    .w_fill()
+                    .h_fill()
+                    .gap(6)
+                    .items_center()
+                    .px(4)
+                    .bg(if selected {
+                        theme.selection
+                    } else {
+                        cpui::Color::hex(0).alpha(0.0)
+                    })
+                    .hover(|s| {
+                        if selected {
+                            s
+                        } else {
+                            s.bg(crate::theme::hover_row())
+                        }
+                    })
+                    .children_with_response(|ui| {
+                        ui.column().w_fill().gap(1).children(|ui| {
+                            ui.text(commit.summary.clone()).text_sm().truncate();
+                            ui.row().gap(6).children(|ui| {
+                                ui.text(commit.short.clone())
+                                    .mono()
+                                    .text_size(10.0)
+                                    .text_color(theme.muted_foreground);
+                                ui.text(format!("{} · {}", commit.author, commit.when))
+                                    .muted()
+                                    .text_size(10.0)
+                                    .truncate();
+                                ui.spacer();
+                                if commit.added() > 0 {
+                                    ui.text(format!("+{}", commit.added()))
+                                        .text_size(10.0)
+                                        .text_color(theme.success);
+                                }
+                                if commit.deleted() > 0 {
+                                    ui.text(format!("-{}", commit.deleted()))
+                                        .text_size(10.0)
+                                        .text_color(theme.danger);
+                                }
+                            });
+                        });
+                    });
+                inspector.add("历史提交", commit.short.clone(), response.rect());
+                if response.clicked() && view.history_selected != Some(ci) {
+                    view.select_history_file(ci, 0);
+                }
+            }
+            HistoryRow::File(ci, fi) => {
+                let commit = &view.history[ci];
+                let file = &commit.files[fi];
+                let selected = view.history_file == Some(fi);
+                let (_, response) = ui
+                    .row()
+                    .w_fill()
+                    .h_fill()
+                    .gap(6)
+                    .items_center()
+                    .pl(18.0)
+                    .pr(4)
+                    .bg(if selected {
+                        theme.selection
+                    } else {
+                        cpui::Color::hex(0).alpha(0.0)
+                    })
+                    .hover(|s| {
+                        if selected {
+                            s
+                        } else {
+                            s.bg(crate::theme::hover_row())
+                        }
+                    })
+                    .children_with_response(|ui| {
+                        let name = file
+                            .path
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or(&file.path)
+                            .to_string();
+                        crate::material_icons::paint_icon(
+                            ui,
+                            crate::file_icons::material_for(&name),
+                            14.0,
+                            crate::file_icons::color_for(&name),
+                        );
+                        ui.text(file.path.clone()).text_sm().truncate();
+                        ui.spacer();
+                        if file.added > 0 {
+                            ui.text(format!("+{}", file.added))
+                                .text_size(10.0)
+                                .text_color(theme.success);
+                        }
+                        if file.deleted > 0 {
+                            ui.text(format!("-{}", file.deleted))
+                                .text_size(10.0)
+                                .text_color(theme.danger);
+                        }
+                    });
+                inspector.add("历史文件", file.path.clone(), response.rect());
+                if response.clicked() {
+                    view.select_history_file(ci, fi);
+                }
+            }
+        });
+}
+
+/// The right pane for the history panel: the selected commit's header,
+/// the file path and line counts, and the file's diff with old/new line
+/// numbers -- added lines green, removed red, hunk headers blue, context
+/// plain.
+fn render_history_diff(
+    ui: &mut Ui<'_>,
+    view: &mut FilesView,
+    inspector: &mut crate::inspector::Inspector,
+    editor: &crate::settings::EditorSettings,
+) {
+    let theme = ui.theme();
+    let Some(ci) = view.history_selected else {
+        ui.text("在左侧选择一次提交查看改动").muted();
+        return;
+    };
+    let Some(commit) = view.history.get(ci).cloned() else {
+        return;
+    };
+    let file = view
+        .history_file
+        .and_then(|fi| commit.files.get(fi))
+        .cloned();
+    ui.row().w_fill().gap(8).items_center().children(|ui| {
+        ui.text(commit.short.clone())
+            .mono()
+            .text_sm()
+            .text_color(theme.muted_foreground);
+        ui.text(commit.summary.clone())
+            .text_sm()
+            .font_semibold()
+            .truncate();
+        if let Some(file) = &file {
+            ui.spacer();
+            ui.text(format!("+{}", file.added))
+                .text_sm()
+                .text_color(theme.success);
+            ui.text(format!("-{}", file.deleted))
+                .text_sm()
+                .text_color(theme.danger);
+        }
+    });
+    if let Some(file) = &file {
+        ui.text(file.path.clone()).text_sm().muted().truncate();
+    }
+    if let Some(error) = &view.history_diff_error {
+        ui.text(error.clone()).text_color(theme.danger).text_sm();
+        return;
+    }
+    if view.history_diff.is_empty() {
+        ui.text(if file.is_some() {
+            "这个文件在提交里没有文本差异"
+        } else {
+            "在左侧选择文件查看差异"
+        })
+        .muted()
+        .text_sm();
+        return;
+    }
+    let dark = theme.is_dark();
+    let paper = crate::highlight::background(dark);
+    let font_size = editor.font_size;
+    let line_height = (editor.line_height - 6.0).max(16.0);
+    let lines = view.history_diff.clone();
+    let hunk_color = if dark {
+        cpui::Color::hex(0x6cb6ff)
+    } else {
+        cpui::Color::hex(0x2f6faf)
+    };
+    let gutter_text = lines
+        .iter()
+        .map(|line| match line {
+            crate::history::DiffLine::Hunk { .. } => "        ".to_string(),
+            crate::history::DiffLine::Context { old, new, .. } => {
+                format!("{old:>4} {new:>4}")
+            }
+            crate::history::DiffLine::Added { new, .. } => format!("     {new:>4}"),
+            crate::history::DiffLine::Removed { old, .. } => format!("{old:>4}      "),
+            crate::history::DiffLine::Note(_) => String::new(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let columns = lines
+        .iter()
+        .map(|line| match line {
+            crate::history::DiffLine::Hunk { header, .. } => header.chars().count(),
+            crate::history::DiffLine::Context { text, .. }
+            | crate::history::DiffLine::Added { text, .. }
+            | crate::history::DiffLine::Removed { text, .. } => text.chars().count() + 1,
+            crate::history::DiffLine::Note(text) => text.chars().count(),
+        })
+        .max()
+        .unwrap_or(0) as f32;
+    let content_width = (columns * font_size * 0.713 + 24.0).max(300.0);
+    let gutter_width = 74.0;
+    let (_, response) = ui
+        .scroll()
+        .both_axes()
+        .w_fill()
+        .h_fill()
+        .rounded(theme.radius)
+        .bg(paper)
+        .scrollbar(cpui::Scrollbar::Auto)
+        .children_with_response(|ui| {
+            ui.row()
+                .w(gutter_width + content_width)
+                .items_start()
+                .children(|ui| {
+                    ui.column()
+                        .w(gutter_width)
+                        .bg(crate::theme::gutter(dark))
+                        .px(4)
+                        .children(|ui| {
+                            ui.text(gutter_text)
+                                .mono()
+                                .text_size(font_size)
+                                .text_color(crate::theme::gutter_ink(dark))
+                                .line_height(line_height);
+                        });
+                    ui.column().w(content_width).children(|ui| {
+                        ui.rich_text::<()>(|t| {
+                            for (index, line) in lines.iter().enumerate() {
+                                let (text, colour) = match line {
+                                    crate::history::DiffLine::Hunk { header, .. } => {
+                                        (header.clone(), hunk_color)
+                                    }
+                                    crate::history::DiffLine::Context { text, .. } => {
+                                        (format!(" {text}"), theme.foreground)
+                                    }
+                                    crate::history::DiffLine::Added { text, .. } => {
+                                        (format!("+{text}"), theme.success)
+                                    }
+                                    crate::history::DiffLine::Removed { text, .. } => {
+                                        (format!("-{text}"), theme.danger)
+                                    }
+                                    crate::history::DiffLine::Note(text) => {
+                                        (text.clone(), theme.muted_foreground)
+                                    }
+                                };
+                                t.text(text).mono().text_color(colour);
+                                if index + 1 < lines.len() {
+                                    t.text("\n");
+                                }
+                            }
+                        })
+                        .selectable()
+                        .text_size(font_size)
+                        .line_height(line_height);
+                    });
+                });
+        });
+    inspector.add(
+        "历史差异区",
+        file.map(|f| f.path.clone()).unwrap_or(commit.short),
+        response.rect(),
+    );
+}
+
 /// Draws the tab: the header, the tree, and the selected file.
 pub fn render(
     ui: &mut Ui<'_>,
@@ -226,181 +863,30 @@ pub fn render(
         };
 
         ui.row().w_fill().h_fill().gap(10).children(|ui| {
-            // The tree, searchable: the box narrows it as it is typed, and
-            // the directories on the way to a match stay -- a search that
-            // hid the path to its own answers would be a search that
-            // answered in a tree nobody could read (R8).
-            let rows = {
-                let all = files::flatten(&repo, &view.expanded);
-                if view.search.is_empty() {
-                    all
-                } else {
-                    let needle = view.search.to_lowercase();
-                    all.into_iter()
-                        .filter(|row| {
-                            row.entry.name.to_lowercase().contains(&needle) || row.entry.is_dir
-                        })
-                        .collect()
-                }
-            };
+            // The left panel's three views, switched by the segmented
+            // control where the tree's search box used to be: the files
+            // themselves, a search over the repository's content, and the
+            // commit history. The right pane follows the choice.
             ui.column().w(TREE_WIDTH).h_fill().gap(6).children(|ui| {
-                ui.text_input(&mut view.search)
-                    .placeholder("搜索文件")
+                let mut panel = view.panel;
+                let switched = ui
+                    .segmented(&mut panel)
                     .small()
-                    .w_fill();
-                // The new-file row, when the tree's context menu asked: the
-                // name typed here, and the file made in the directory the
-                // menu was on -- inline, where the file will be.
-                if let Some(dir) = view.new_file_in.clone() {
-                    ui.row().w_fill().gap(4).items_center().children(|ui| {
-                        let submitted = ui
-                            .text_input(&mut view.new_file_name)
-                            .placeholder("新文件名")
-                            .small()
-                            .w_fill()
-                            .submitted();
-                        let create = ui.button("创建").small().primary().clicked() || submitted;
-                        let cancel = ui.button("取消").small().ghost().clicked();
-                        if create {
-                            let name = view.new_file_name.trim().to_string();
-                            if !name.is_empty() && !name.contains('/') {
-                                let target = dir.join(&name);
-                                if !target.exists() {
-                                    std::fs::write(&target, "").ok();
-                                }
-                                view.new_file_in = None;
-                                view.new_file_name.clear();
-                                view.open_file(&target);
-                            }
-                        }
-                        if cancel {
-                            view.new_file_in = None;
-                            view.new_file_name.clear();
-                        }
+                    .w_fill()
+                    .aria_label("浏览面板")
+                    .children(|group| {
+                        group.item(Panel::Files, "文件");
+                        group.item(Panel::Search, "搜索");
+                        group.item(Panel::History, "历史");
                     });
+                if switched {
+                    view.panel = panel;
                 }
-                ui.list(rows.len())
-                    .row_height(ROW_HEIGHT)
-                    .w(TREE_WIDTH)
-                    .h_fill()
-                    .show(|ui, index| {
-                        let row = &rows[index];
-                        let selected = view
-                            .active_tab()
-                            .is_some_and(|tab| tab.path == row.entry.path);
-                        let (_, response) = ui
-                            .row()
-                            .w_fill()
-                            .h_fill()
-                            .gap(4)
-                            .items_center()
-                            .px(4)
-                            .bg(if selected {
-                                theme.selection
-                            } else {
-                                cpui::Color::hex(0).alpha(0.0)
-                            })
-                            .hover(|s| {
-                                if !selected {
-                                    s.bg(crate::theme::hover_row())
-                                } else {
-                                    s
-                                }
-                            })
-                            .children_with_response(|ui| {
-                                ui.column().w(row.depth as f32 * INDENT);
-                                // The icon, by what the file is: a Rust file
-                                // from a JSON one, a Dockerfile from a lock --
-                                // the eye finds its file by shape before it
-                                // reads the name (winc's own way of telling
-                                // them apart).
-                                let icon = if row.entry.is_dir {
-                                    if row.expanded {
-                                        crate::material_icons::MaterialIcon::FolderOpen
-                                    } else {
-                                        crate::material_icons::MaterialIcon::Folder
-                                    }
-                                } else {
-                                    crate::file_icons::material_for(row.entry.name.as_str())
-                                };
-                                let ink = if row.entry.is_dir {
-                                    crate::file_icons::folder_color()
-                                } else {
-                                    crate::file_icons::color_for(&row.entry.name)
-                                };
-                                crate::material_icons::paint_icon(ui, icon, 16.0, ink);
-                                // The name, in the colour of its git state:
-                                // changed orange, added green, untracked
-                                // grey -- the tree answers "what have I
-                                // touched?" before the file is even opened
-                                // (winc's own way of marking the tree).
-                                let state = view.git_status.get(&row.entry.path);
-                                let name = ui.text(row.entry.name.as_str()).truncate();
-                                match state.map(String::as_str) {
-                                    Some("M ") | Some(" M") | Some("MM") => {
-                                        name.text_color(theme.warning)
-                                    }
-                                    Some("A ") | Some("AM") => name.text_color(theme.success),
-                                    Some("??") => name.text_color(theme.muted_foreground),
-                                    _ => name,
-                                };
-                            });
-                        inspector.add(
-                            if row.entry.is_dir {
-                                "文件树目录"
-                            } else {
-                                "文件树文件"
-                            },
-                            row.entry.name.clone(),
-                            response.rect(),
-                        );
-                        if response.clicked() {
-                            if row.entry.is_dir {
-                                if !view.expanded.remove(&row.entry.path) {
-                                    view.expanded.insert(row.entry.path.clone());
-                                }
-                            } else {
-                                view.open_file(&row.entry.path);
-                            }
-                        }
-                        // The row's context menu, as winc's tree has: the
-                        // file's own actions, on the file.
-                        ui.context_menu(&response).children(|ui| {
-                            if ui.menu_item("新建文件").clicked() {
-                                let dir = if row.entry.is_dir {
-                                    row.entry.path.clone()
-                                } else {
-                                    row.entry
-                                        .path
-                                        .parent()
-                                        .map(|p| p.to_path_buf())
-                                        .unwrap_or_else(|| row.entry.path.clone())
-                                };
-                                view.new_file_in = Some(dir);
-                                view.new_file_name.clear();
-                            }
-                            if ui.menu_item("在访达中显示").clicked() {
-                                std::process::Command::new("open")
-                                    .arg("-R")
-                                    .arg(&row.entry.path)
-                                    .spawn()
-                                    .ok();
-                            }
-                            if ui.menu_item("复制路径").clicked() {
-                                if let Ok(mut child) = std::process::Command::new("pbcopy")
-                                    .stdin(std::process::Stdio::piped())
-                                    .spawn()
-                                {
-                                    use std::io::Write;
-                                    if let Some(stdin) = child.stdin.as_mut() {
-                                        let _ = stdin.write_all(
-                                            row.entry.path.display().to_string().as_bytes(),
-                                        );
-                                    }
-                                }
-                            }
-                        });
-                    });
+                match view.panel {
+                    Panel::Files => render_file_tree(ui, view, &repo, inspector),
+                    Panel::Search => render_search_panel(ui, view, &repo, inspector),
+                    Panel::History => render_history_panel(ui, view, &repo, inspector),
+                }
             });
 
             // The tab bar over the pane, as an editor has: one tab per
@@ -408,337 +894,347 @@ pub fn render(
             // answer the same question ("what am I looking at?") on the
             // two sides of one pane.
             ui.column().w_fill().h_fill().gap(8).children(|ui| {
-                if !view.tabs.is_empty() {
-                    ui.row().w_fill().gap(2).children(|ui| {
-                        let tabs: Vec<(usize, String, bool)> = view
-                            .tabs
-                            .iter()
-                            .enumerate()
-                            .map(|(index, tab)| {
-                                (index, tab.name.clone(), view.active == Some(index))
-                            })
-                            .collect();
-                        let mut closed_this_frame = false;
-                        for (index, name, active) in tabs {
-                            let ground = if active {
-                                theme.surface
-                            } else {
-                                cpui::Color::hex(0).alpha(0.0)
-                            };
-                            let tab = ui
-                                .row()
-                                .gap(6)
-                                .items_center()
-                                .px(8)
-                                .py(4)
-                                .rounded(theme.radius)
-                                .bg(ground)
-                                .hover(|s| {
-                                    if active {
-                                        s
-                                    } else {
-                                        s.bg(crate::theme::hover_row())
-                                    }
+                if view.panel == Panel::History {
+                    render_history_diff(ui, view, inspector, editor);
+                } else {
+                    if !view.tabs.is_empty() {
+                        ui.row().w_fill().gap(2).children(|ui| {
+                            let tabs: Vec<(usize, String, bool)> = view
+                                .tabs
+                                .iter()
+                                .enumerate()
+                                .map(|(index, tab)| {
+                                    (index, tab.name.clone(), view.active == Some(index))
                                 })
-                                .children_with_response(|ui| {
-                                    crate::material_icons::paint_icon(
-                                        ui,
-                                        crate::file_icons::material_for(&name),
-                                        14.0,
-                                        crate::file_icons::color_for(&name),
-                                    );
-                                    ui.text(name.clone()).text_sm();
-                                    if ui
-                                        .button(format!("关闭 {name}"))
-                                        .icon(IconName::Close)
-                                        .icon_only()
-                                        .ghost()
-                                        .small()
-                                        .tooltip("关闭")
-                                        .clicked()
-                                    {
-                                        view.close_tab(index);
-                                        closed_this_frame = true;
-                                    }
-                                });
-                            inspector.add("标签页", name.clone(), tab.1.rect());
-                            // A click that closed a tab must not also select
-                            // its (now shifted) index -- close_tab already
-                            // picked the neighbour (R8).
-                            if !closed_this_frame && tab.1.clicked() && view.active != Some(index) {
-                                view.active = Some(index);
-                            }
-                        }
-                        // The tab row's right end: the line count, and a
-                        // search icon; the find box itself appears only
-                        // while searching -- not as a permanent fixture
-                        // (the always-on box the user marked wrong). It
-                        // keeps clear of the right edge, not flush.
-                        let active_name = view
-                            .active_tab()
-                            .map(|tab| tab.name.clone())
-                            .unwrap_or_default();
-                        let active_text = match view.active_tab().map(|tab| &tab.content) {
-                            Some(FileContent::Text { lines, truncated }) => {
-                                Some((lines.clone(), *truncated))
-                            }
-                            _ => None,
-                        };
-                        let is_md = {
-                            let lower = active_name.to_lowercase();
-                            lower.ends_with(".md") || lower.ends_with(".markdown")
-                        };
-                        if let Some((lines, truncated)) = active_text {
-                            ui.spacer();
-                            ui.text(format!("{} 行", lines.len())).muted().text_sm();
-                            if truncated {
-                                ui.badge("已截断").tone(cpui::Tone::Warning);
-                            }
-                            if !is_md {
-                                if view.searching {
-                                    let input = ui
-                                        .text_input(&mut view.search_file)
-                                        .placeholder("在文件中查找")
-                                        .small()
-                                        .w(180.0);
-                                    let response = input.response();
-                                    let submitted = response.submitted();
-                                    // The frame the box opened: focus it,
-                                    // so typing starts in the box.
-                                    if view.focus_find {
-                                        view.focus_find = false;
-                                        ui.focus(&response);
-                                    }
-                                    if !view.search_file.is_empty() {
-                                        let needle = view.search_file.to_lowercase();
-                                        let matching: Vec<usize> = lines
-                                            .iter()
-                                            .enumerate()
-                                            .filter(|(_, line)| {
-                                                line.to_lowercase().contains(&needle)
-                                            })
-                                            .map(|(index, _)| index)
-                                            .collect();
-                                        if submitted && !matching.is_empty() {
-                                            view.search_cursor =
-                                                (view.search_cursor + 1) % matching.len();
-                                            view.pending_scroll =
-                                                Some(matching[view.search_cursor]);
-                                        }
-                                        let position = if matching.is_empty() {
-                                            "0 行匹配".to_string()
-                                        } else {
-                                            format!(
-                                                "{}/{} 行匹配",
-                                                view.search_cursor.min(matching.len() - 1) + 1,
-                                                matching.len()
-                                            )
-                                        };
-                                        ui.text(position).muted().text_sm();
-                                    } else {
-                                        view.search_cursor = 0;
-                                    }
-                                    if ui
-                                        .button("关闭查找")
-                                        .icon(IconName::Close)
-                                        .icon_only()
-                                        .ghost()
-                                        .small()
-                                        .tooltip("关闭查找")
-                                        .clicked()
-                                    {
-                                        view.searching = false;
-                                        view.search_file.clear();
-                                        view.search_cursor = 0;
-                                    }
+                                .collect();
+                            let mut closed_this_frame = false;
+                            for (index, name, active) in tabs {
+                                let ground = if active {
+                                    theme.surface
                                 } else {
-                                    let find = ui
-                                        .button("查找")
-                                        .icon(IconName::Search)
-                                        .icon_only()
-                                        .ghost()
-                                        .small()
-                                        .tooltip("在文件中查找")
-                                        .response();
-                                    inspector.add("查找按钮", "在文件中查找", find.rect());
-                                    if find.clicked() {
-                                        view.searching = true;
-                                        view.focus_find = true;
-                                        view.search_file.clear();
-                                        view.search_cursor = 0;
-                                    }
-                                }
-                            }
-                            // Keeps the box (or the icon) clear of the
-                            // pane's right edge.
-                            ui.column().w(16.0);
-                        }
-                    });
-                }
-                // The active file, or the invitation to pick one.
-                match view.active_tab().cloned() {
-                    None => {
-                        ui.text("点一个文件查看内容").muted();
-                    }
-                    Some(OpenTab {
-                        name,
-                        content: FileContent::Binary,
-                        ..
-                    }) => {
-                        ui.text(name).font_semibold();
-                        ui.text("二进制文件").muted();
-                    }
-                    Some(OpenTab {
-                        name,
-                        content:
-                            FileContent::Text {
-                                lines,
-                                truncated: _,
-                            },
-                        ..
-                    }) => {
-                        // A README (or any markdown) renders, as GitHub's own
-                        // page does; everything else is code, highlighted.
-                        let is_markdown = {
-                            let lower = name.to_lowercase();
-                            lower.ends_with(".md") || lower.ends_with(".markdown")
-                        };
-                        if is_markdown {
-                            // A relative link in the README opens inside
-                            // the app, as GitHub's own READMEs navigate.
-                            let repo = view.repo.clone();
-                            if let Some(path) = crate::markdown::render(ui, &lines, repo.as_deref())
-                            {
-                                view.open_file(&path);
-                            }
-                            return;
-                        }
-                        let file_name = name.clone();
-                        // The preview's ground is the highlight theme's own
-                        // paper, so the colours are read as they were tuned
-                        // to be (R8).
-                        let dark = ui.theme().is_dark();
-                        let paper = crate::highlight::background(dark);
-                        // The code pane scrolls both ways: vertically by
-                        // the wheel, horizontally when a line outruns the
-                        // pane -- both bars at the pane's own edges (the
-                        // vertical at the right, the horizontal at the
-                        // bottom), shown as soon as the content overflows
-                        // (Scrollbar::Auto). No wrap, no ellipsis.
-                        //
-                        // One rich text carries every line: a selection can
-                        // then cross lines, which per-line texts could not
-                        // (the "I can only select a few letters" bug). The
-                        // gutter is one multi-line text beside it, both on
-                        // the same 24px line rhythm.
-                        // The widest line sets the code column's width: the
-                        // one rich text is told not to wrap (truncate with
-                        // wrap off), so the column must be wide enough for
-                        // its longest line or the ellipsis would eat code.
-                        // Monospace 11.5px Menlo is ~7.8px a Latin column;
-                        // a CJK glyph is two. The estimate errs wide -- the
-                        // pane scrolls sideways to whatever overflows.
-                        // Tabs become spaces at the configured width before
-                        // anything is measured or coloured, so the columns,
-                        // the highlight runs and the line numbers all see the
-                        // same text.
-                        let shown: Vec<String> = lines
-                            .iter()
-                            .map(|line| expand_tabs(line, editor.tab_size))
-                            .collect();
-                        let line_height = editor.line_height;
-                        let font_size = editor.font_size;
-                        let weight = cpui::FontWeight(editor.font_weight);
-                        let width_of_column = font_size * 0.713;
-                        let columns = shown
-                            .iter()
-                            .map(|line| {
-                                line.chars()
-                                    .map(|c| {
-                                        if (c as u32) > 0x2e7f && (c as u32) < 0xa000 {
-                                            2.0
+                                    cpui::Color::hex(0).alpha(0.0)
+                                };
+                                let tab = ui
+                                    .row()
+                                    .gap(6)
+                                    .items_center()
+                                    .px(8)
+                                    .py(4)
+                                    .rounded(theme.radius)
+                                    .bg(ground)
+                                    .hover(|s| {
+                                        if active {
+                                            s
                                         } else {
-                                            1.0
+                                            s.bg(crate::theme::hover_row())
                                         }
                                     })
-                                    .sum::<f32>()
-                            })
-                            .fold(0.0f32, f32::max);
-                        let content_width = (columns * width_of_column + 24.0).max(200.0);
-                        let gutter_width = if editor.line_numbers {
-                            GUTTER_WIDTH
-                        } else {
-                            0.0
-                        };
-                        let gutter_text = (1..=shown.len())
-                            .map(|i| format!("{i:>5}"))
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        let pane = ui
-                            .scroll()
-                            .both_axes()
-                            .w_fill()
-                            .h_fill()
-                            .rounded(theme.radius)
-                            .bg(paper)
-                            .scrollbar(cpui::Scrollbar::Auto)
-                            .children_with_response(|ui| {
-                                ui.row()
-                                    .w(gutter_width + content_width)
-                                    .items_start()
-                                    .children(|ui| {
-                                        if editor.line_numbers {
-                                            ui.column()
-                                                .w(GUTTER_WIDTH)
-                                                .bg(crate::theme::gutter(dark))
-                                                .px(8)
-                                                .children(|ui| {
-                                                    ui.text(gutter_text)
-                                                        .mono()
-                                                        .text_size(font_size)
-                                                        .text_color(crate::theme::gutter_ink(dark))
-                                                        .line_height(line_height);
-                                                });
+                                    .children_with_response(|ui| {
+                                        crate::material_icons::paint_icon(
+                                            ui,
+                                            crate::file_icons::material_for(&name),
+                                            14.0,
+                                            crate::file_icons::color_for(&name),
+                                        );
+                                        ui.text(name.clone()).text_sm();
+                                        if ui
+                                            .button(format!("关闭 {name}"))
+                                            .icon(IconName::Close)
+                                            .icon_only()
+                                            .ghost()
+                                            .small()
+                                            .tooltip("关闭")
+                                            .clicked()
+                                        {
+                                            view.close_tab(index);
+                                            closed_this_frame = true;
                                         }
-                                        let search = view.search_file.clone();
-                                        ui.column().w(content_width).children(|ui| {
-                                            ui.rich_text::<()>(|t| {
-                                                for (index, _line) in shown.iter().enumerate() {
-                                                    match crate::highlight::line_for(
-                                                        dark, &file_name, index, &shown,
-                                                    ) {
-                                                        Some(styled) => push_runs(
-                                                            t,
-                                                            styled.runs,
-                                                            &search,
-                                                            theme.selection,
-                                                            weight,
-                                                        ),
-                                                        None => {
-                                                            t.text(shown[index].clone())
-                                                                .mono()
-                                                                .font_weight(weight);
+                                    });
+                                inspector.add("标签页", name.clone(), tab.1.rect());
+                                // A click that closed a tab must not also select
+                                // its (now shifted) index -- close_tab already
+                                // picked the neighbour (R8).
+                                if !closed_this_frame
+                                    && tab.1.clicked()
+                                    && view.active != Some(index)
+                                {
+                                    view.active = Some(index);
+                                }
+                            }
+                            // The tab row's right end: the line count, and a
+                            // search icon; the find box itself appears only
+                            // while searching -- not as a permanent fixture
+                            // (the always-on box the user marked wrong). It
+                            // keeps clear of the right edge, not flush.
+                            let active_name = view
+                                .active_tab()
+                                .map(|tab| tab.name.clone())
+                                .unwrap_or_default();
+                            let active_text = match view.active_tab().map(|tab| &tab.content) {
+                                Some(FileContent::Text { lines, truncated }) => {
+                                    Some((lines.clone(), *truncated))
+                                }
+                                _ => None,
+                            };
+                            let is_md = {
+                                let lower = active_name.to_lowercase();
+                                lower.ends_with(".md") || lower.ends_with(".markdown")
+                            };
+                            if let Some((lines, truncated)) = active_text {
+                                ui.spacer();
+                                ui.text(format!("{} 行", lines.len())).muted().text_sm();
+                                if truncated {
+                                    ui.badge("已截断").tone(cpui::Tone::Warning);
+                                }
+                                if !is_md {
+                                    if view.searching {
+                                        let input = ui
+                                            .text_input(&mut view.search_file)
+                                            .placeholder("在文件中查找")
+                                            .small()
+                                            .w(180.0);
+                                        let response = input.response();
+                                        let submitted = response.submitted();
+                                        // The frame the box opened: focus it,
+                                        // so typing starts in the box.
+                                        if view.focus_find {
+                                            view.focus_find = false;
+                                            ui.focus(&response);
+                                        }
+                                        if !view.search_file.is_empty() {
+                                            let needle = view.search_file.to_lowercase();
+                                            let matching: Vec<usize> = lines
+                                                .iter()
+                                                .enumerate()
+                                                .filter(|(_, line)| {
+                                                    line.to_lowercase().contains(&needle)
+                                                })
+                                                .map(|(index, _)| index)
+                                                .collect();
+                                            if submitted && !matching.is_empty() {
+                                                view.search_cursor =
+                                                    (view.search_cursor + 1) % matching.len();
+                                                view.pending_scroll =
+                                                    Some(matching[view.search_cursor]);
+                                            }
+                                            let position = if matching.is_empty() {
+                                                "0 行匹配".to_string()
+                                            } else {
+                                                format!(
+                                                    "{}/{} 行匹配",
+                                                    view.search_cursor.min(matching.len() - 1) + 1,
+                                                    matching.len()
+                                                )
+                                            };
+                                            ui.text(position).muted().text_sm();
+                                        } else {
+                                            view.search_cursor = 0;
+                                        }
+                                        if ui
+                                            .button("关闭查找")
+                                            .icon(IconName::Close)
+                                            .icon_only()
+                                            .ghost()
+                                            .small()
+                                            .tooltip("关闭查找")
+                                            .clicked()
+                                        {
+                                            view.searching = false;
+                                            view.search_file.clear();
+                                            view.search_cursor = 0;
+                                        }
+                                    } else {
+                                        let find = ui
+                                            .button("查找")
+                                            .icon(IconName::Search)
+                                            .icon_only()
+                                            .ghost()
+                                            .small()
+                                            .tooltip("在文件中查找")
+                                            .response();
+                                        inspector.add("查找按钮", "在文件中查找", find.rect());
+                                        if find.clicked() {
+                                            view.searching = true;
+                                            view.focus_find = true;
+                                            view.search_file.clear();
+                                            view.search_cursor = 0;
+                                        }
+                                    }
+                                }
+                                // Keeps the box (or the icon) clear of the
+                                // pane's right edge.
+                                ui.column().w(16.0);
+                            }
+                        });
+                    }
+                    // The active file, or the invitation to pick one.
+                    match view.active_tab().cloned() {
+                        None => {
+                            ui.text("点一个文件查看内容").muted();
+                        }
+                        Some(OpenTab {
+                            name,
+                            content: FileContent::Binary,
+                            ..
+                        }) => {
+                            ui.text(name).font_semibold();
+                            ui.text("二进制文件").muted();
+                        }
+                        Some(OpenTab {
+                            name,
+                            content:
+                                FileContent::Text {
+                                    lines,
+                                    truncated: _,
+                                },
+                            ..
+                        }) => {
+                            // A README (or any markdown) renders, as GitHub's own
+                            // page does; everything else is code, highlighted.
+                            let is_markdown = {
+                                let lower = name.to_lowercase();
+                                lower.ends_with(".md") || lower.ends_with(".markdown")
+                            };
+                            if is_markdown {
+                                // A relative link in the README opens inside
+                                // the app, as GitHub's own READMEs navigate.
+                                let repo = view.repo.clone();
+                                if let Some(path) =
+                                    crate::markdown::render(ui, &lines, repo.as_deref())
+                                {
+                                    view.open_file(&path);
+                                }
+                                return;
+                            }
+                            let file_name = name.clone();
+                            // The preview's ground is the highlight theme's own
+                            // paper, so the colours are read as they were tuned
+                            // to be (R8).
+                            let dark = ui.theme().is_dark();
+                            let paper = crate::highlight::background(dark);
+                            // The code pane scrolls both ways: vertically by
+                            // the wheel, horizontally when a line outruns the
+                            // pane -- both bars at the pane's own edges (the
+                            // vertical at the right, the horizontal at the
+                            // bottom), shown as soon as the content overflows
+                            // (Scrollbar::Auto). No wrap, no ellipsis.
+                            //
+                            // One rich text carries every line: a selection can
+                            // then cross lines, which per-line texts could not
+                            // (the "I can only select a few letters" bug). The
+                            // gutter is one multi-line text beside it, both on
+                            // the same 24px line rhythm.
+                            // The widest line sets the code column's width: the
+                            // one rich text is told not to wrap (truncate with
+                            // wrap off), so the column must be wide enough for
+                            // its longest line or the ellipsis would eat code.
+                            // Monospace 11.5px Menlo is ~7.8px a Latin column;
+                            // a CJK glyph is two. The estimate errs wide -- the
+                            // pane scrolls sideways to whatever overflows.
+                            // Tabs become spaces at the configured width before
+                            // anything is measured or coloured, so the columns,
+                            // the highlight runs and the line numbers all see the
+                            // same text.
+                            let shown: Vec<String> = lines
+                                .iter()
+                                .map(|line| expand_tabs(line, editor.tab_size))
+                                .collect();
+                            let line_height = editor.line_height;
+                            let font_size = editor.font_size;
+                            let weight = cpui::FontWeight(editor.font_weight);
+                            let width_of_column = font_size * 0.713;
+                            let columns = shown
+                                .iter()
+                                .map(|line| {
+                                    line.chars()
+                                        .map(|c| {
+                                            if (c as u32) > 0x2e7f && (c as u32) < 0xa000 {
+                                                2.0
+                                            } else {
+                                                1.0
+                                            }
+                                        })
+                                        .sum::<f32>()
+                                })
+                                .fold(0.0f32, f32::max);
+                            let content_width = (columns * width_of_column + 24.0).max(200.0);
+                            let gutter_width = if editor.line_numbers {
+                                GUTTER_WIDTH
+                            } else {
+                                0.0
+                            };
+                            let gutter_text = (1..=shown.len())
+                                .map(|i| format!("{i:>5}"))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            let pane = ui
+                                .scroll()
+                                .both_axes()
+                                .w_fill()
+                                .h_fill()
+                                .rounded(theme.radius)
+                                .bg(paper)
+                                .scrollbar(cpui::Scrollbar::Auto)
+                                .children_with_response(|ui| {
+                                    ui.row()
+                                        .w(gutter_width + content_width)
+                                        .items_start()
+                                        .children(|ui| {
+                                            if editor.line_numbers {
+                                                ui.column()
+                                                    .w(GUTTER_WIDTH)
+                                                    .bg(crate::theme::gutter(dark))
+                                                    .px(8)
+                                                    .children(|ui| {
+                                                        ui.text(gutter_text)
+                                                            .mono()
+                                                            .text_size(font_size)
+                                                            .text_color(crate::theme::gutter_ink(
+                                                                dark,
+                                                            ))
+                                                            .line_height(line_height);
+                                                    });
+                                            }
+                                            let search = view.search_file.clone();
+                                            ui.column().w(content_width).children(|ui| {
+                                                ui.rich_text::<()>(|t| {
+                                                    for (index, _line) in shown.iter().enumerate() {
+                                                        match crate::highlight::line_for(
+                                                            dark, &file_name, index, &shown,
+                                                        ) {
+                                                            Some(styled) => push_runs(
+                                                                t,
+                                                                styled.runs,
+                                                                &search,
+                                                                theme.selection,
+                                                                weight,
+                                                            ),
+                                                            None => {
+                                                                t.text(shown[index].clone())
+                                                                    .mono()
+                                                                    .font_weight(weight);
+                                                            }
+                                                        }
+                                                        if index + 1 < shown.len() {
+                                                            t.text("\n").font_weight(weight);
                                                         }
                                                     }
-                                                    if index + 1 < shown.len() {
-                                                        t.text("\n").font_weight(weight);
-                                                    }
-                                                }
-                                            })
-                                            // No truncate(): that is the
-                                            // single-line widget. The column
-                                            // is wide enough for the longest
-                                            // line, so wrapping never triggers
-                                            // and every \n stays one line.
-                                            .selectable()
-                                            .text_size(font_size)
-                                            .line_height(line_height);
+                                                })
+                                                // No truncate(): that is the
+                                                // single-line widget. The column
+                                                // is wide enough for the longest
+                                                // line, so wrapping never triggers
+                                                // and every \n stays one line.
+                                                .selectable()
+                                                .text_size(font_size)
+                                                .line_height(line_height);
+                                            });
                                         });
-                                    });
-                            });
-                        inspector.add("代码预览区", file_name.clone(), pane.1.rect());
-                        if let Some(row) = view.pending_scroll.take() {
-                            ui.set_scroll_offset(&pane.1, row as f32 * line_height);
+                                });
+                            inspector.add("代码预览区", file_name.clone(), pane.1.rect());
+                            if let Some(row) = view.pending_scroll.take() {
+                                ui.set_scroll_offset(&pane.1, row as f32 * line_height);
+                            }
                         }
                     }
                 }
@@ -1023,88 +1519,115 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tree_search_tests {
+mod panel_tests {
     use super::tests::{host, repo};
-    use super::FilesView;
+    use super::{FilesView, Panel};
 
-    /// The tree's search narrows it: matching files stay, the rest go,
-    /// and the directories on the way to a match stay too.
-    #[test]
-    fn the_tree_search_narrows_it() {
-        let dir = repo();
-        let mut view = FilesView::new();
-        view.open(dir.path());
-        view.search = "main".to_string();
-        let (mut ctx, mut target, mut app) = host(view);
-        ctx.frame(&mut target, &mut app);
-
-        // The tree's own strip only: the content pane beside it names
-        // the selected file too, which is not the tree's business.
-        let tree_text = ctx
-            .accessibility()
+    fn screen_text(ctx: &cpui::Context) -> String {
+        ctx.accessibility()
             .nodes
             .iter()
-            .filter(|(_, node)| node.bounds().is_some_and(|b| b.x0 < 300.0))
-            .filter_map(|(_, node)| node.value().or(node.label()))
+            .filter_map(|(_, node)| node.value().or_else(|| node.label()))
             .collect::<Vec<_>>()
-            .join(" | ");
-        assert!(tree_text.contains("main"), "the match stays: {tree_text}");
-        assert!(
-            tree_text.contains("src"),
-            "the directory on the way stays: {tree_text}"
-        );
-        assert!(
-            !tree_text.contains("README"),
-            "the non-match goes: {tree_text}"
-        );
+            .join(" | ")
     }
 
-    /// The git status is read when the repository opens: a changed file
-    /// is marked, an untouched one is not.
+    /// The left panel's top is the segmented switch 文件 / 搜索 / 历史 --
+    /// where the old search box was -- and the file tree is what 文件 shows.
     #[test]
-    fn the_git_status_marks_the_changed() {
+    fn the_panel_switcher_offers_files_search_and_history() {
         let dir = repo();
-        // A real repository, with a change in it.
-        std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(dir.path())
+        let mut view = FilesView::new();
+        view.open(dir.path());
+        let (mut ctx, mut target, mut app) = host(view);
+        ctx.frame(&mut target, &mut app);
+        let text = screen_text(&ctx);
+        for tab in ["文件", "搜索", "历史"] {
+            assert!(text.contains(tab), "the switch must offer {tab}: {text}");
+        }
+        assert!(text.contains("src"), "the file panel is the tree: {text}");
+    }
+
+    /// The search panel searches the repository's content and lists the
+    /// matching lines.
+    #[test]
+    fn the_search_panel_finds_lines_in_the_repository() {
+        let dir = repo();
+        let mut view = FilesView::new();
+        view.open(dir.path());
+        view.panel = Panel::Search;
+        view.search_query = "hello".to_string();
+        let (mut ctx, mut target, mut app) = host(view);
+        ctx.frame(&mut target, &mut app);
+        let text = screen_text(&ctx);
+        assert!(text.contains("README.md"), "the hit names its file: {text}");
+        assert!(text.contains("hello"), "the hit shows the line: {text}");
+    }
+
+    /// The history panel lists commits; selecting a commit loads its
+    /// changed files and their diff into the right pane.
+    #[test]
+    fn the_history_panel_lists_commits_and_shows_a_diff() {
+        let dir = repo();
+        for args in [
+            vec!["init", "-q"],
+            vec!["add", "."],
+            vec![
+                "-c",
+                "user.email=acme@example.com",
+                "-c",
+                "user.name=Acme",
+                "commit",
+                "-q",
+                "-m",
+                "Add greeting",
+            ],
+        ] {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(&args)
+                .status()
+                .expect("run git");
+            assert!(status.success(), "git {args:?} works");
+        }
+        std::fs::write(dir.path().join("README.md"), "# hello\n# again\n").expect("write");
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir.path())
+            .args([
+                "-c",
+                "user.email=acme@example.com",
+                "-c",
+                "user.name=Acme",
+                "commit",
+                "-q",
+                "-am",
+                "Second line",
+            ])
             .status()
-            .expect("git init");
-        std::process::Command::new("git")
-            .args(["config", "user.email", "acme@example.com"])
-            .current_dir(dir.path())
-            .status()
-            .expect("git config");
-        std::process::Command::new("git")
-            .args(["config", "user.name", "acme"])
-            .current_dir(dir.path())
-            .status()
-            .expect("git config");
-        std::process::Command::new("git")
-            .args(["add", "."])
-            .current_dir(dir.path())
-            .status()
-            .expect("git add");
-        std::process::Command::new("git")
-            .args(["commit", "-q", "-m", "init"])
-            .current_dir(dir.path())
-            .status()
-            .expect("git commit");
-        std::fs::write(dir.path().join("README.md"), "# changed\n").expect("change it");
+            .expect("run git");
+        assert!(status.success());
 
         let mut view = FilesView::new();
         view.open(dir.path());
+        view.panel = Panel::History;
+        let (mut ctx, mut target, mut app) = host(view);
+        ctx.frame(&mut target, &mut app);
+        let text = screen_text(&ctx);
         assert!(
-            view.git_status.contains_key(&dir.path().join("README.md")),
-            "the changed file is marked: {:?}",
-            view.git_status
+            text.contains("Second line"),
+            "the commits are listed: {text}"
         );
+        assert!(text.contains("Add greeting"), "older commits too: {text}");
+
+        // The newest commit is index 0; its first changed file is the README.
+        app.view.select_history_file(0, 0);
+        ctx.frame(&mut target, &mut app);
+        let text = screen_text(&ctx);
         assert!(
-            !view
-                .git_status
-                .contains_key(&dir.path().join("src/main.rs")),
-            "the untouched file is not: {:?}",
-            view.git_status
+            text.contains("+ # again") || text.contains("# again"),
+            "the diff shows the added line: {text}"
         );
     }
 }

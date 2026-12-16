@@ -19,6 +19,7 @@ pub mod file_icons;
 pub mod files;
 mod files_view;
 pub mod highlight;
+pub mod history;
 pub mod inspector;
 pub mod macos_status;
 pub mod markdown;

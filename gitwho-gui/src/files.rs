@@ -145,6 +145,79 @@ pub const MAX_LINES: usize = 2000;
 ///
 /// The top level only, as GitHub's is: a README in a subdirectory belongs
 /// to that directory's page, not the repository's.
+/// One line matching a repository search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+    /// The path relative to the repository root, with `/` separators.
+    pub relative: String,
+    /// The absolute path, to open the file.
+    pub path: PathBuf,
+    /// The 1-based line number of the match.
+    pub line: usize,
+    /// The matching line, trimmed and shortened for the result row.
+    pub text: String,
+}
+
+/// Searches the repository's text files for `query` (case-insensitive),
+/// line by line, up to `limit` hits.
+///
+/// The file list is git's own (`ls-files --cached --others
+/// --exclude-standard`): tracked and untracked-but-not-ignored files, so
+/// `target/` and `node_modules/` are never walked. Binary files and files
+/// over 1 MB are skipped; the search is meant for a human's click, not a
+/// full-text index (R15).
+pub fn search(root: &Path, query: &str, limit: usize) -> Vec<SearchHit> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let Ok(output) = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "--cached", "--others", "--exclude-standard"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    for relative in String::from_utf8_lossy(&output.stdout).lines() {
+        if hits.len() >= limit {
+            break;
+        }
+        let path = root.join(relative);
+        let Ok(metadata) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if !metadata.is_file() || metadata.len() > 1_000_000 {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        if bytes.iter().take(1024).any(|&byte| byte == 0) {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        for (index, line) in text.lines().enumerate() {
+            if hits.len() >= limit {
+                break;
+            }
+            if line.to_lowercase().contains(&needle) {
+                hits.push(SearchHit {
+                    relative: relative.to_string(),
+                    path: path.clone(),
+                    line: index + 1,
+                    text: line.trim().chars().take(160).collect(),
+                });
+            }
+        }
+    }
+    hits
+}
+
 pub fn find_readme(repo: &Path) -> Option<std::path::PathBuf> {
     let entries = std::fs::read_dir(repo).ok()?;
     let mut candidates: Vec<std::path::PathBuf> = entries
@@ -323,5 +396,45 @@ mod tests {
             }
             other => panic!("a text file read as {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::search;
+
+    #[test]
+    fn the_search_finds_lines_in_tracked_and_ignored_skips_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path();
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["init", "-q"])
+            .status()
+            .expect("git init");
+        std::fs::write(
+            repo.join("main.rs"),
+            "fn main() {\n    println!(\"needle here\");\n}\n",
+        )
+        .unwrap();
+        std::fs::write(repo.join("ignored.txt"), "needle in an ignored file\n").unwrap();
+        std::fs::write(repo.join(".gitignore"), "ignored.txt\n").unwrap();
+        std::fs::write(repo.join("bin.dat"), b"needle\0binary").unwrap();
+
+        let hits = search(repo, "needle", 50);
+        assert_eq!(
+            hits.len(),
+            1,
+            "only the tracked text file matches: {hits:?}"
+        );
+        assert_eq!(hits[0].relative, "main.rs");
+        assert_eq!(hits[0].line, 2);
+        assert!(hits[0].text.contains("needle here"));
+
+        // Case-insensitive and bounded.
+        assert_eq!(search(repo, "NEEDLE", 1).len(), 1);
+        assert!(search(repo, "   ", 50).is_empty());
+        assert!(search(repo, "nothing-matches-this", 50).is_empty());
     }
 }
