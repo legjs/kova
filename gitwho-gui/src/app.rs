@@ -165,10 +165,6 @@ impl GitwhoApp {
         use crate::macos_status::StatusAction;
         match action {
             StatusAction::ShowWindow => Some(AppRequest::OpenMain),
-            StatusAction::Theme(appearance) => {
-                self.appearance = appearance;
-                None
-            }
             StatusAction::CheckUpdate => {
                 self.update_check_requested = true;
                 None
@@ -281,14 +277,23 @@ impl App for GitwhoApp {
         // is network I/O, never on the frame loop).
         if let Some(receiver) = &self.update_rx {
             if let Ok(result) = receiver.try_recv() {
+                if self.settings_dialog.open {
+                    self.settings_dialog.status = Some(crate::update_check::summary(&result));
+                }
                 self.update_result = Some(result);
                 self.update_checking = false;
                 self.update_rx = None;
             }
         }
+        if self.update_check_requested && self.update_checking {
+            self.update_check_requested = false;
+        }
         if self.update_check_requested && !self.update_checking {
             self.update_check_requested = false;
             self.update_checking = true;
+            if self.settings_dialog.open {
+                self.settings_dialog.status = Some(crate::i18n::t("检查中…").to_string());
+            }
             let (sender, receiver) = std::sync::mpsc::channel();
             self.update_rx = Some(receiver);
             let waker = app.waker();
@@ -396,8 +401,9 @@ impl App for GitwhoApp {
         if let Some(new) = self.settings_dialog.take_changed() {
             self.apply_settings(new, Some(ui));
         }
-        if self.settings_dialog.take_check_update_requested() {
+        if self.settings_dialog.take_check_update_requested() && !self.update_checking {
             self.update_check_requested = true;
+            self.settings_dialog.status = Some(crate::i18n::t("检查中…").to_string());
             if let Some(waker) = &self.waker {
                 waker.wake();
             }
@@ -451,30 +457,23 @@ fn repo_full_name(path: &std::path::Path) -> String {
 /// outcome, with a close button. It stays until closed -- a result that
 /// vanishes before it is read is a result the user never saw (R8).
 fn render_update_banner(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
-    let Some(result) = app.update_result.clone() else {
-        return;
-    };
-    use crate::update_check::CheckResult;
     let theme = ui.theme();
-    let (message, color) = match &result {
-        CheckResult::UpToDate => (
-            crate::i18n::fill(
-                crate::i18n::t("已是最新版本（{}）"),
-                &[crate::i18n::arg(&crate::update_check::current_version())],
-            ),
-            theme.success,
+    if app.update_result.is_none() && !app.update_checking {
+        return;
+    }
+    let (message, color) = match &app.update_result {
+        Some(result) => {
+            let color = match result {
+                crate::update_check::CheckResult::UpToDate => theme.success,
+                crate::update_check::CheckResult::Newer(_) => theme.warning,
+                crate::update_check::CheckResult::Failed(_) => theme.danger,
+            };
+            (crate::update_check::summary(result), color)
+        }
+        None => (
+            crate::i18n::t("检查中…").to_string(),
+            theme.muted_foreground,
         ),
-        CheckResult::Newer(version) => (
-            crate::i18n::fill(
-                crate::i18n::t("发现新版本 {}（当前 {}）"),
-                &[
-                    crate::i18n::arg(&version),
-                    crate::i18n::arg(&crate::update_check::current_version()),
-                ],
-            ),
-            theme.warning,
-        ),
-        CheckResult::Failed(reason) => (reason.clone(), theme.danger),
     };
     ui.row()
         .w_fill()
@@ -1231,22 +1230,6 @@ mod tests {
         assert_eq!(app.appearance(), Appearance::System);
 
         assert_eq!(
-            app.handle_status_action(StatusAction::Theme(Appearance::Dark)),
-            None
-        );
-        assert_eq!(app.appearance(), Appearance::Dark);
-        assert_eq!(
-            app.handle_status_action(StatusAction::Theme(Appearance::Light)),
-            None
-        );
-        assert_eq!(app.appearance(), Appearance::Light);
-        assert_eq!(
-            app.handle_status_action(StatusAction::Theme(Appearance::System)),
-            None
-        );
-        assert_eq!(app.appearance(), Appearance::System);
-
-        assert_eq!(
             app.handle_status_action(StatusAction::ShowWindow),
             Some(AppRequest::OpenMain)
         );
@@ -1264,16 +1247,58 @@ mod tests {
         assert!(app.update_check_requested);
     }
 
-    /// The next frame hands the chosen appearance to the UI, once.
+    /// While a check is running, the banner says so at once, so clicking
+    /// "check for updates" always gives visible feedback.
     #[test]
-    fn a_frame_hands_the_chosen_appearance_to_the_ui() {
-        use crate::macos_status::StatusAction;
+    fn the_update_banner_shows_progress_while_checking() {
         let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
-        let mut app = GitwhoApp::default();
-        app.handle_status_action(StatusAction::Theme(Appearance::Dark));
+        let mut app = GitwhoApp {
+            update_checking: true,
+            ..GitwhoApp::default()
+        };
         ctx.frame(&mut target, &mut app);
-        assert_eq!(app.applied_appearance, Some(Appearance::Dark));
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().or_else(|| node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(text.contains("检查中…"), "progress must be visible: {text}");
+    }
+
+    /// The settings About page's check button records its click through
+    /// the dialog flag the app drains.
+    #[test]
+    fn the_about_page_check_button_raises_the_request() {
+        let (_dir, path) = two_accounts();
+        let mut ctx = Context::new(theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        app.open_settings_dialog();
+        app.settings_dialog.category = crate::settings_dialog::Category::About;
+        ctx.frame(&mut target, &mut app);
+        let bounds = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("检查更新"))
+            .and_then(|(_, node)| node.bounds())
+            .expect("the check button is on the About page");
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+        assert!(
+            app.update_check_requested,
+            "the check button must raise the update request"
+        );
     }
 
     /// The update check's outcome is a banner under the toolbar; an

@@ -19,9 +19,13 @@ pub enum CheckResult {
 
 /// 更新源地址：默认指向 kova 自己的 GitHub Releases 列表（含 beta 等
 /// 预发布），可用构建期环境变量 `KOVA_UPDATE_FEED` 覆盖。
+/// The default feed is the releases Atom feed rather than the REST API:
+/// the API is rate-limited per IP without a token (a shared address gets
+/// HTTP 403 and the check cannot see the new version at all), while the
+/// Atom feed is public, unthrottled and lists pre-releases too.
 pub const DEFAULT_FEED: Option<&str> = match option_env!("KOVA_UPDATE_FEED") {
     Some(url) => Some(url),
-    None => Some("https://api.github.com/repos/legjs/kova/releases"),
+    None => Some("https://github.com/legjs/kova/releases.atom"),
 };
 
 /// 当前版本：产品版本跟根包 `gitwho` 走（发布 tag 与它一致）。
@@ -146,10 +150,54 @@ fn fetch_latest(url: &str) -> Result<String, String> {
     response.text().map_err(|error| error.to_string())
 }
 
-/// 回包里最新的版本标签：支持 GitHub 的发布列表（数组，跳过 draft，含
-/// 预发布，按 SemVer 取最高）以及单个 release 对象（`releases/latest`
-/// 的格式）。空标签不算解析成功。
+/// Atom feed 里的 tag：每个 `<entry>` 的链接是
+/// `.../releases/tag/<tag>`，取 SemVer 最高的一个。
+fn latest_atom_tag(body: &str) -> Option<String> {
+    let mut best: Option<String> = None;
+    let mut rest = body;
+    while let Some(at) = rest.find("/releases/tag/") {
+        let after = &rest[at + "/releases/tag/".len()..];
+        let end = after
+            .find(|c: char| c == '"' || c == '<' || c == '\'' || c.is_whitespace())
+            .unwrap_or(after.len());
+        let tag = after[..end].trim();
+        if !tag.is_empty()
+            && best
+                .as_deref()
+                .is_none_or(|current| compare(tag, current) == Ordering::Greater)
+        {
+            best = Some(tag.to_string());
+        }
+        rest = &after[end..];
+    }
+    best
+}
+
+/// 一次检查结果给用户看的一句话（横幅与设置页共用）。
+pub fn summary(result: &CheckResult) -> String {
+    match result {
+        CheckResult::UpToDate => crate::i18n::fill(
+            crate::i18n::t("已是最新版本（{}）"),
+            &[crate::i18n::arg(&current_version())],
+        ),
+        CheckResult::Newer(version) => crate::i18n::fill(
+            crate::i18n::t("发现新版本 {}（当前 {}）"),
+            &[
+                crate::i18n::arg(&version),
+                crate::i18n::arg(&current_version()),
+            ],
+        ),
+        CheckResult::Failed(reason) => reason.clone(),
+    }
+}
+
+/// 回包里最新的版本标签：支持 GitHub 的 releases Atom feed、发布列表
+/// JSON（数组，跳过 draft，含预发布，按 SemVer 取最高）以及单个 release
+/// 对象（`releases/latest` 的格式）。空标签不算解析成功。
 fn latest_tag(body: &str) -> Option<String> {
+    if body.trim_start().starts_with('<') {
+        return latest_atom_tag(body);
+    }
     let value: serde_json::Value = serde_json::from_str(body).ok()?;
     let tag_of = |item: &serde_json::Value| -> Option<String> {
         if item.get("draft").and_then(|d| d.as_bool()).unwrap_or(false) {
@@ -216,6 +264,17 @@ mod tests {
         );
         assert_eq!(latest_tag("[]"), None);
         assert_eq!(latest_tag(r#"[{"tag_name":"","draft":false}]"#), None);
+    }
+
+    /// The Atom feed: the newest tag link wins, pre-releases included.
+    #[test]
+    fn the_atom_feed_yields_the_highest_release_tag() {
+        let feed = r#"<feed>
+            <entry><link rel="alternate" type="text/html" href="https://github.com/legjs/kova/releases/tag/v0.5.0-beta.2"/><title>kova v0.5.0-beta.2</title></entry>
+            <entry><link rel="alternate" type="text/html" href="https://github.com/legjs/kova/releases/tag/v0.5.0-beta.1"/><title>kova v0.5.0-beta.1</title></entry>
+        </feed>"#;
+        assert_eq!(latest_tag(feed), Some("v0.5.0-beta.2".to_string()));
+        assert_eq!(latest_tag("<feed></feed>"), None);
     }
 
     /// The default feed now points at kova's own releases (overridable at

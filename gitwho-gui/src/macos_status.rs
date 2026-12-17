@@ -9,7 +9,7 @@
 
 use std::sync::mpsc::Sender;
 
-use cpui::{Appearance, Waker};
+use cpui::Waker;
 
 /// kova's mark (the two overlapping circles of the app icon) as a white
 /// glyph on transparent, for the menu bar's template image.
@@ -20,8 +20,6 @@ const MENU_MARK: &[u8] = include_bytes!("../assets/menu-mark.png");
 pub enum StatusAction {
     /// 显示窗口（没有就打开，已隐藏就展示，已打开就置前）。
     ShowWindow,
-    /// 切换外观。
-    Theme(Appearance),
     /// 打开设置。
     Settings,
     /// 检查更新。
@@ -35,9 +33,6 @@ impl StatusAction {
     pub fn tag(self) -> isize {
         match self {
             StatusAction::ShowWindow => 1,
-            StatusAction::Theme(Appearance::Light) => 2,
-            StatusAction::Theme(Appearance::Dark) => 3,
-            StatusAction::Theme(Appearance::System) => 4,
             StatusAction::CheckUpdate => 5,
             StatusAction::Quit => 6,
             StatusAction::Settings => 7,
@@ -48,9 +43,6 @@ impl StatusAction {
     pub fn from_tag(tag: isize) -> Option<StatusAction> {
         Some(match tag {
             1 => StatusAction::ShowWindow,
-            2 => StatusAction::Theme(Appearance::Light),
-            3 => StatusAction::Theme(Appearance::Dark),
-            4 => StatusAction::Theme(Appearance::System),
             5 => StatusAction::CheckUpdate,
             6 => StatusAction::Quit,
             7 => StatusAction::Settings,
@@ -65,19 +57,6 @@ impl StatusAction {
 pub fn menu_entries() -> Vec<Option<(isize, &'static str)>> {
     vec![
         Some((StatusAction::ShowWindow.tag(), crate::i18n::t("显示窗口"))),
-        None,
-        Some((
-            StatusAction::Theme(Appearance::Light).tag(),
-            crate::i18n::t("浅色"),
-        )),
-        Some((
-            StatusAction::Theme(Appearance::Dark).tag(),
-            crate::i18n::t("深色"),
-        )),
-        Some((
-            StatusAction::Theme(Appearance::System).tag(),
-            crate::i18n::t("跟随系统"),
-        )),
         None,
         Some((StatusAction::Settings.tag(), crate::i18n::t("设置…"))),
         Some((StatusAction::CheckUpdate.tag(), crate::i18n::t("检查更新…"))),
@@ -286,15 +265,16 @@ mod tests {
             actions,
             vec![
                 StatusAction::ShowWindow,
-                StatusAction::Theme(Appearance::Light),
-                StatusAction::Theme(Appearance::Dark),
-                StatusAction::Theme(Appearance::System),
                 StatusAction::Settings,
                 StatusAction::CheckUpdate,
                 StatusAction::Quit,
             ]
         );
         assert_eq!(StatusAction::from_tag(999), None);
+        // The theme lives in the toolbar and settings page, not the menu.
+        assert_eq!(StatusAction::from_tag(2), None);
+        assert_eq!(StatusAction::from_tag(3), None);
+        assert_eq!(StatusAction::from_tag(4), None);
     }
 
     #[test]
@@ -305,9 +285,9 @@ mod tests {
             .map(|(_, title)| title)
             .collect();
         assert!(titles.contains(&"显示窗口"));
-        assert!(titles.contains(&"浅色"));
-        assert!(titles.contains(&"深色"));
-        assert!(titles.contains(&"跟随系统"));
+        assert!(!titles.contains(&"浅色"));
+        assert!(!titles.contains(&"深色"));
+        assert!(!titles.contains(&"跟随系统"));
         assert!(titles.contains(&"设置…"));
         assert!(titles.contains(&"检查更新…"));
         assert!(titles.contains(&"退出 kova"));
