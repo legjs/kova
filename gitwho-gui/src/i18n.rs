@@ -274,6 +274,7 @@ pub(crate) fn translated(lang: Lang, zh: &'static str) -> &'static str {
         "检查器：此处没有登记元素（当前页面没有登记任何元素）" => ("Inspector: no element registered here (this page registered none)", "檢查器：此處沒有登記元素（當前頁面沒有登記任何元素）"),
         "检查更新" => ("Check for updates", "檢查更新"),
         "检查凭据状态" => ("Check credential status", "檢查憑證狀態"),
+        "已在浏览器打开授权页面；设备码已复制到剪贴板，等待授权…" => ("The authorization page is open in your browser; the one-time code is on your clipboard. Waiting for authorization…", "已在瀏覽器開啟授權頁面；裝置碼已複製到剪貼簿，等待授權…"),
         "检查更新…" => ("Check for updates…", "檢查更新…"),
         "检查项" => ("Check", "檢查項"),
         "正在编辑的账号已不在文件里了：请还原修改，或重新载入文件" => ("The account being edited is no longer in the file: revert or reload the file", "正在編輯的帳號已不在文件裡了：請還原修改，或重新載入文件"),

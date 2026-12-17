@@ -72,9 +72,27 @@ impl AuthSession {
 /// new output arrives and when the process exits.
 #[cfg(target_os = "macos")]
 pub fn spawn(program: &str, args: &[&str], waker: Waker) -> Result<AuthSession, String> {
+    spawn_with(program, args, waker, false)
+}
+
+/// Like [`spawn`], and with `auto` the GitHub web-login prompts are
+/// answered automatically: the "Authenticate Git…" confirmation is
+/// answered Yes (which also points git at gh's credentials) and the
+/// "Press Enter to open…" prompt opens the browser (the device code was
+/// already copied to the clipboard by `--clipboard`). The user only does
+/// the browser part. Every terminal cursor-position query (`ESC[6n`) is
+/// answered too, since gh's prompt library waits for it and a plain pty
+/// does not reply.
+#[cfg(target_os = "macos")]
+pub fn spawn_with(
+    program: &str,
+    args: &[&str],
+    waker: Waker,
+    auto: bool,
+) -> Result<AuthSession, String> {
     use std::ffi::{c_char, CStr};
     use std::fs::{File, OpenOptions};
-    use std::io::Read;
+    use std::io::{Read, Write};
     use std::os::fd::FromRawFd;
     use std::os::unix::fs::OpenOptionsExt;
     use std::process::{Command, Stdio};
@@ -132,6 +150,7 @@ pub fn spawn(program: &str, args: &[&str], waker: Waker) -> Result<AuthSession, 
     };
     let master = unsafe { File::from_raw_fd(master_fd) };
     let mut reader = master.try_clone().map_err(|error| format!("{error}"))?;
+    let mut responder = master.try_clone().map_err(|error| format!("{error}"))?;
     let output = Arc::new(Mutex::new(String::new()));
     let exit = Arc::new(Mutex::new(None));
     let session = AuthSession {
@@ -144,12 +163,45 @@ pub fn spawn(program: &str, args: &[&str], waker: Waker) -> Result<AuthSession, 
     std::thread::spawn(move || {
         let mut strip = AnsiStrip::default();
         let mut buffer = [0u8; 1024];
+        let mut auto_seen = String::new();
+        let mut git_answered = false;
+        let mut enter_sent = false;
         loop {
             match reader.read(&mut buffer) {
                 Ok(0) | Err(_) => break,
                 Ok(count) => {
-                    let text = strip.feed(&String::from_utf8_lossy(&buffer[..count]));
+                    let chunk = &buffer[..count];
+                    // Terminal cursor-position report: gh's prompt library
+                    // (survey) waits for the terminal's answer before it
+                    // repaints and reads input.
+                    let queries = chunk
+                        .windows(4)
+                        .filter(|window| *window == b"\x1b[6n")
+                        .count();
+                    for _ in 0..queries {
+                        let _ = responder.write_all(b"\x1b[1;1R");
+                    }
+                    let _ = responder.flush();
+                    let text = strip.feed(&String::from_utf8_lossy(chunk));
                     if !text.is_empty() {
+                        if auto {
+                            auto_seen.push_str(&text);
+                            if !git_answered
+                                && auto_seen
+                                    .contains("Authenticate Git with your GitHub credentials")
+                            {
+                                let _ = responder.write_all(b"Y\r");
+                                let _ = responder.flush();
+                                git_answered = true;
+                            }
+                            if !enter_sent && auto_seen.contains("Press Enter to open") {
+                                // The browser opens now; the one-time code
+                                // is already on the clipboard from --clipboard.
+                                let _ = responder.write_all(b"\r");
+                                let _ = responder.flush();
+                                enter_sent = true;
+                            }
+                        }
                         if let Ok(mut guard) = output.lock() {
                             guard.push_str(&text);
                         }
@@ -180,6 +232,17 @@ pub fn spawn(program: &str, args: &[&str], waker: Waker) -> Result<AuthSession, 
 /// Non-macOS stub: no pty sessions here.
 #[cfg(not(target_os = "macos"))]
 pub fn spawn(_program: &str, _args: &[&str], _waker: Waker) -> Result<AuthSession, String> {
+    Err(crate::i18n::t("后端不支持此操作").to_string())
+}
+
+/// Non-macOS stub.
+#[cfg(not(target_os = "macos"))]
+pub fn spawn_with(
+    _program: &str,
+    _args: &[&str],
+    _waker: Waker,
+    _auto: bool,
+) -> Result<AuthSession, String> {
     Err(crate::i18n::t("后端不支持此操作").to_string())
 }
 
@@ -402,6 +465,29 @@ mod tests {
         assert_eq!(session.exit_code(), Some(0));
         assert!(woken.load(Ordering::Relaxed), "the waker was called");
         assert_eq!(session_status(&session), "授权完成");
+    }
+
+    /// Automatic mode answers gh's two prompts: the git-credentials
+    /// confirmation (Y) and the Enter-to-open-browser prompt.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn auto_mode_answers_the_github_login_prompts() {
+        let (waker, _) = waker_signal();
+        let session = spawn_with(
+            "/bin/sh",
+            &[
+                "-c",
+                "printf '? Authenticate Git with your GitHub credentials? (Y/n) '; read a; echo \"git:$a\"; printf 'Press Enter to open https://github.com/login/device in your browser... '; read b; echo \"opened\"",
+            ],
+            waker,
+            true,
+        )
+        .expect("spawn pty");
+        wait_until(|| session.finished());
+        let out = session.output();
+        assert!(out.contains("git:Y"), "{out:?}");
+        assert!(out.contains("opened"), "{out:?}");
+        assert_eq!(session.exit_code(), Some(0));
     }
 
     #[cfg(target_os = "macos")]

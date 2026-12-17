@@ -45,7 +45,9 @@ pub struct AccountsDialog {
     pub cred_notice: Option<String>,
     pub cred_notice_ok: bool,
     /// A CLI login request for app.update to spawn behind a pty.
-    pending_auth: Option<(String, Vec<String>)>,
+    pending_auth: Option<(String, Vec<String>, bool)>,
+    /// Whether the running session auto-opens the browser.
+    pub auth_auto: bool,
     /// A keychain change for app.update to apply.
     pending_credential: Option<crate::credentials::CredentialAction>,
     /// The running/ended embedded CLI session.
@@ -85,6 +87,7 @@ impl AccountsDialog {
             cred_notice: None,
             cred_notice_ok: true,
             pending_auth: None,
+            auth_auto: false,
             pending_credential: None,
             session: None,
             auth_label: String::new(),
@@ -180,11 +183,16 @@ impl AccountsDialog {
     }
 
     /// Queues the provider's CLI login to run in the embedded session.
+    /// GitHub is fully automatic: gh copies the one-time code to the
+    /// clipboard (--clipboard), answers its git-credential question Yes
+    /// and presses Enter so the browser opens by itself; the user only
+    /// authorizes the device in the browser and gh stores the token.
     pub fn request_login(&mut self, provider: &str) {
         self.cred_notice = None;
         match provider {
             "github" => {
                 self.auth_label = "gh auth login".to_string();
+                self.auth_auto = true;
                 self.pending_auth = Some((
                     "gh".to_string(),
                     vec![
@@ -195,19 +203,23 @@ impl AccountsDialog {
                         "--git-protocol".to_string(),
                         "https".to_string(),
                         "--web".to_string(),
+                        "--clipboard".to_string(),
                     ],
+                    true,
                 ));
             }
             "gitea" => {
                 self.auth_label = "tea login add".to_string();
-                self.pending_auth = Some(("tea".to_string(), vec!["login".into(), "add".into()]));
+                self.auth_auto = false;
+                self.pending_auth =
+                    Some(("tea".to_string(), vec!["login".into(), "add".into()], false));
             }
             _ => {}
         }
     }
 
     /// Takes the pending CLI login request for app.update to spawn.
-    pub fn take_pending_auth(&mut self) -> Option<(String, Vec<String>)> {
+    pub fn take_pending_auth(&mut self) -> Option<(String, Vec<String>, bool)> {
         self.pending_auth.take()
     }
 
@@ -296,6 +308,11 @@ impl AccountsDialog {
             if session.finished() {
                 self.session_settled = true;
                 self.needs_cred_check = true;
+                // A successful authorization closes the overlay by itself:
+                // the user is back on the form with the status refreshed.
+                if session.exit_code() == Some(0) {
+                    self.session = None;
+                }
             }
         }
     }
@@ -823,6 +840,15 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                                     dialog.session_input.clear();
                                 }
                             });
+                        if dialog.auth_auto {
+                            ui.row().w_fill().px(16).children(|ui| {
+                                ui.text(crate::i18n::t(
+                                    "已在浏览器打开授权页面；设备码已复制到剪贴板，等待授权…",
+                                ))
+                                .text_size(11.0)
+                                .muted();
+                            });
+                        }
                         ui.row().w_fill().px(16).pb(10).children(|ui| {
                             ui.text(crate::auth_session::session_status(&session))
                                 .text_size(11.0)
@@ -1117,9 +1143,11 @@ mod auth_tests {
         }
 
         app.dialog.request_login("github");
-        let (program, args) = app.dialog.take_pending_auth().expect("login request");
+        let (program, args, auto) = app.dialog.take_pending_auth().expect("login request");
         assert_eq!(program, "gh");
-        assert!(args.iter().any(|a| a == "login"), "{args:?}");
+        assert!(auto, "GitHub login answers its prompts itself");
+        assert!(args.iter().any(|a| a == "--clipboard"), "{args:?}");
+        assert!(args.iter().any(|a| a == "--web"), "{args:?}");
         assert!(app.dialog.take_pending_auth().is_none(), "taken once");
     }
 

@@ -40,9 +40,14 @@ Kova repository: <https://github.com/legjs/kova>
   writes). The form has an **Authorization & credentials** section:
   - credential status probe for the account (gh login, tea login, GitLab
     keychain entry — read-only, never printing tokens);
-  - **embedded CLI login** for gh (`gh auth login --web …`) and tea
-    (`tea login add`) behind a pseudo-terminal shown inside the dialog
-    (output, input line, status);
+  - **embedded CLI login** for gh and tea behind a pseudo-terminal:
+    GitHub runs `gh auth login --web --clipboard --hostname github.com
+    --git-protocol https`, automatically answers gh's git-credentials and
+    "Press Enter to open…" prompts (and terminal cursor queries), so the
+    browser opens by itself with the one-time code on the clipboard; the
+    user only authorizes the device in the browser and gh stores the
+    token (the dialog shows progress and closes on success). Gitea runs
+    `tea login add` with an interactive input line;
   - **HTTP credentials** for http(s) GitLab/Gitea accounts: username and
     password saved to the macOS keychain through `git credential-osxkeychain`
     (stdin, never argv, never accounts.toml) and removable again.

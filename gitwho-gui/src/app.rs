@@ -276,9 +276,9 @@ impl App for GitwhoApp {
         // pending CLI login behind a pty, apply queued keychain actions,
         // and run the (fast, read-only) credential probe when asked.
         if self.accounts_dialog.open {
-            if let Some((program, args)) = self.accounts_dialog.take_pending_auth() {
+            if let Some((program, args, auto)) = self.accounts_dialog.take_pending_auth() {
                 let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-                match crate::auth_session::spawn(&program, &arg_refs, app.waker()) {
+                match crate::auth_session::spawn_with(&program, &arg_refs, app.waker(), auto) {
                     Ok(session) => {
                         self.accounts_dialog.session = Some(session);
                         self.accounts_dialog.session_settled = false;
