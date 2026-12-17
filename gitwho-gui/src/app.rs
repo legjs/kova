@@ -188,11 +188,19 @@ impl GitwhoApp {
     /// Takes saved settings from the dialog: appearance goes to the UI now,
     /// the editor settings are read by the preview every frame.
     fn apply_settings(&mut self, new: crate::settings::Settings, ui: Option<&mut Ui<'_>>) {
-        let resolved = crate::i18n::effective_language(new.language);
-        let language_changed = resolved != crate::i18n::current();
+        // Only a changed preference touches the process-wide language: an
+        // unrelated settings save must not reset the interface language
+        // (or, in tests, switch it to the host's system locale).
+        let preference_changed = self.settings.language != new.language;
+        let resolved = if preference_changed {
+            Some(crate::i18n::effective_language(new.language))
+        } else {
+            None
+        };
+        let language_changed = resolved.is_some_and(|lang| lang != crate::i18n::current());
         self.settings = new;
         if language_changed {
-            crate::i18n::set_language(resolved);
+            crate::i18n::set_language(resolved.expect("checked above"));
             // The menu bar's titles are built when the item is created:
             // drop it so the next update builds it in the new language.
             self.status = None;
