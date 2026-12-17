@@ -1083,7 +1083,7 @@ pub fn render(
             // choice. The active icon keeps the outlined treatment so the
             // chosen view is visible before anything is read.
             ui.column().w(TREE_WIDTH).h_fill().gap(6).children(|ui| {
-                ui.row().w_fill().gap(2).items_center().children(|ui| {
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
                     for (panel, label, icon) in [
                         (Panel::Files, "文件", IconName::Files),
                         (Panel::Search, "搜索", IconName::Search),

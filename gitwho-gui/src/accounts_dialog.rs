@@ -25,8 +25,12 @@ pub struct AccountsDialog {
     /// The new account's draft fields (used when `editing.is_none()`).
     draft: Form,
     /// Some(index) when editing the account at that index; None when
-    /// composing a new one.
+    /// composing a new one or when no form is open.
     editing: Option<usize>,
+    /// Whether the new-account form is open. The dialog opens on the list
+    /// alone: `＋ 新增账号` is what brings the blank form up (a form that
+    /// was already there made the button look dead).
+    adding: bool,
     /// The result of the last action, shown under the form.
     pub status: Option<String>,
 }
@@ -49,31 +53,41 @@ impl AccountsDialog {
             view: AccountsView::new(path),
             draft,
             editing: None,
+            adding: false,
             status: None,
         }
     }
 
-    /// Opens the dialog: the file is read again and the new-account form
-    /// is the starting state.
+    /// Opens the dialog: the file is read again and the list is shown on
+    /// its own; a form appears only when the user asks for one.
     pub fn open(&mut self, path: Option<&Path>) {
         self.open = true;
         self.status = None;
-        self.begin_new();
+        self.editing = None;
+        self.adding = false;
+        self.draft = Form {
+            provider: "github".to_string(),
+            ..Form::default()
+        };
         let _ = self.view.reload(path);
     }
 
-    /// Starts composing a new account.
+    /// Starts composing a new account: the blank form comes up under the
+    /// list.
     pub fn begin_new(&mut self) {
+        self.adding = true;
         self.editing = None;
         self.draft = Form {
             provider: "github".to_string(),
             ..Form::default()
         };
+        self.status = None;
     }
 
     /// Starts editing the account at `index`.
     pub fn begin_edit(&mut self, index: usize) {
         if let Some(row) = self.view.state.accounts.get(index).cloned() {
+            self.adding = false;
             self.editing = Some(index);
             // Fill AccountsView's own form (it is the one save() reads).
             let _ = self.view.select(index);
@@ -139,7 +153,12 @@ impl AccountsDialog {
             }
         }
         let _ = self.view.reload(Some(path));
-        self.begin_new();
+        self.editing = None;
+        self.adding = false;
+        self.draft = Form {
+            provider: "github".to_string(),
+            ..Form::default()
+        };
         self.status = Some("已保存，运行 gitwho sync 生效".to_string());
         Ok(())
     }
@@ -158,6 +177,7 @@ impl AccountsDialog {
         }
         let _ = self.view.reload(Some(path));
         self.editing = None;
+        self.adding = false;
         self.status = Some("已删除，运行 gitwho sync 生效".to_string());
         Ok(())
     }
@@ -266,8 +286,16 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                     });
                     ui.row().w_fill().h(1.0).bg(theme.border);
 
-                    // The form (existing account or new draft).
+                    // The form (existing account or new draft); closed,
+                    // the space says how to open one.
+                    let show_form = dialog.adding || dialog.editing.is_some();
                     ui.scroll().w_fill().h_fill().px(16).py(10).children(|ui| {
+                        if !show_form {
+                            ui.text("点击「＋ 新增账号」新建账号，或点「编辑」修改已有账号")
+                                .muted()
+                                .text_sm();
+                            return;
+                        }
                         let title = match dialog.editing {
                             Some(index) => dialog
                                 .view
@@ -278,61 +306,64 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                                 .unwrap_or_else(|| "编辑账号".to_string()),
                             None => "新增账号".to_string(),
                         };
-                        ui.text(title).muted().text_sm();
                         let form = dialog.form_mut();
                         let label = |ui: &mut Ui<'_>, text: &str| {
                             ui.text(text).muted().text_sm().w(80.0);
                         };
-                        ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            label(ui, "名称");
-                            ui.text_input(&mut form.name).small().w_fill();
-                        });
-                        ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            label(ui, "提供方");
-                            let options: Vec<(String, &str)> = crate::accounts_view::PROVIDERS
-                                .iter()
-                                .map(|(v, l)| (v.to_string(), *l))
-                                .collect();
-                            ui.combobox(&mut form.provider, &options).w(180.0);
-                        });
-                        if form.provider != "github" {
+                        ui.column().w_fill().gap(10).children(|ui| {
+                            ui.text(title).muted().text_sm();
                             ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                label(ui, "服务器");
-                                ui.text_input(&mut form.url)
-                                    .placeholder("https://git.example.com")
+                                label(ui, "名称");
+                                ui.text_input(&mut form.name).small().w_fill();
+                            });
+                            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                label(ui, "提供方");
+                                let options: Vec<(String, &str)> = crate::accounts_view::PROVIDERS
+                                    .iter()
+                                    .map(|(v, l)| (v.to_string(), *l))
+                                    .collect();
+                                ui.combobox(&mut form.provider, &options).w(180.0);
+                            });
+                            if form.provider != "github" {
+                                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                    label(ui, "服务器");
+                                    ui.text_input(&mut form.url)
+                                        .placeholder("https://git.example.com")
+                                        .small()
+                                        .w_fill();
+                                });
+                            } else {
+                                form.url.clear();
+                            }
+                            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                label(ui, "登录名");
+                                ui.text_input(&mut form.login).small().w_fill();
+                            });
+                            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                label(ui, "邮箱");
+                                ui.text_input(&mut form.email).small().w_fill();
+                            });
+                            ui.row().w_fill().gap(8).items_start().children(|ui| {
+                                ui.text("匹配规则").muted().text_sm().w(80.0);
+                                ui.text_input(&mut form.matches)
+                                    .placeholder("github.com/org/**")
                                     .small()
+                                    .multiline(3)
                                     .w_fill();
                             });
-                        } else {
-                            form.url.clear();
-                        }
-                        ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            label(ui, "登录名");
-                            ui.text_input(&mut form.login).small().w_fill();
-                        });
-                        ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            label(ui, "邮箱");
-                            ui.text_input(&mut form.email).small().w_fill();
-                        });
-                        ui.row().w_fill().gap(8).items_start().children(|ui| {
-                            ui.text("匹配规则").muted().text_sm().w(80.0);
-                            ui.text_input(&mut form.matches)
-                                .placeholder("github.com/org/**")
-                                .small()
-                                .multiline(3)
-                                .w_fill();
-                        });
-                        ui.row().w_fill().gap(8).items_start().children(|ui| {
-                            ui.text("目录前缀").muted().text_sm().w(80.0);
-                            ui.text_input(&mut form.paths)
-                                .placeholder("~/workspace")
-                                .small()
-                                .multiline(2)
-                                .w_fill();
+                            ui.row().w_fill().gap(8).items_start().children(|ui| {
+                                ui.text("目录前缀").muted().text_sm().w(80.0);
+                                ui.text_input(&mut form.paths)
+                                    .placeholder("~/workspace")
+                                    .small()
+                                    .multiline(2)
+                                    .w_fill();
+                            });
                         });
                     });
 
-                    // Actions.
+                    // Actions: save/cancel while a form is open, and the
+                    // last outcome whenever there is one.
                     ui.row().w_fill().h(1.0).bg(theme.border);
                     ui.row()
                         .w_fill()
@@ -341,11 +372,13 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                         .gap(8)
                         .items_center()
                         .children(|ui| {
-                            if ui.button("保存").primary().clicked() {
-                                let _ = dialog.save(path);
-                            }
-                            if ui.button("取消").ghost().clicked() {
-                                dialog.open = false;
+                            if show_form {
+                                if ui.button("保存").primary().clicked() {
+                                    let _ = dialog.save(path);
+                                }
+                                if ui.button("取消").ghost().clicked() {
+                                    dialog.open = false;
+                                }
                             }
                             if let Some(status) = &dialog.status {
                                 ui.text(status.clone()).muted().text_sm().truncate();
@@ -452,11 +485,68 @@ mod tests {
             .filter_map(|(_, n)| n.value().or(n.label()))
             .collect::<Vec<_>>()
             .join(" | ");
-        for expected in ["管理账号", "Acme", "保存"] {
+        for expected in ["管理账号", "Acme", "点击「＋ 新增账号」"] {
             assert!(
                 text.contains(expected),
                 "the dialog must show {expected}: {text}"
             );
         }
+        assert!(
+            !text.contains("提供方"),
+            "the form stays closed until asked for: {text}"
+        );
+    }
+
+    /// Clicking ＋ 新增账号 opens the blank form; its provider picker
+    /// offers every provider the library supports.
+    #[test]
+    fn clicking_add_account_opens_the_form() {
+        let (_dir, path) = temp_file();
+        let mut dialog = AccountsDialog::new(Some(&path));
+        dialog.open(Some(&path));
+        let mut ctx = Context::new(crate::theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("o");
+        let mut app = Host {
+            dialog,
+            path: Some(path),
+        };
+        ctx.frame(&mut target, &mut app);
+        let bounds = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("＋ 新增账号") || n.value() == Some("＋ 新增账号"))
+            .and_then(|(_, n)| n.bounds())
+            .expect("the add button is on screen");
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+
+        assert!(app.dialog.adding, "the add button must open the new form");
+        assert_eq!(app.dialog.editing, None);
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| n.value().or(n.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        for expected in ["新增账号", "名称", "提供方", "保存"] {
+            assert!(
+                text.contains(expected),
+                "the opened form must show {expected}: {text}"
+            );
+        }
+        let providers: Vec<&str> = crate::accounts_view::PROVIDERS
+            .iter()
+            .map(|(value, _)| *value)
+            .collect();
+        assert_eq!(providers, vec!["github", "gitea", "gitlab"]);
     }
 }
