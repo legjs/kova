@@ -622,6 +622,38 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                     if refresh.clicked() {
                         repos_view::refresh(&mut app.repos, app.path.as_deref());
                     }
+                    // The theme switch: one icon cycling 跟随系统 → 浅色 →
+                    // 深色, the same three choices as the menu bar and the
+                    // settings page; the glyph shows the current mode.
+                    let (theme_icon, theme_name) = match app.appearance {
+                        Appearance::System => (IconName::Contrast, "跟随系统"),
+                        Appearance::Light => (IconName::Sun, "浅色"),
+                        Appearance::Dark => (IconName::Moon, "深色"),
+                    };
+                    let theme_button = ui
+                        .button("切换主题")
+                        .icon(theme_icon)
+                        .icon_only()
+                        .ghost()
+                        .tooltip(format!("切换主题（当前：{theme_name}）"))
+                        .response();
+                    app.inspector
+                        .add("工具栏按钮", "切换主题", theme_button.rect());
+                    if theme_button.clicked() {
+                        let next = match app.appearance {
+                            Appearance::System => Appearance::Light,
+                            Appearance::Light => Appearance::Dark,
+                            Appearance::Dark => Appearance::System,
+                        };
+                        app.appearance = next;
+                        app.applied_appearance = Some(next);
+                        ui.set_appearance(next);
+                        app.settings.appearance = Some(next);
+                        if let Some(path) = crate::settings::Settings::path_for(app.path.as_deref())
+                        {
+                            let _ = app.settings.save(&path);
+                        }
+                    }
                     // The settings: the gear at the toolbar's right end, as
                     // the reference puts it in the window's corner.
                     let gear = ui
@@ -1265,6 +1297,42 @@ mod tests {
         assert_eq!(app.appearance(), Appearance::Light);
         assert_eq!(app.settings().editor.font_size, 16.0);
         assert_eq!(app.settings().editor.font_weight, 500);
+    }
+
+    /// The toolbar's theme icon cycles 跟随系统 → 浅色 → 深色 → 跟随系统,
+    /// applies the appearance to the UI and writes it to gui.toml.
+    #[test]
+    fn the_toolbar_theme_icon_cycles_and_persists() {
+        let (dir, path) = two_accounts();
+        let mut ctx = Context::new(theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::with_accounts_path(Some(path.clone()));
+        assert_eq!(app.appearance(), Appearance::System);
+        for expected in [Appearance::Light, Appearance::Dark, Appearance::System] {
+            ctx.frame(&mut target, &mut app);
+            let bounds = ctx
+                .accessibility()
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some("切换主题"))
+                .and_then(|(_, node)| node.bounds())
+                .expect("the theme button is on the toolbar");
+            let at = (
+                (bounds.x0 + bounds.x1) as f32 / 2.0,
+                (bounds.y0 + bounds.y1) as f32 / 2.0,
+            );
+            ctx.input.pointer = Some(at);
+            (ctx.input.pressed, ctx.input.down) = (true, true);
+            ctx.frame(&mut target, &mut app);
+            (ctx.input.released, ctx.input.down) = (true, false);
+            ctx.frame(&mut target, &mut app);
+            assert_eq!(app.appearance(), expected, "the icon cycles the appearance");
+            assert_eq!(
+                crate::settings::Settings::load(&dir.path().join("gui.toml")).appearance,
+                Some(expected),
+                "the chosen appearance is saved beside accounts.toml"
+            );
+        }
     }
 
     /// The toolbar's gear opens the settings dialog, and its rail offers

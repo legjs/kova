@@ -51,9 +51,8 @@ struct Cache {
     lines: HashMap<(bool, String, usize), StyledLine>,
 }
 
-/// winc's light syntax palette as a syntect theme: the token colours of
-/// winc's 「晴空」 (its `LIGHT_TOKENS.syntax`), mapped onto TextMate scopes
-/// the way winc's own token kinds map.
+/// A syntax palette as a syntect theme, mapped onto TextMate scopes the
+/// way an editor's token kinds map.
 struct Palette {
     text: u32,
     keyword: u32,
@@ -66,17 +65,20 @@ struct Palette {
     property: u32,
 }
 
-/// winc 「晴空」 (LIGHT_TOKENS.syntax, palettes.rs).
+/// The light theme: GitHub Light's palette -- ink grey text, red
+/// keywords, navy strings, blue numbers/properties, purple functions,
+/// orange-brown types, grey italic comments. The previous winc 晴空
+/// colours (pure blue keywords, green strings) read harsh on white.
 const LIGHT_PALETTE: Palette = Palette {
-    text: 0x080808,
-    keyword: 0x0033b3,
-    builtin: 0x871094,
-    string: 0x057414,
-    number: 0x1750eb,
-    comment: 0x767676,
-    function: 0x00627a,
-    decorator: 0x736207,
-    property: 0x871094,
+    text: 0x24292f,
+    keyword: 0xcf222e,
+    builtin: 0x953800,
+    string: 0x0a3069,
+    number: 0x0550ae,
+    comment: 0x6e7781,
+    function: 0x8250df,
+    decorator: 0x953800,
+    property: 0x0550ae,
 };
 
 /// winc 「墨蓝」 (DARK_TOKENS.syntax, palettes.rs).
@@ -178,10 +180,9 @@ fn cache() -> &'static Mutex<Cache> {
     CACHE.get_or_init(|| {
         Mutex::new(Cache {
             syntaxes: two_face::syntax::extra_newlines(),
-            // winc's two syntax palettes (「晴空」 light, 「墨蓝」 dark),
-            // the syntax colours of the editor this app is compared
-            // against (R8).
-            light: winc_theme(&LIGHT_PALETTE, "winc-light", 0xffffff),
+            // Two palettes: GitHub Light on white paper, and winc's
+            // 「墨蓝」 dark tokens on its card ground.
+            light: winc_theme(&LIGHT_PALETTE, "kova-light", 0xffffff),
             dark: winc_theme(&DARK_PALETTE, "winc-dark", 0x181a1e),
             lines: HashMap::new(),
         })
@@ -396,7 +397,7 @@ mod tests {
 
     /// The dark theme paints with winc's dark syntax colours and is not
     /// confused with the light one (separate caches): a keyword is
-    /// CF8E6D on dark against 0033B3 on light.
+    /// CF8E6D on dark against CF222E on light.
     #[test]
     fn the_dark_theme_has_its_own_colours() {
         let lines = vec!["def main():".to_string()];
@@ -424,6 +425,34 @@ mod tests {
                 .map(|(_, c)| (c.r, c.g, c.b))
                 .collect::<Vec<_>>(),
             "the two themes must not share the cached colours"
+        );
+    }
+
+    /// The light theme paints with the GitHub Light palette: a Python
+    /// keyword comes out red (CF222E), a string navy (0A3069), and text
+    /// ink-grey (24292F) -- not the old pure-blue/green 晴空 colours.
+    #[test]
+    fn the_light_theme_uses_the_github_light_palette() {
+        let lines = vec!["def main():".to_string(), "    return \"hi\"".to_string()];
+        let first = line_for(false, "l.py", 0, &lines).expect("line 0");
+        let keyword = cpui::Color::hex(0xcf222e);
+        assert!(
+            first.runs.iter().any(|(_, colour)| *colour == keyword),
+            "light keywords are CF222E: {:?}",
+            first.runs
+        );
+        let second = line_for(false, "l.py", 1, &lines).expect("line 1");
+        let string = cpui::Color::hex(0x0a3069);
+        assert!(
+            second.runs.iter().any(|(_, colour)| *colour == string),
+            "light strings are 0A3069: {:?}",
+            second.runs
+        );
+        let text = cpui::Color::hex(0x24292f);
+        assert!(
+            first.runs.iter().any(|(_, colour)| *colour == text)
+                || second.runs.iter().any(|(_, colour)| *colour == text),
+            "body text is ink-grey 24292F"
         );
     }
 
@@ -483,13 +512,8 @@ mod newline_tests {
             "def main():".to_string(),
         ];
         let styled = line("doc.py", 4, &lines).expect("highlighted");
-        // winc 「晴空」's keyword colour.
-        let keyword = Color {
-            r: 0x00 as f32 / 255.0,
-            g: 0x33 as f32 / 255.0,
-            b: 0xb3 as f32 / 255.0,
-            a: 1.0,
-        };
+        // The light theme's keyword colour (GitHub Light red CF222E).
+        let keyword = Color::hex(0xcf222e);
         assert!(
             styled.runs.iter().any(|(_, colour)| *colour == keyword),
             "def after the docstring must be keyword-coloured: {:?}",

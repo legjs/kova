@@ -343,6 +343,17 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                                 label(ui, "邮箱");
                                 ui.text_input(&mut form.email).small().w_fill();
                             });
+                            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                label(ui, "SSH 私钥");
+                                ui.text_input(&mut form.ssh_key)
+                                    .placeholder("~/.ssh/id_ed25519")
+                                    .small()
+                                    .w_fill();
+                            });
+                            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                label(ui, "git 姓名");
+                                ui.text_input(&mut form.git_name).small().w_fill();
+                            });
                             ui.row().w_fill().gap(8).items_start().children(|ui| {
                                 ui.text("匹配规则").muted().text_sm().w(80.0);
                                 ui.text_input(&mut form.matches)
@@ -359,6 +370,11 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                                     .multiline(2)
                                     .w_fill();
                             });
+                            // Where credentials and their scopes live:
+                            // kova stores none of them (R10).
+                            ui.text("凭据与权限由各平台管理：GitHub 用 gh auth login --scopes …，Gitea 用 tea login add，GitLab 用系统钥匙串")
+                                .muted()
+                                .text_size(11.0);
                         });
                     });
 
@@ -537,7 +553,15 @@ mod tests {
             .filter_map(|(_, n)| n.value().or(n.label()))
             .collect::<Vec<_>>()
             .join(" | ");
-        for expected in ["新增账号", "名称", "提供方", "保存"] {
+        for expected in [
+            "新增账号",
+            "名称",
+            "提供方",
+            "SSH 私钥",
+            "git 姓名",
+            "gh auth login",
+            "保存",
+        ] {
             assert!(
                 text.contains(expected),
                 "the opened form must show {expected}: {text}"

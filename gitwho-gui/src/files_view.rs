@@ -112,6 +112,17 @@ fn push_diff_cell(
     .line_height(line_height);
 }
 
+/// The minimap's viewport slider: a translucent white veil on the dark
+/// paper, a clearly visible blue-grey veil on the light one (at 6% black
+/// it disappeared on white paper).
+fn minimap_slider_color(dark: bool) -> cpui::Color {
+    if dark {
+        cpui::Color::hex(0xffffff).alpha(0.14)
+    } else {
+        cpui::Color::hex(0x3a6fd8).alpha(0.20)
+    }
+}
+
 /// Dragging the minimap: the pointer's vertical fraction `frac` says where
 /// the viewport's centre should land in the document; returns the main
 /// scroll offset for it, clamped to the scrollable range.
@@ -1082,31 +1093,41 @@ pub fn render(
             // history (the commit list below). The right pane follows the
             // choice. The active icon keeps the outlined treatment so the
             // chosen view is visible before anything is read.
-            ui.column().w(TREE_WIDTH).h_fill().gap(6).children(|ui| {
-                ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    for (panel, label, icon) in [
-                        (Panel::Files, "文件", IconName::Files),
-                        (Panel::Search, "搜索", IconName::Search),
-                        (Panel::History, "历史", IconName::History),
-                    ] {
-                        let button = ui.button(label).icon(icon).icon_only().tooltip(label);
-                        let button = if view.panel == panel {
-                            button.outline()
-                        } else {
-                            button.ghost()
-                        };
-                        if button.clicked() {
-                            view.panel = panel;
-                        }
+            ui.column()
+                .w(TREE_WIDTH)
+                .h_fill()
+                .pt(6)
+                .gap(6)
+                .children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .h(32.0)
+                        .gap(8)
+                        .items_center()
+                        .children(|ui| {
+                            for (panel, label, icon) in [
+                                (Panel::Files, "文件", IconName::Files),
+                                (Panel::Search, "搜索", IconName::Search),
+                                (Panel::History, "历史", IconName::History),
+                            ] {
+                                let button = ui.button(label).icon(icon).icon_only().tooltip(label);
+                                let button = if view.panel == panel {
+                                    button.outline()
+                                } else {
+                                    button.ghost()
+                                };
+                                if button.clicked() {
+                                    view.panel = panel;
+                                }
+                            }
+                            ui.spacer();
+                        });
+                    match view.panel {
+                        Panel::Files => render_file_tree(ui, view, &repo, inspector),
+                        Panel::Search => render_search_panel(ui, view, &repo, inspector),
+                        Panel::History => render_history_panel(ui, view, &repo, inspector),
                     }
-                    ui.spacer();
                 });
-                match view.panel {
-                    Panel::Files => render_file_tree(ui, view, &repo, inspector),
-                    Panel::Search => render_search_panel(ui, view, &repo, inspector),
-                    Panel::History => render_history_panel(ui, view, &repo, inspector),
-                }
-            });
 
             // The tab bar over the pane, as an editor has: one tab per
             // open file, the active one marked -- the tree and the tabs
@@ -1518,11 +1539,7 @@ fn render_minimap(
     let scroll = ui.scroll_offset(pane);
     let paper = crate::highlight::background(dark);
     let fallback_ink = crate::theme::gutter_ink(dark);
-    let slider = if dark {
-        cpui::Color::hex(0xffffff).alpha(0.10)
-    } else {
-        cpui::Color::hex(0x000000).alpha(0.06)
-    };
+    let slider = minimap_slider_color(dark);
     let lines: Vec<String> = shown.to_vec();
     let file_name = file_name.to_string();
     ui.column()
@@ -2728,5 +2745,19 @@ mod editor_settings_tests {
         assert_eq!(super::minimap_target_scroll(0.5, 1000.0, 200.0), 400.0);
         // A document that fits does not scroll.
         assert_eq!(super::minimap_target_scroll(0.5, 100.0, 200.0), 0.0);
+    }
+
+    /// The minimap's slider is visible in both themes; the light one is
+    /// no longer a 6% black that vanished on paper.
+    #[test]
+    fn the_minimap_slider_is_visible_in_both_themes() {
+        let light = super::minimap_slider_color(false);
+        let dark = super::minimap_slider_color(true);
+        assert!(
+            light.a >= 0.15,
+            "the light slider must be visible: {light:?}"
+        );
+        assert!(dark.a >= 0.12, "the dark slider must be visible: {dark:?}");
+        assert_ne!(light, cpui::Color::hex(0x3a6fd8));
     }
 }
