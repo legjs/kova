@@ -23,7 +23,7 @@ pub struct AccountsDialog {
     /// account being edited (when `editing.is_some()`).
     view: AccountsView,
     /// The new account's draft fields (used when `editing.is_none()`).
-    draft: Form,
+    pub(crate) draft: Form,
     /// Some(index) when editing the account at that index; None when
     /// composing a new one or when no form is open.
     editing: Option<usize>,
@@ -37,6 +37,13 @@ pub struct AccountsDialog {
     pub cred_status: Option<crate::credentials::CredentialStatus>,
     /// Whether the credential probe must run on the next update tick.
     pub needs_cred_check: bool,
+    /// Whether a background credential probe is running.
+    pub cred_checking: bool,
+    /// The (provider, url, login) the last status was checked for.
+    cred_key: Option<(String, Option<String>, String)>,
+    /// Whether save/delete changed accounts.toml (the app reloads its own
+    /// account list).
+    accounts_changed: bool,
     /// Username/password for HTTP keychain credentials (memory only).
     pub http_user: String,
     pub http_secret: String,
@@ -84,6 +91,9 @@ impl AccountsDialog {
             status: None,
             cred_status: None,
             needs_cred_check: false,
+            cred_checking: false,
+            cred_key: None,
+            accounts_changed: false,
             http_user: String::new(),
             http_secret: String::new(),
             http_notice: None,
@@ -166,15 +176,45 @@ impl AccountsDialog {
         )
     }
 
-    /// Runs the credential probe for the current form (the app calls this
-    /// when `needs_cred_check` is set).
+    /// Runs the credential probe for the current form synchronously
+    /// (tests and simple callers); the app uses begin/apply on a thread.
     pub fn sync_credentials(&mut self, run: &dyn crate::credentials::CommandRun) {
-        let (provider, url, login) = self.credential_form();
-        if login.is_empty() {
+        let Some(key) = self.begin_credential_check() else {
+            return;
+        };
+        let result = crate::credentials::check(&key.0, key.1.as_deref(), &key.2, run);
+        self.apply_credential_result(key, result);
+    }
+
+    /// Prepares a probe for the current form: returns the (provider, url,
+    /// login) key to check, or `None` when the login is empty.
+    pub fn begin_credential_check(&mut self) -> Option<(String, Option<String>, String)> {
+        let key = self.credential_form();
+        if key.2.is_empty() {
             self.cred_status = None;
+            self.cred_checking = false;
+            self.cred_key = None;
+            return None;
+        }
+        self.cred_checking = true;
+        Some(key)
+    }
+
+    /// Applies a probe's outcome; a stale result (the form changed while
+    /// it ran) is dropped and a fresh check is requested.
+    pub fn apply_credential_result(
+        &mut self,
+        key: (String, Option<String>, String),
+        result: Result<crate::credentials::CredentialStatus, String>,
+    ) {
+        if self.credential_form() != key {
+            self.cred_checking = false;
+            self.needs_cred_check = true;
             return;
         }
-        match crate::credentials::check(&provider, url.as_deref(), &login, run) {
+        self.cred_checking = false;
+        self.cred_key = Some(key);
+        match result {
             Ok(status) => self.cred_status = Some(status),
             Err(error) => {
                 self.cred_status = Some(crate::credentials::CredentialStatus {
@@ -186,6 +226,11 @@ impl AccountsDialog {
                 })
             }
         }
+    }
+
+    /// Whether save/delete changed the accounts file (taken once).
+    pub fn take_accounts_changed(&mut self) -> bool {
+        std::mem::take(&mut self.accounts_changed)
     }
 
     /// Queues the provider's CLI login to run in the embedded session.
@@ -422,6 +467,7 @@ impl AccountsDialog {
             ..Form::default()
         };
         self.status = Some(crate::i18n::t("已保存，运行 gitwho sync 生效").to_string());
+        self.accounts_changed = true;
         Ok(())
     }
 
@@ -441,6 +487,7 @@ impl AccountsDialog {
         self.editing = None;
         self.adding = false;
         self.status = Some(crate::i18n::t("已删除，运行 gitwho sync 生效").to_string());
+        self.accounts_changed = true;
         Ok(())
     }
 }
@@ -576,22 +623,28 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                             // succeeds, so the form need not be filled in
                             // before the authorization button can be used.
                             ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                let (label, color) = match &dialog.cred_status {
-                                    Some(status) if status.authorized => {
-                                        (crate::i18n::t("已授权"), theme.success)
+                                let (label, color) = if dialog.cred_checking {
+                                    (crate::i18n::t("检查中…"), theme.muted_foreground)
+                                } else {
+                                    match &dialog.cred_status {
+                                        Some(status) if status.authorized => {
+                                            (crate::i18n::t("已授权"), theme.success)
+                                        }
+                                        Some(_) => (crate::i18n::t("未授权"), theme.warning),
+                                        None => (
+                                            crate::i18n::t("检查凭据状态"),
+                                            theme.muted_foreground,
+                                        ),
                                     }
-                                    Some(_) => (crate::i18n::t("未授权"), theme.warning),
-                                    None => (
-                                        crate::i18n::t("检查凭据状态"),
-                                        theme.muted_foreground,
-                                    ),
                                 };
                                 ui.text(label).text_sm().text_color(color);
-                                if let Some(status) = &dialog.cred_status {
-                                    ui.text(status.detail.clone())
-                                        .muted()
-                                        .text_size(11.0)
-                                        .truncate();
+                                if !dialog.cred_checking {
+                                    if let Some(status) = &dialog.cred_status {
+                                        ui.text(status.detail.clone())
+                                            .muted()
+                                            .text_size(11.0)
+                                            .truncate();
+                                    }
                                 }
                                 ui.spacer();
                                 if ui
@@ -1262,6 +1315,42 @@ mod auth_tests {
     }
 
     #[test]
+    fn a_credential_check_can_run_off_thread_and_ignores_stale_results() {
+        let mut dialog = AccountsDialog::new(None);
+        dialog.open(None);
+        dialog.begin_new();
+        dialog.draft.login = "acme-user".to_string();
+        let key = dialog.begin_credential_check().expect("a key to check");
+        assert!(dialog.cred_checking);
+        // The form changes before the probe answers: the stale answer is
+        // dropped and a fresh check is requested.
+        dialog.draft.login = "other-user".to_string();
+        dialog.apply_credential_result(
+            key,
+            Ok(crate::credentials::CredentialStatus {
+                authorized: true,
+                detail: "stale".to_string(),
+            }),
+        );
+        assert!(dialog.cred_status.is_none(), "stale result dropped");
+        assert!(dialog.needs_cred_check, "a fresh check is asked for");
+        // The right answer lands.
+        let key = dialog.begin_credential_check().expect("key");
+        dialog.apply_credential_result(
+            key,
+            Ok(crate::credentials::CredentialStatus {
+                authorized: true,
+                detail: "ok".to_string(),
+            }),
+        );
+        assert!(!dialog.cred_checking);
+        assert_eq!(
+            dialog.cred_status.as_ref().map(|s| s.detail.as_str()),
+            Some("ok")
+        );
+    }
+
+    #[test]
     fn http_credentials_are_stored_and_cleared_through_the_keychain() {
         let mut dialog = AccountsDialog::new(None);
         dialog.open(None);
@@ -1358,5 +1447,60 @@ mod auth_tests {
         if let Some(session) = &app.dialog.session {
             session.kill();
         }
+    }
+}
+
+#[cfg(test)]
+mod gitlab_save_tests {
+    use super::*;
+    use cpui::{App, Context, Offscreen, Ui};
+
+    struct Host {
+        dialog: AccountsDialog,
+        path: std::path::PathBuf,
+    }
+    impl App for Host {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            show(ui, &mut self.dialog, Some(&self.path));
+        }
+    }
+
+    #[test]
+    fn saving_a_new_gitlab_account_lists_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("accounts.toml");
+        std::fs::write(&path, "[defaults]\naccount = \"Acme\"\n\n[[accounts]]\nname = \"Acme\"\nprovider = \"github\"\nlogin = \"acme-user\"\nemail = \"acme@example.com\"\nmatch = [\"github.com/acme/**\"]\n").unwrap();
+        let mut dialog = AccountsDialog::new(Some(&path));
+        dialog.open(Some(&path));
+        dialog.begin_new();
+        dialog.draft.name = "LocalGitLab".to_string();
+        dialog.draft.provider = "gitlab".to_string();
+        dialog.draft.url = "http://192.168.13.168".to_string();
+        dialog.draft.login = "acme-gl".to_string();
+        dialog.draft.email = "acme@example.net".to_string();
+        dialog.draft.matches = "192.168.13.168/**".to_string();
+        dialog.save(Some(&path)).expect("save gitlab account");
+        assert!(
+            dialog.take_accounts_changed(),
+            "the app is told to reload its list"
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        eprintln!("FILE:\n{text}");
+        let mut app = Host { dialog, path };
+        let mut ctx = Context::new(crate::theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).unwrap();
+        ctx.frame(&mut target, &mut app);
+        let screen = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| n.value().or(n.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        eprintln!("SCREEN: {screen}");
+        assert!(
+            screen.contains("LocalGitLab"),
+            "the new account must be listed"
+        );
     }
 }

@@ -23,6 +23,14 @@ use crate::repos_view::{self, ReposView};
 use crate::theme;
 use crate::widgets;
 
+/// The (provider, url, login) key a credential probe was asked for.
+type CredentialKey = (String, Option<String>, String);
+/// One background credential probe outcome: its key and result.
+type CredentialProbe = (
+    CredentialKey,
+    Result<crate::credentials::CredentialStatus, String>,
+);
+
 /// The app's state.
 ///
 /// Everything the interface shows is derived from this, so a frame can be
@@ -47,6 +55,8 @@ pub struct GitwhoApp {
     inspector: crate::inspector::Inspector,
     /// The account management dialog, opened from the account menu.
     accounts_dialog: crate::accounts_dialog::AccountsDialog,
+    /// A background credential probe's outcome: its key and result.
+    accounts_cred_rx: Option<std::sync::mpsc::Receiver<CredentialProbe>>,
     /// Where the accounts file is, if there is one.
     path: Option<PathBuf>,
     /// Whether the avatar fetch has been asked for (once per run).
@@ -115,6 +125,7 @@ impl Default for GitwhoApp {
             settings_dialog: crate::settings_dialog::SettingsDialog::default(),
             inspector: crate::inspector::Inspector::new(),
             accounts_dialog: crate::accounts_dialog::AccountsDialog::new(None),
+            accounts_cred_rx: None,
         }
     }
 }
@@ -138,6 +149,7 @@ impl GitwhoApp {
             waker: None,
             inspector: crate::inspector::Inspector::new(),
             accounts_dialog: crate::accounts_dialog::AccountsDialog::new(path.as_deref()),
+            accounts_cred_rx: None,
             path,
             avatars_asked: false,
             avatars_taken: false,
@@ -171,6 +183,17 @@ impl GitwhoApp {
             }
             StatusAction::Settings => Some(AppRequest::OpenSettings),
             StatusAction::Quit => Some(AppRequest::Quit),
+        }
+    }
+
+    /// The account dialog saved or deleted an account: reload the app's
+    /// own account list (the sidebar switcher) from disk so the new account
+    /// appears immediately.
+    pub(crate) fn reload_accounts_after_dialog(&mut self) {
+        if let Some(path) = self.path.clone() {
+            if self.accounts.reload(Some(&path)).is_err() {
+                self.accounts = AccountsView::new(Some(&path));
+            }
         }
     }
 
@@ -308,11 +331,35 @@ impl App for GitwhoApp {
                     }
                 }
             }
+            if let Some(receiver) = &self.accounts_cred_rx {
+                if let Ok((key, result)) = receiver.try_recv() {
+                    self.accounts_cred_rx = None;
+                    self.accounts_dialog.apply_credential_result(key, result);
+                }
+            }
             if self.accounts_dialog.needs_cred_check {
                 self.accounts_dialog.needs_cred_check = false;
-                self.accounts_dialog
-                    .sync_credentials(&crate::credentials::ProcessRun);
+                if let Some(key) = self.accounts_dialog.begin_credential_check() {
+                    let (sender, receiver) = std::sync::mpsc::channel();
+                    self.accounts_cred_rx = Some(receiver);
+                    let waker = app.waker();
+                    std::thread::spawn(move || {
+                        let result = crate::credentials::check(
+                            &key.0,
+                            key.1.as_deref(),
+                            &key.2,
+                            &crate::credentials::ProcessRun,
+                        );
+                        let _ = sender.send((key, result));
+                        waker.wake();
+                    });
+                }
             }
+        } else {
+            self.accounts_cred_rx = None;
+        }
+        if self.accounts_dialog.take_accounts_changed() {
+            self.reload_accounts_after_dialog();
         }
         // Update check: a result that landed shows as a popup; a
         // request starts the check on a thread of its own (the request
@@ -353,6 +400,7 @@ impl App for GitwhoApp {
             self.files.open(&repo);
             self.repos.remember(&repo_full_name(&repo));
         }
+        repos_view::poll_refresh(&mut self.repos);
         // The avatars, once per run: the account at the foot is the first
         // thing the eye finds, and a faceless first minute is a first
         // minute the tool did not try (R8). Asked for on a thread of its
@@ -744,7 +792,11 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                         refresh.rect(),
                     );
                     if refresh.clicked() {
-                        repos_view::refresh(&mut app.repos, app.path.as_deref());
+                        if let Some(waker) = app.waker.clone() {
+                            repos_view::begin_refresh(&mut app.repos, app.path.as_deref(), waker);
+                        } else {
+                            repos_view::refresh(&mut app.repos, app.path.as_deref());
+                        }
                     }
                     // The theme switch: one icon cycling 跟随系统 → 浅色 →
                     // 深色, the same three choices as the menu bar and the
@@ -1075,7 +1127,11 @@ fn render_account(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                 }
                 if item.clicked() {
                     app.repos.selected = Some(account.name.clone());
-                    repos_view::refresh(&mut app.repos, app.path.as_deref());
+                    if let Some(waker) = app.waker.clone() {
+                        repos_view::begin_refresh(&mut app.repos, app.path.as_deref(), waker);
+                    } else {
+                        repos_view::refresh(&mut app.repos, app.path.as_deref());
+                    }
                 }
             }
             ui.menu_separator();
@@ -1521,6 +1577,35 @@ mod tests {
                 "the chosen appearance is saved beside accounts.toml"
             );
         }
+    }
+
+    /// Saving a new account in the dialog reloads the app's own account
+    /// list, so the sidebar switcher shows it immediately.
+    #[test]
+    fn reloading_accounts_after_the_dialog_shows_the_new_account() {
+        let (_dir, path) = two_accounts();
+        let mut app = GitwhoApp::with_accounts_path(Some(path.clone()));
+        app.accounts_dialog.open(Some(&path));
+        app.accounts_dialog.begin_new();
+        app.accounts_dialog.draft.name = "LocalGitLab".to_string();
+        app.accounts_dialog.draft.provider = "gitlab".to_string();
+        app.accounts_dialog.draft.url = "http://192.168.13.168".to_string();
+        app.accounts_dialog.draft.login = "acme-gl".to_string();
+        app.accounts_dialog.draft.email = "acme@example.net".to_string();
+        app.accounts_dialog.draft.matches = "192.168.13.168/**".to_string();
+        app.accounts_dialog
+            .save(Some(&path))
+            .expect("save the gitlab account");
+        assert!(app.accounts_dialog.take_accounts_changed());
+        app.reload_accounts_after_dialog();
+        assert!(
+            app.accounts
+                .state
+                .accounts
+                .iter()
+                .any(|row| row.name == "LocalGitLab"),
+            "the sidebar's account list must show the new account"
+        );
     }
 
     /// The toolbar's gear opens the settings dialog, and its rail offers

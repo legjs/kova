@@ -91,6 +91,19 @@ pub struct ReposView {
     /// shows when nothing is open. Kept to a handful, because "recent" is
     /// a short list or it is not recent.
     pub recent: Vec<String>,
+    /// Whether a background refresh is running (the list shows a loading
+    /// state instead of freezing the frame).
+    pub refreshing: bool,
+    /// The running refresh's outcome arrives here; the waker wakes `update`.
+    refresh_rx: Option<std::sync::mpsc::Receiver<RefreshOutcome>>,
+}
+
+/// What a background refresh produced: fresh avatars, the listing (or its
+/// failure) and a cache-save error if any.
+struct RefreshOutcome {
+    avatars: Vec<(String, cpui::Bitmap)>,
+    state: Result<ReposState, String>,
+    cache_error: Option<String>,
 }
 
 /// The visibility filter of the cards.
@@ -224,7 +237,15 @@ pub fn render(
     let mut opened = None;
 
     ui.column().w_fill().h_fill().gap(14).children(|ui| {
-        render_toolbar(ui, view, config_file);
+        render_toolbar(ui, view, config_file, waker);
+        if view.refreshing {
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                ui.button(crate::i18n::t("正在刷新仓库列表…"))
+                    .loading(true)
+                    .small()
+                    .ghost();
+            });
+        }
 
         // The accounts that could not be listed are said above the list.
         // A panel that showed only the ones that worked would look like the
@@ -251,7 +272,12 @@ pub fn render(
 /// The panel's name is in the head above; the head's 刷新 is the same
 /// action as the one here, and both call [`refresh`] -- the action lives
 /// once (R8).
-fn render_toolbar(ui: &mut Ui<'_>, view: &mut ReposView, config_file: Option<&Path>) {
+fn render_toolbar(
+    ui: &mut Ui<'_>,
+    view: &mut ReposView,
+    config_file: Option<&Path>,
+    waker: Option<&cpui::Waker>,
+) {
     // The compact toolbar: one row of controls on the panel's ground, no
     // card of its own. The account pills, the search, the filters and the
     // toggles are all one question -- "what am I looking at?" -- and one
@@ -321,7 +347,7 @@ fn render_toolbar(ui: &mut Ui<'_>, view: &mut ReposView, config_file: Option<&Pa
                 .small()
                 .clicked()
             {
-                refresh(view, config_file);
+                request_refresh(view, config_file, waker);
             }
         });
 
@@ -453,6 +479,95 @@ pub fn refresh(view: &mut ReposView, config_file: Option<&Path>) {
             }
         }
         Err(message) => view.error = Some(message),
+    }
+}
+
+/// Starts the refresh on a thread of its own: the listing shells out to
+/// `gh`/`tea` and fetches avatars, which froze the frame when done inline
+/// (the "点击刷新卡死" bug). The frame shows [`ReposView::refreshing`] and
+/// `update` polls the result through [`poll_refresh`].
+pub fn begin_refresh(view: &mut ReposView, config_file: Option<&Path>, waker: cpui::Waker) {
+    if view.refreshing {
+        return;
+    }
+    view.error = None;
+    view.refreshing = true;
+    let config_path = config_file.map(Path::to_path_buf);
+    let selected = view.selected.clone();
+    let local = view.show_local;
+    let have_avatars: Vec<String> = view.avatars.keys().cloned().collect();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    view.refresh_rx = Some(receiver);
+    std::thread::spawn(move || {
+        let runner = gitwho::sources::ProcessRunner::unshimmed();
+        let mut avatars = Vec::new();
+        if let Some(path) = &config_path {
+            if let Ok(config) = gitwho::config::Config::load(path) {
+                for account in &config.accounts {
+                    if !have_avatars.contains(&account.name) {
+                        if let Some(avatar) = model::fetch_avatar(&account.login, &runner) {
+                            avatars.push((account.name.clone(), avatar));
+                        }
+                    }
+                }
+            }
+        }
+        let state = run_listing(config_path.as_deref(), selected.as_deref(), local);
+        let cache_error = match (&state, &config_path) {
+            (Ok(state), Some(path)) => path
+                .parent()
+                .map(|dir| dir.join("repos.cache"))
+                .and_then(|cache| crate::repos_cache::save(&cache, state).err()),
+            _ => None,
+        };
+        let _ = sender.send(RefreshOutcome {
+            avatars,
+            state,
+            cache_error,
+        });
+        waker.wake();
+    });
+}
+
+/// Applies a finished background refresh, if one landed.
+pub fn poll_refresh(view: &mut ReposView) {
+    let outcome = match view
+        .refresh_rx
+        .as_ref()
+        .and_then(|receiver| receiver.try_recv().ok())
+    {
+        Some(outcome) => outcome,
+        None => return,
+    };
+    view.refresh_rx = None;
+    view.refreshing = false;
+    for (name, avatar) in outcome.avatars {
+        view.avatars.insert(name, avatar);
+    }
+    match outcome.state {
+        Ok(state) => {
+            if view
+                .selected
+                .as_ref()
+                .is_some_and(|name| !state.groups.iter().any(|g| &g.account == name))
+            {
+                view.selected = None;
+            }
+            view.state = state;
+            if let Some(message) = outcome.cache_error {
+                view.error = Some(message);
+            }
+        }
+        Err(message) => view.error = Some(message),
+    }
+}
+
+/// Refreshes from a button: background when a waker is available (the app),
+/// synchronously in tests without one.
+fn request_refresh(view: &mut ReposView, config_file: Option<&Path>, waker: Option<&cpui::Waker>) {
+    match waker {
+        Some(waker) => begin_refresh(view, config_file, waker.clone()),
+        None => refresh(view, config_file),
     }
 }
 
@@ -1670,5 +1785,62 @@ mod tests {
             archived: false,
             local_path: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod async_refresh_tests {
+    use super::*;
+    use cpui::{App, Context, Offscreen, Ui};
+
+    struct Host {
+        view: ReposView,
+    }
+    impl App for Host {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let _ = render(ui, &mut self.view, None, None);
+        }
+    }
+
+    /// A refresh starts on a thread, the view is marked refreshing at once
+    /// (so the frame can show a loading state), and the outcome lands
+    /// through poll_refresh.
+    #[test]
+    fn refresh_runs_in_the_background_with_a_loading_state() {
+        let mut view = ReposView::default();
+        let waker = cpui::Waker::new(|| {});
+        begin_refresh(&mut view, None, waker);
+        assert!(
+            view.refreshing,
+            "refreshing flag set before the worker runs"
+        );
+
+        // The loading state is on screen while the worker runs.
+        let mut app = Host { view };
+        let mut ctx = Context::new(cpui::Theme::light());
+        let mut target = Offscreen::new(900.0, 600.0, 1.0).expect("offscreen");
+        ctx.frame(&mut target, &mut app);
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| n.value().or(n.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains("正在刷新仓库列表…"),
+            "the loading state must be visible: {text}"
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while app.view.refreshing && std::time::Instant::now() < deadline {
+            poll_refresh(&mut app.view);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!app.view.refreshing, "the worker finishes");
+        assert!(
+            app.view.error.is_some(),
+            "no config file is reported as an error, not silence"
+        );
     }
 }

@@ -322,6 +322,7 @@ pub(crate) fn translated(lang: Lang, zh: &'static str) -> &'static str {
         "界面语言" => ("Interface language", "介面語言"),
         "界面显示语言；CLI 输出为英文" => ("Interface language; CLI output stays English", "介面顯示語言；CLI 輸出為英文"),
         "确定" => ("OK", "確定"),
+        "正在刷新仓库列表…" => ("Refreshing repositories…", "正在重新整理倉庫清單…"),
         "折叠代码" => ("Fold code", "摺疊程式碼"),
         "授权与凭据" => ("Authorization & credentials", "授權與憑證"),
         "已授权" => ("Authorized", "已授權"),
