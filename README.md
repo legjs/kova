@@ -46,7 +46,11 @@ Kova repository: <https://github.com/legjs/kova>
     "Press Enter to open…" prompts (and terminal cursor queries), so the
     browser opens by itself with the one-time code on the clipboard; the
     user only authorizes the device in the browser and gh stores the
-    token (the dialog shows progress and closes on success). Gitea runs
+    token (the dialog shows progress and closes on success); the form then
+    fills itself from `gh api user` — login, email and git name when
+    empty, the account name and a `github.com/<login>/**` match pattern —
+    so authorization can be the first step on a blank New-account form.
+    Gitea runs
     `tea login add` with an interactive input line;
   - **HTTP credentials** for http(s) GitLab/Gitea accounts: username and
     password saved to the macOS keychain through `git credential-osxkeychain`

@@ -126,6 +126,46 @@ pub fn split_url(url: &str) -> Option<(String, String)> {
     Some((scheme.to_string(), host.to_string()))
 }
 
+/// The account details GitHub returns for the authorized user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GithubIdentity {
+    pub login: String,
+    pub email: Option<String>,
+    pub name: Option<String>,
+}
+
+/// Reads `login`, `email` and `name` from `gh api user`'s JSON.
+pub fn parse_github_identity(body: &str) -> Result<GithubIdentity, String> {
+    let value: serde_json::Value = serde_json::from_str(body).map_err(|error| error.to_string())?;
+    let text = |key: &str| -> Option<String> {
+        value
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let login =
+        text("login").ok_or_else(|| crate::i18n::t("更新源返回的数据无法解析").to_string())?;
+    Ok(GithubIdentity {
+        login,
+        email: text("email"),
+        name: text("name"),
+    })
+}
+
+/// Asks `gh` who was just authorized (`gh api user`).
+pub fn github_identity(run: &dyn CommandRun) -> Result<GithubIdentity, String> {
+    let args = ["api", "user", "--hostname", "github.com"];
+    match run.run("gh", &args)? {
+        None => Err(crate::i18n::t("未找到 {}，请先安装")
+            .to_string()
+            .replace("{}", "gh")),
+        Some(captured) if !captured.success => Err(captured.stderr.trim().to_string()),
+        Some(captured) => parse_github_identity(&captured.stdout),
+    }
+}
+
 /// Checks whether `login` has a usable credential for `provider`.
 pub fn check(
     provider: &str,
@@ -512,5 +552,64 @@ mod tests {
         );
         assert_eq!(split_url("ftp://example.com"), None);
         assert_eq!(split_url("not a url"), None);
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    struct FakeIdentityRun {
+        reply: Option<Captured>,
+    }
+
+    impl CommandRun for FakeIdentityRun {
+        fn run(&self, _program: &str, _args: &[&str]) -> Result<Option<Captured>, String> {
+            Ok(self.reply.as_ref().map(|c| Captured {
+                success: c.success,
+                stdout: c.stdout.clone(),
+                stderr: c.stderr.clone(),
+            }))
+        }
+        fn run_input(
+            &self,
+            _program: &str,
+            _args: &[&str],
+            _input: &str,
+        ) -> Result<Option<Captured>, String> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn the_github_identity_reads_login_email_and_name_from_gh_api_user() {
+        let body = r#"{"login":"acme-user","email":"acme@example.com","name":"Acme User","id":1}"#;
+        let identity = parse_github_identity(body).expect("identity");
+        assert_eq!(identity.login, "acme-user");
+        assert_eq!(identity.email.as_deref(), Some("acme@example.com"));
+        assert_eq!(identity.name.as_deref(), Some("Acme User"));
+
+        // A private email comes back as JSON null: leave it empty rather
+        // than inventing an address.
+        let private = parse_github_identity(r#"{"login":"acme-user","email":null,"name":null}"#)
+            .expect("identity");
+        assert_eq!(private.login, "acme-user");
+        assert_eq!(private.email, None);
+        assert_eq!(private.name, None);
+        assert!(parse_github_identity(r#"{"email":"a@b.c"}"#).is_err());
+    }
+
+    #[test]
+    fn a_gh_api_user_request_is_used_for_the_identity() {
+        let body = r#"{"login":"acme-user","email":"acme@example.com","name":"Acme"}"#;
+        let run = FakeIdentityRun {
+            reply: Some(Captured {
+                success: true,
+                stdout: body.to_string(),
+                stderr: String::new(),
+            }),
+        };
+        let identity = github_identity(&run).expect("identity");
+        assert_eq!(identity.login, "acme-user");
     }
 }

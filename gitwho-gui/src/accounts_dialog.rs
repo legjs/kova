@@ -40,8 +40,10 @@ pub struct AccountsDialog {
     /// Username/password for HTTP keychain credentials (memory only).
     pub http_user: String,
     pub http_secret: String,
-    /// Outcome of the last keychain action, shown under the credential
-    /// section.
+    /// Outcome of the last keychain action, shown under the HTTP section.
+    pub http_notice: Option<String>,
+    pub http_notice_ok: bool,
+    /// Outcome of the authorization/identity fetch, shown at the top.
     pub cred_notice: Option<String>,
     pub cred_notice_ok: bool,
     /// A CLI login request for app.update to spawn behind a pty.
@@ -84,6 +86,8 @@ impl AccountsDialog {
             needs_cred_check: false,
             http_user: String::new(),
             http_secret: String::new(),
+            http_notice: None,
+            http_notice_ok: true,
             cred_notice: None,
             cred_notice_ok: true,
             pending_auth: None,
@@ -128,6 +132,8 @@ impl AccountsDialog {
         self.cred_status = None;
         self.cred_notice = None;
         self.cred_notice_ok = true;
+        self.http_notice = None;
+        self.http_notice_ok = true;
         self.http_secret.clear();
         self.needs_cred_check = true;
     }
@@ -227,8 +233,8 @@ impl AccountsDialog {
     pub fn queue_http_action(&mut self, store: bool) {
         let (_, url, login) = self.credential_form();
         let Some((scheme, host)) = url.as_deref().and_then(crate::credentials::split_url) else {
-            self.cred_notice = Some(crate::i18n::t("服务器地址无效").to_string());
-            self.cred_notice_ok = false;
+            self.http_notice = Some(crate::i18n::t("服务器地址无效").to_string());
+            self.http_notice_ok = false;
             return;
         };
         let username = if self.http_user.trim().is_empty() {
@@ -237,14 +243,14 @@ impl AccountsDialog {
             self.http_user.trim().to_string()
         };
         if username.is_empty() {
-            self.cred_notice = Some(crate::i18n::t("用户名不能为空").to_string());
-            self.cred_notice_ok = false;
+            self.http_notice = Some(crate::i18n::t("用户名不能为空").to_string());
+            self.http_notice_ok = false;
             return;
         }
         let action = if store {
             if self.http_secret.is_empty() {
-                self.cred_notice = Some(crate::i18n::t("密码不能为空").to_string());
-                self.cred_notice_ok = false;
+                self.http_notice = Some(crate::i18n::t("密码不能为空").to_string());
+                self.http_notice_ok = false;
                 return;
             }
             crate::credentials::CredentialAction::Store {
@@ -277,13 +283,13 @@ impl AccountsDialog {
         let storing = matches!(action, crate::credentials::CredentialAction::Store { .. });
         match crate::credentials::apply_keychain(&action, run) {
             Ok(()) => {
-                self.cred_notice = Some(if storing {
+                self.http_notice = Some(if storing {
                     self.http_secret.clear();
                     crate::i18n::t("凭据已保存到钥匙串").to_string()
                 } else {
                     crate::i18n::t("已清除钥匙串凭据").to_string()
                 });
-                self.cred_notice_ok = true;
+                self.http_notice_ok = true;
             }
             Err(error) => {
                 let template = if storing {
@@ -291,30 +297,61 @@ impl AccountsDialog {
                 } else {
                     crate::i18n::t("清除凭据失败：{}")
                 };
-                self.cred_notice = Some(crate::i18n::fill(template, &[crate::i18n::arg(&error)]));
-                self.cred_notice_ok = false;
+                self.http_notice = Some(crate::i18n::fill(template, &[crate::i18n::arg(&error)]));
+                self.http_notice_ok = false;
             }
         }
         self.needs_cred_check = true;
     }
 
     /// Marks a finished auth session once so the credential probe runs
-    /// again.
-    pub fn poll_auth_finished(&mut self) {
+    /// again; returns true exactly once when it finished successfully.
+    /// A successful authorization closes the overlay by itself.
+    pub fn poll_auth_finished(&mut self) -> bool {
         if self.session_settled {
-            return;
+            return false;
         }
         if let Some(session) = &self.session {
             if session.finished() {
                 self.session_settled = true;
                 self.needs_cred_check = true;
-                // A successful authorization closes the overlay by itself:
-                // the user is back on the form with the status refreshed.
                 if session.exit_code() == Some(0) {
                     self.session = None;
+                    return true;
                 }
             }
         }
+        false
+    }
+
+    /// Fills the form from what GitHub answered after the browser
+    /// authorization: login, email/git name when empty, account name and
+    /// a default match pattern.
+    pub fn apply_github_identity(&mut self, identity: crate::credentials::GithubIdentity) {
+        let form = self.form_mut();
+        form.login = identity.login.clone();
+        if form.email.trim().is_empty() {
+            if let Some(email) = identity.email {
+                form.email = email;
+            }
+        }
+        if form.git_name.trim().is_empty() {
+            if let Some(name) = identity.name {
+                form.git_name = name;
+            }
+        }
+        if form.name.trim().is_empty() {
+            form.name = identity.login.clone();
+        }
+        if form.provider == "github" && form.matches.trim().is_empty() {
+            form.matches = format!("github.com/{}/**", identity.login);
+        }
+        self.cred_notice = Some(crate::i18n::fill(
+            crate::i18n::t("已授权 GitHub：{}，请确认后保存"),
+            &[crate::i18n::arg(&identity.login)],
+        ));
+        self.cred_notice_ok = true;
+        self.needs_cred_check = true;
     }
 
     /// The form currently on screen: the existing account's form or the
@@ -532,12 +569,85 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                             None => crate::i18n::t("新增账号").to_string(),
                         };
                         ui.column().w_fill().gap(10).children(|ui| {
+                            ui.text(title).muted().text_sm();
+                            ui.text(crate::i18n::t("授权与凭据")).font_semibold().text_sm();
+                            // Authorize first: GitHub/Gitea login opens the
+                            // browser and fills the account details when it
+                            // succeeds, so the form need not be filled in
+                            // before the authorization button can be used.
+                            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                let (label, color) = match &dialog.cred_status {
+                                    Some(status) if status.authorized => {
+                                        (crate::i18n::t("已授权"), theme.success)
+                                    }
+                                    Some(_) => (crate::i18n::t("未授权"), theme.warning),
+                                    None => (
+                                        crate::i18n::t("检查凭据状态"),
+                                        theme.muted_foreground,
+                                    ),
+                                };
+                                ui.text(label).text_sm().text_color(color);
+                                if let Some(status) = &dialog.cred_status {
+                                    ui.text(status.detail.clone())
+                                        .muted()
+                                        .text_size(11.0)
+                                        .truncate();
+                                }
+                                ui.spacer();
+                                if ui
+                                    .button(crate::i18n::t("重新检查"))
+                                    .small()
+                                    .ghost()
+                                    .clicked()
+                                {
+                                    dialog.cred_notice = None;
+                                    dialog.needs_cred_check = true;
+                                }
+                            });
+                            let (auth_provider, _, auth_login) = dialog.credential_form();
+                            match auth_provider.as_str() {
+                                "github" | "gitea" => {
+                                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                        let label = if auth_provider == "github" {
+                                            crate::i18n::t("登录 GitHub（gh）")
+                                        } else {
+                                            crate::i18n::t("登录 Gitea（tea）")
+                                        };
+                                        if ui.button(label).small().primary().clicked() {
+                                            dialog.request_login(&auth_provider);
+                                        }
+                                        if auth_login.is_empty() {
+                                            ui.text(crate::i18n::t(
+                                                "点击授权后将自动填写登录名和邮箱",
+                                            ))
+                                            .muted()
+                                            .text_size(11.0);
+                                        }
+                                    });
+                                }
+                                "gitlab" => {
+                                    ui.text(crate::i18n::t(
+                                        "GitLab：请在下方填写服务器地址并保存 HTTP 凭据",
+                                    ))
+                                    .muted()
+                                    .text_size(11.0);
+                                }
+                                _ => {}
+                            }
+                            if let Some(notice) = &dialog.cred_notice {
+                                let color = if dialog.cred_notice_ok {
+                                    theme.success
+                                } else {
+                                    theme.danger
+                                };
+                                ui.text(notice.clone()).text_size(11.0).text_color(color);
+                            }
+                            ui.row().w_fill().h(1.0).bg(theme.border);
                             {
                             let form = dialog.form_mut();
                             let label = |ui: &mut Ui<'_>, text: &str| {
                                 ui.text(text).muted().text_sm().w(80.0);
                             };
-                            ui.text(title).muted().text_sm();
                             ui.row().w_fill().gap(8).items_center().children(|ui| {
                                 label(ui, crate::i18n::t("名称"));
                                 ui.text_input(&mut form.name).small().w_fill();
@@ -602,67 +712,8 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                                 .muted()
                                 .text_size(11.0);
                             }
-                            // Authorization & HTTP credentials: status probe,
-                            // embedded CLI login, and keychain write/clear.
-                            ui.row().w_fill().h(1.0).bg(theme.border);
-                            ui.text(crate::i18n::t("授权与凭据")).font_semibold().text_sm();
+                            // HTTP credentials for the http(s) server.
                             let (provider, url, login) = dialog.credential_form();
-                            ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                let (label, color) = match &dialog.cred_status {
-                                    Some(status) if status.authorized => {
-                                        (crate::i18n::t("已授权"), theme.success)
-                                    }
-                                    Some(_) => (crate::i18n::t("未授权"), theme.warning),
-                                    None => (
-                                        crate::i18n::t("检查凭据状态"),
-                                        theme.muted_foreground,
-                                    ),
-                                };
-                                ui.text(label).text_sm().text_color(color);
-                                if let Some(status) = &dialog.cred_status {
-                                    ui.text(status.detail.clone())
-                                        .muted()
-                                        .text_size(11.0)
-                                        .truncate();
-                                }
-                                ui.spacer();
-                                if ui
-                                    .button(crate::i18n::t("重新检查"))
-                                    .small()
-                                    .ghost()
-                                    .clicked()
-                                {
-                                    dialog.cred_notice = None;
-                                    dialog.needs_cred_check = true;
-                                }
-                            });
-                            if login.is_empty() {
-                                ui.text(crate::i18n::t("先填写登录名和服务器地址"))
-                                    .muted()
-                                    .text_size(11.0);
-                            } else {
-                                match provider.as_str() {
-                                    "github"
-                                        if ui
-                                            .button(crate::i18n::t("登录 GitHub（gh）"))
-                                            .small()
-                                            .outline()
-                                            .clicked() =>
-                                    {
-                                        dialog.request_login("github");
-                                    }
-                                    "gitea"
-                                        if ui
-                                            .button(crate::i18n::t("登录 Gitea（tea）"))
-                                            .small()
-                                            .outline()
-                                            .clicked() =>
-                                    {
-                                        dialog.request_login("gitea");
-                                    }
-                                    _ => {}
-                                }
-                            }
                             if provider == "gitlab" || provider == "gitea" {
                                 if let Some((scheme, host)) =
                                     url.as_deref().and_then(crate::credentials::split_url)
@@ -720,8 +771,8 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                                     });
                                 }
                             }
-                            if let Some(notice) = &dialog.cred_notice {
-                                let color = if dialog.cred_notice_ok {
+                            if let Some(notice) = &dialog.http_notice {
+                                let color = if dialog.http_notice_ok {
                                     theme.success
                                 } else {
                                     theme.danger
@@ -1152,6 +1203,65 @@ mod auth_tests {
     }
 
     #[test]
+    fn authorization_is_offered_before_the_form_is_filled_and_fills_it() {
+        let mut dialog = AccountsDialog::new(None);
+        dialog.open(None);
+        dialog.begin_new();
+        assert!(dialog.draft.login.is_empty());
+        let mut app = Host { dialog, path: None };
+        let mut ctx = Context::new(crate::theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("offscreen");
+        ctx.frame(&mut target, &mut app);
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| n.value().or(n.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        for expected in ["登录 GitHub（gh）", "点击授权后将自动填写登录名和邮箱"]
+        {
+            assert!(
+                text.contains(expected),
+                "an empty form must offer {expected}: {text}"
+            );
+        }
+
+        // After the browser authorization, GitHub's answer fills the form.
+        app.dialog
+            .apply_github_identity(crate::credentials::GithubIdentity {
+                login: "acme-user".to_string(),
+                email: Some("acme@example.com".to_string()),
+                name: Some("Acme User".to_string()),
+            });
+        assert_eq!(app.dialog.draft.login, "acme-user");
+        assert_eq!(app.dialog.draft.email, "acme@example.com");
+        assert_eq!(app.dialog.draft.git_name, "Acme User");
+        assert_eq!(app.dialog.draft.name, "acme-user");
+        assert_eq!(app.dialog.draft.matches, "github.com/acme-user/**");
+        assert!(app.dialog.cred_notice_ok);
+        assert!(
+            app.dialog
+                .cred_notice
+                .as_deref()
+                .is_some_and(|n| n.contains("acme-user")),
+            "{:?}",
+            app.dialog.cred_notice
+        );
+        // Values already typed are kept; empty ones are filled.
+        app.dialog.draft.email = "typed@example.com".to_string();
+        app.dialog
+            .apply_github_identity(crate::credentials::GithubIdentity {
+                login: "acme-two".to_string(),
+                email: Some("other@example.com".to_string()),
+                name: None,
+            });
+        assert_eq!(app.dialog.draft.login, "acme-two");
+        assert_eq!(app.dialog.draft.email, "typed@example.com");
+        assert_eq!(app.dialog.draft.git_name, "Acme User");
+    }
+
+    #[test]
     fn http_credentials_are_stored_and_cleared_through_the_keychain() {
         let mut dialog = AccountsDialog::new(None);
         dialog.open(None);
@@ -1163,7 +1273,7 @@ mod auth_tests {
         // Empty password is refused before anything is queued.
         dialog.queue_http_action(true);
         assert!(dialog.take_pending_credential().is_none());
-        assert_eq!(dialog.cred_notice.as_deref(), Some("密码不能为空"));
+        assert_eq!(dialog.http_notice.as_deref(), Some("密码不能为空"));
 
         dialog.http_secret = "s3cret".to_string();
         dialog.queue_http_action(true);
@@ -1171,8 +1281,8 @@ mod auth_tests {
         assert!(matches!(action, CredentialAction::Store { .. }));
         let store_run = FakeRun::new().reply("git", &["credential-osxkeychain", "store"], true, "");
         dialog.apply_credential(action, &store_run);
-        assert!(dialog.cred_notice_ok);
-        assert_eq!(dialog.cred_notice.as_deref(), Some("凭据已保存到钥匙串"));
+        assert!(dialog.http_notice_ok);
+        assert_eq!(dialog.http_notice.as_deref(), Some("凭据已保存到钥匙串"));
         assert!(
             dialog.http_secret.is_empty(),
             "the password does not linger in the form"
@@ -1189,21 +1299,21 @@ mod auth_tests {
         assert!(matches!(action, CredentialAction::Erase { .. }));
         let erase_run = FakeRun::new().reply("git", &["credential-osxkeychain", "erase"], true, "");
         dialog.apply_credential(action, &erase_run);
-        assert_eq!(dialog.cred_notice.as_deref(), Some("已清除钥匙串凭据"));
+        assert_eq!(dialog.http_notice.as_deref(), Some("已清除钥匙串凭据"));
 
         // A failing helper reports the failure, not success.
         dialog.queue_http_action(false);
         let action = dialog.take_pending_credential().expect("erase queued");
         let failing = FakeRun::new().reply("git", &["credential-osxkeychain", "erase"], false, "");
         dialog.apply_credential(action, &failing);
-        assert!(!dialog.cred_notice_ok);
+        assert!(!dialog.http_notice_ok);
         assert!(
             dialog
-                .cred_notice
+                .http_notice
                 .as_deref()
                 .is_some_and(|n| n.starts_with("清除凭据失败")),
             "{:?}",
-            dialog.cred_notice
+            dialog.http_notice
         );
     }
 

@@ -293,7 +293,21 @@ impl App for GitwhoApp {
                 self.accounts_dialog
                     .apply_credential(action, &crate::credentials::ProcessRun);
             }
-            self.accounts_dialog.poll_auth_finished();
+            let authorized = self.accounts_dialog.poll_auth_finished();
+            if authorized && self.accounts_dialog.auth_auto {
+                // GitHub: ask who was just authorized and fill the form from
+                // the answer (login, email, git name, default match).
+                match crate::credentials::github_identity(&crate::credentials::ProcessRun) {
+                    Ok(identity) => self.accounts_dialog.apply_github_identity(identity),
+                    Err(error) => {
+                        self.accounts_dialog.cred_notice = Some(crate::i18n::fill(
+                            crate::i18n::t("获取 GitHub 账号信息失败：{}"),
+                            &[crate::i18n::arg(&error)],
+                        ));
+                        self.accounts_dialog.cred_notice_ok = false;
+                    }
+                }
+            }
             if self.accounts_dialog.needs_cred_check {
                 self.accounts_dialog.needs_cred_check = false;
                 self.accounts_dialog
