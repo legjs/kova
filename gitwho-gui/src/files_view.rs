@@ -1121,6 +1121,8 @@ pub fn render(
                     ui.row()
                         .w_fill()
                         .h(32.0)
+                        .pl(6)
+                        .pr(6)
                         .gap(8)
                         .items_center()
                         .children(|ui| {

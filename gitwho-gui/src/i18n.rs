@@ -68,6 +68,40 @@ impl Lang {
 static CURRENT: AtomicU8 = AtomicU8::new(LANG_INIT);
 const LANG_INIT: u8 = if cfg!(test) { 1 } else { 0 };
 
+/// The system's preferred interface language: the first Chinese locale
+/// maps to Simplified or Traditional Chinese, the first English locale to
+/// English, and anything unsupported falls back to English.
+pub fn language_from_locales(locales: &[String]) -> Lang {
+    for tag in locales {
+        let tag = tag.to_ascii_lowercase().replace('_', "-");
+        if tag.starts_with("zh") {
+            if tag.contains("tw")
+                || tag.contains("hk")
+                || tag.contains("mo")
+                || tag.contains("hant")
+            {
+                return Lang::ZhTw;
+            }
+            return Lang::ZhCn;
+        }
+        if tag.starts_with("en") {
+            return Lang::En;
+        }
+    }
+    Lang::En
+}
+
+/// The system's interface language, read from the OS locales.
+pub fn system_language() -> Lang {
+    language_from_locales(&cpui::preferred_languages())
+}
+
+/// The language the interface draws in for a saved preference: the
+/// explicit choice, or the system language when none is saved.
+pub fn effective_language(choice: Option<Lang>) -> Lang {
+    choice.unwrap_or_else(system_language)
+}
+
 /// The language the interface is drawn in.
 pub fn current() -> Lang {
     match CURRENT.load(Ordering::Relaxed) {
@@ -450,6 +484,31 @@ mod tests {
     #[test]
     fn a_missing_translation_falls_back_to_the_source_text() {
         assert_eq!(translated(Lang::En, "not in the table"), "not in the table");
+    }
+
+    #[test]
+    fn the_system_locale_picks_simplified_traditional_or_english() {
+        let tags = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            language_from_locales(&tags(&["zh-Hans-CN", "en-US"])),
+            Lang::ZhCn
+        );
+        assert_eq!(language_from_locales(&tags(&["zh-CN"])), Lang::ZhCn);
+        assert_eq!(language_from_locales(&tags(&["zh_CN"])), Lang::ZhCn);
+        assert_eq!(
+            language_from_locales(&tags(&["zh-Hant-TW", "en-US"])),
+            Lang::ZhTw
+        );
+        assert_eq!(language_from_locales(&tags(&["zh-HK"])), Lang::ZhTw);
+        assert_eq!(language_from_locales(&tags(&["en-GB"])), Lang::En);
+        // Unsupported locales fall back to English.
+        assert_eq!(language_from_locales(&tags(&["fr-FR", "de-DE"])), Lang::En);
+        assert_eq!(language_from_locales(&[]), Lang::En);
+        // A first unsupported locale does not stop a later Chinese one.
+        assert_eq!(
+            language_from_locales(&tags(&["fr-FR", "zh-TW"])),
+            Lang::ZhTw
+        );
     }
 
     #[test]

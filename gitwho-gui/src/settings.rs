@@ -48,9 +48,9 @@ impl Default for EditorSettings {
 pub struct Settings {
     /// The chosen appearance; `None` follows the system.
     pub appearance: Option<Appearance>,
-    /// The interface language: English by default (release builds);
-    /// 简体中文 / 繁體中文 by choice.
-    pub language: crate::i18n::Lang,
+    /// The saved interface language; `None` follows the system locale at
+    /// startup (the default), and an explicit choice overrides it.
+    pub language: Option<crate::i18n::Lang>,
     pub editor: EditorSettings,
 }
 
@@ -83,12 +83,10 @@ impl Settings {
         {
             settings.appearance = Some(appearance);
         }
-        if let Some(language) = document
-            .get("language")
-            .and_then(|item| item.as_str())
-            .and_then(crate::i18n::Lang::from_code)
-        {
-            settings.language = language;
+        if let Some(code) = document.get("language").and_then(|item| item.as_str()) {
+            if !code.eq_ignore_ascii_case("system") {
+                settings.language = crate::i18n::Lang::from_code(code);
+            }
         }
         if let Some(editor) = document.get("editor").and_then(|item| item.as_table_like()) {
             let mut out = EditorSettings::default();
@@ -156,7 +154,7 @@ impl Settings {
              tab_size = {}\n\
              line_numbers = {}\n\
              minimap = {}\n",
-            self.language.code(),
+            self.language.map(|lang| lang.code()).unwrap_or("system"),
             escape(&editor.font),
             number(editor.font_size),
             number(editor.line_height),
@@ -224,7 +222,7 @@ mod tests {
         let path = dir.path().join("gui.toml");
         let settings = Settings {
             appearance: Some(Appearance::Dark),
-            language: crate::i18n::Lang::ZhTw,
+            language: Some(crate::i18n::Lang::ZhTw),
             editor: EditorSettings {
                 font: "JetBrains Mono".to_string(),
                 font_size: 13.0,

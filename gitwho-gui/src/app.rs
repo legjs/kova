@@ -188,10 +188,11 @@ impl GitwhoApp {
     /// Takes saved settings from the dialog: appearance goes to the UI now,
     /// the editor settings are read by the preview every frame.
     fn apply_settings(&mut self, new: crate::settings::Settings, ui: Option<&mut Ui<'_>>) {
-        let language_changed = self.settings.language != new.language;
+        let resolved = crate::i18n::effective_language(new.language);
+        let language_changed = resolved != crate::i18n::current();
         self.settings = new;
         if language_changed {
-            crate::i18n::set_language(self.settings.language);
+            crate::i18n::set_language(resolved);
             // The menu bar's titles are built when the item is created:
             // drop it so the next update builds it in the new language.
             self.status = None;
@@ -1122,9 +1123,10 @@ fn main_options() -> Options {
 /// for the window back.
 pub fn run() -> Result<(), cpui::Error> {
     let app = GitwhoApp::with_accounts_path(accounts_path());
-    // The saved interface language applies from the first frame; with no
-    // gui.toml yet, the release default is English.
-    crate::i18n::set_language(app.settings.language);
+    // The saved language, or the system locale when none is saved: the
+    // interface follows the OS language at startup (Chinese locales get
+    // Chinese, everything else English).
+    crate::i18n::set_language(crate::i18n::effective_language(app.settings.language));
     cpui::run_in_background(main_options(), app)
 }
 
@@ -1329,7 +1331,7 @@ mod tests {
         let (dir, path) = two_accounts();
         let settings = crate::settings::Settings {
             appearance: Some(Appearance::Dark),
-            language: crate::i18n::Lang::En,
+            language: Some(crate::i18n::Lang::En),
             editor: crate::settings::EditorSettings {
                 font_size: 14.0,
                 line_numbers: false,

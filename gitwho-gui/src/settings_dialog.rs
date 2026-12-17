@@ -218,16 +218,48 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) {
                             .px(8)
                             .gap(2)
                             .children(|ui| {
+                                let dark = theme.is_dark();
                                 for category in Category::ALL {
                                     let selected = dialog.category == category;
-                                    let button =
-                                        ui.button(category.title()).icon(category.icon()).w_fill();
-                                    let button = if selected {
-                                        button.outline()
-                                    } else {
-                                        button.ghost()
-                                    };
-                                    if button.clicked() {
+                                    let (_, response) = ui
+                                        .row()
+                                        .w_fill()
+                                        .gap(8)
+                                        .items_center()
+                                        .px(8)
+                                        .py(6)
+                                        .rounded(theme.radius)
+                                        .bg(if selected {
+                                            theme.surface
+                                        } else {
+                                            cpui::Color::hex(0).alpha(0.0)
+                                        })
+                                        .hover(|s| {
+                                            if selected {
+                                                s
+                                            } else {
+                                                s.bg(crate::theme::hover_row(dark))
+                                            }
+                                        })
+                                        .children_with_response(|ui| {
+                                            let ink = if selected {
+                                                theme.foreground
+                                            } else {
+                                                theme.muted_foreground
+                                            };
+                                            let icon = category.icon();
+                                            ui.canvas(16.0, 16.0).pointer_events_none().paint(
+                                                move |p| {
+                                                    p.icon(
+                                                        icon,
+                                                        cpui::Rect::new(0.0, 0.0, 16.0, 16.0),
+                                                        ink,
+                                                    );
+                                                },
+                                            );
+                                            ui.text(category.title()).text_sm().text_color(ink);
+                                        });
+                                    if response.clicked() {
                                         dialog.category = category;
                                     }
                                 }
@@ -241,7 +273,7 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) {
                                 .gap(4)
                                 .children(|ui| match dialog.category {
                                     Category::General => {
-                                        general_page(ui);
+                                        dirty |= general_page(ui, dialog);
                                     }
                                     Category::Appearance => {
                                         dirty |= appearance_page(ui, dialog);
@@ -293,16 +325,29 @@ fn row(ui: &mut Ui<'_>, label: &str, help: &str, control: impl FnOnce(&mut Ui<'_
         });
 }
 
-fn general_page(ui: &mut Ui<'_>) {
+fn general_page(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) -> bool {
     let theme = ui.theme();
     ui.text(crate::i18n::t("通用")).font_semibold();
+    let before = dialog.settings.language;
     ui.column().w_fill().gap(2).children(|ui| {
         row(
             ui,
             crate::i18n::t("界面语言"),
             crate::i18n::t("界面显示语言；CLI 输出为英文"),
             |ui| {
-                ui.text(crate::i18n::t("中文")).muted().text_sm();
+                let mut language = dialog.settings.language;
+                ui.select(
+                    &mut language,
+                    &[
+                        (None, crate::i18n::t("跟随系统")),
+                        (Some(crate::i18n::Lang::En), "English"),
+                        (Some(crate::i18n::Lang::ZhCn), "简体中文"),
+                        (Some(crate::i18n::Lang::ZhTw), "繁體中文"),
+                    ],
+                );
+                if language != before {
+                    dialog.settings.language = language;
+                }
             },
         );
         row(
@@ -331,6 +376,7 @@ fn general_page(ui: &mut Ui<'_>) {
             },
         );
     });
+    dialog.settings.language != before
 }
 
 fn appearance_page(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) -> bool {
@@ -621,5 +667,96 @@ mod tests {
     fn the_categories_are_the_references_rail() {
         let titles: Vec<&str> = Category::ALL.iter().map(|c| c.title()).collect();
         assert_eq!(titles, vec!["通用", "外观", "编辑器", "关于"]);
+    }
+}
+
+#[cfg(test)]
+mod language_page_tests {
+    use super::*;
+    use cpui::{App, Context, Offscreen, Ui};
+
+    struct Host {
+        dialog: SettingsDialog,
+    }
+
+    impl App for Host {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            show(ui, &mut self.dialog);
+        }
+    }
+
+    /// The General page shows the interface-language picker: the saved
+    /// default follows the system locale, with English / 简体中文 / 繁體中文
+    /// as explicit choices.
+    #[test]
+    fn the_general_page_offers_the_language_picker() {
+        let mut dialog = SettingsDialog::default();
+        dialog.open_with(Settings::default(), None);
+        dialog.category = Category::General;
+        let mut app = Host { dialog };
+        let mut ctx = Context::new(crate::theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        ctx.frame(&mut target, &mut app);
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().or_else(|| node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        for expected in ["界面语言", "跟随系统"] {
+            assert!(
+                text.contains(expected),
+                "the General page must show {expected}: {text}"
+            );
+        }
+        assert_eq!(
+            app.dialog.settings.language, None,
+            "default follows the system"
+        );
+    }
+
+    /// Clicking the picker and choosing English persists the choice and
+    /// reports it to the app (take_changed).
+    #[test]
+    fn choosing_a_language_in_the_picker_saves_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("gui.toml");
+        let mut dialog = SettingsDialog::default();
+        dialog.open_with(Settings::default(), Some(path.clone()));
+        dialog.category = Category::General;
+        let mut app = Host { dialog };
+        let mut ctx = Context::new(crate::theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        ctx.frame(&mut target, &mut app);
+
+        let click = |ctx: &mut Context, target: &mut Offscreen, app: &mut Host, label: &str| {
+            let bounds = ctx
+                .accessibility()
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label) || node.value() == Some(label))
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("{label} is on screen"));
+            let at = (
+                (bounds.x0 + bounds.x1) as f32 / 2.0,
+                (bounds.y0 + bounds.y1) as f32 / 2.0,
+            );
+            ctx.input.pointer = Some(at);
+            (ctx.input.pressed, ctx.input.down) = (true, true);
+            ctx.frame(target, app);
+            (ctx.input.released, ctx.input.down) = (true, false);
+            ctx.frame(target, app);
+        };
+
+        click(&mut ctx, &mut target, &mut app, "跟随系统");
+        click(&mut ctx, &mut target, &mut app, "English");
+        let changed = app
+            .dialog
+            .take_changed()
+            .expect("the picker reports the change");
+        assert_eq!(changed.language, Some(crate::i18n::Lang::En));
+        let saved = Settings::load(&path);
+        assert_eq!(saved.language, Some(crate::i18n::Lang::En));
     }
 }
