@@ -25,14 +25,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Test
-        # build.rs marks GITHUB_REF=refs/tags/v<version> builds as release
-        # builds; the checkout tests assert a -dev version, so hide it from
-        # the test build (the release build below still sees the tag).
-        env:
-          GITHUB_REF: ""
-        run: |
-          cargo test --locked -p gitwho
-          cargo test --locked -p gitwho-gui
+        # The root CLI tests assert a checkout build carries a -dev version,
+        # which a tag push build deliberately does not (tests/version.rs);
+        # CI runs them on main. The GUI suite is independent of that and
+        # runs here on every tag.
+        run: cargo test --locked -p gitwho-gui
 
       - name: Build release binaries
         run: cargo build --release --locked -p gitwho -p gitwho-gui
