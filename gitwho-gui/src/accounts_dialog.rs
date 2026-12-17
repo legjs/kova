@@ -33,6 +33,29 @@ pub struct AccountsDialog {
     adding: bool,
     /// The result of the last action, shown under the form.
     pub status: Option<String>,
+    /// The credential probe's result for the form's current provider/login.
+    pub cred_status: Option<crate::credentials::CredentialStatus>,
+    /// Whether the credential probe must run on the next update tick.
+    pub needs_cred_check: bool,
+    /// Username/password for HTTP keychain credentials (memory only).
+    pub http_user: String,
+    pub http_secret: String,
+    /// Outcome of the last keychain action, shown under the credential
+    /// section.
+    pub cred_notice: Option<String>,
+    pub cred_notice_ok: bool,
+    /// A CLI login request for app.update to spawn behind a pty.
+    pending_auth: Option<(String, Vec<String>)>,
+    /// A keychain change for app.update to apply.
+    pending_credential: Option<crate::credentials::CredentialAction>,
+    /// The running/ended embedded CLI session.
+    pub session: Option<crate::auth_session::AuthSession>,
+    /// The label of the session being shown (e.g. `gh auth login`).
+    pub auth_label: String,
+    /// The dialog's input line for the session.
+    pub session_input: String,
+    /// Whether the finished session's re-check already ran.
+    pub session_settled: bool,
 }
 
 impl Default for AccountsDialog {
@@ -55,6 +78,18 @@ impl AccountsDialog {
             editing: None,
             adding: false,
             status: None,
+            cred_status: None,
+            needs_cred_check: false,
+            http_user: String::new(),
+            http_secret: String::new(),
+            cred_notice: None,
+            cred_notice_ok: true,
+            pending_auth: None,
+            pending_credential: None,
+            session: None,
+            auth_label: String::new(),
+            session_input: String::new(),
+            session_settled: false,
         }
     }
 
@@ -70,6 +105,7 @@ impl AccountsDialog {
             ..Form::default()
         };
         let _ = self.view.reload(path);
+        self.reset_credential_state();
     }
 
     /// Starts composing a new account: the blank form comes up under the
@@ -82,6 +118,15 @@ impl AccountsDialog {
             ..Form::default()
         };
         self.status = None;
+        self.reset_credential_state();
+    }
+
+    fn reset_credential_state(&mut self) {
+        self.cred_status = None;
+        self.cred_notice = None;
+        self.cred_notice_ok = true;
+        self.http_secret.clear();
+        self.needs_cred_check = true;
     }
 
     /// Starts editing the account at `index`.
@@ -92,6 +137,166 @@ impl AccountsDialog {
             // Fill AccountsView's own form (it is the one save() reads).
             let _ = self.view.select(index);
             let _ = row;
+            self.reset_credential_state();
+        }
+    }
+
+    /// The form's provider, url and login, as the credential probe sees
+    /// them.
+    fn credential_form(&self) -> (String, Option<String>, String) {
+        let form = if self.editing.is_some() {
+            &self.view.form
+        } else {
+            &self.draft
+        };
+        let url = form.url.trim();
+        (
+            form.provider.clone(),
+            (!url.is_empty()).then(|| url.to_string()),
+            form.login.trim().to_string(),
+        )
+    }
+
+    /// Runs the credential probe for the current form (the app calls this
+    /// when `needs_cred_check` is set).
+    pub fn sync_credentials(&mut self, run: &dyn crate::credentials::CommandRun) {
+        let (provider, url, login) = self.credential_form();
+        if login.is_empty() {
+            self.cred_status = None;
+            return;
+        }
+        match crate::credentials::check(&provider, url.as_deref(), &login, run) {
+            Ok(status) => self.cred_status = Some(status),
+            Err(error) => {
+                self.cred_status = Some(crate::credentials::CredentialStatus {
+                    authorized: false,
+                    detail: crate::i18n::fill(
+                        crate::i18n::t("读取凭据状态失败：{}"),
+                        &[crate::i18n::arg(&error)],
+                    ),
+                })
+            }
+        }
+    }
+
+    /// Queues the provider's CLI login to run in the embedded session.
+    pub fn request_login(&mut self, provider: &str) {
+        self.cred_notice = None;
+        match provider {
+            "github" => {
+                self.auth_label = "gh auth login".to_string();
+                self.pending_auth = Some((
+                    "gh".to_string(),
+                    vec![
+                        "auth".to_string(),
+                        "login".to_string(),
+                        "--hostname".to_string(),
+                        "github.com".to_string(),
+                        "--git-protocol".to_string(),
+                        "https".to_string(),
+                        "--web".to_string(),
+                    ],
+                ));
+            }
+            "gitea" => {
+                self.auth_label = "tea login add".to_string();
+                self.pending_auth = Some(("tea".to_string(), vec!["login".into(), "add".into()]));
+            }
+            _ => {}
+        }
+    }
+
+    /// Takes the pending CLI login request for app.update to spawn.
+    pub fn take_pending_auth(&mut self) -> Option<(String, Vec<String>)> {
+        self.pending_auth.take()
+    }
+
+    /// Validates the HTTP credential form and queues a keychain store/erase.
+    pub fn queue_http_action(&mut self, store: bool) {
+        let (_, url, login) = self.credential_form();
+        let Some((scheme, host)) = url.as_deref().and_then(crate::credentials::split_url) else {
+            self.cred_notice = Some(crate::i18n::t("服务器地址无效").to_string());
+            self.cred_notice_ok = false;
+            return;
+        };
+        let username = if self.http_user.trim().is_empty() {
+            login
+        } else {
+            self.http_user.trim().to_string()
+        };
+        if username.is_empty() {
+            self.cred_notice = Some(crate::i18n::t("用户名不能为空").to_string());
+            self.cred_notice_ok = false;
+            return;
+        }
+        let action = if store {
+            if self.http_secret.is_empty() {
+                self.cred_notice = Some(crate::i18n::t("密码不能为空").to_string());
+                self.cred_notice_ok = false;
+                return;
+            }
+            crate::credentials::CredentialAction::Store {
+                scheme,
+                host,
+                username,
+                secret: self.http_secret.clone(),
+            }
+        } else {
+            crate::credentials::CredentialAction::Erase {
+                scheme,
+                host,
+                username,
+            }
+        };
+        self.pending_credential = Some(action);
+    }
+
+    /// Takes the pending keychain action for app.update to apply.
+    pub fn take_pending_credential(&mut self) -> Option<crate::credentials::CredentialAction> {
+        self.pending_credential.take()
+    }
+
+    /// Applies a keychain action and records the outcome.
+    pub fn apply_credential(
+        &mut self,
+        action: crate::credentials::CredentialAction,
+        run: &dyn crate::credentials::CommandRun,
+    ) {
+        let storing = matches!(action, crate::credentials::CredentialAction::Store { .. });
+        match crate::credentials::apply_keychain(&action, run) {
+            Ok(()) => {
+                self.cred_notice = Some(if storing {
+                    self.http_secret.clear();
+                    crate::i18n::t("凭据已保存到钥匙串").to_string()
+                } else {
+                    crate::i18n::t("已清除钥匙串凭据").to_string()
+                });
+                self.cred_notice_ok = true;
+            }
+            Err(error) => {
+                let template = if storing {
+                    crate::i18n::t("保存凭据失败：{}")
+                } else {
+                    crate::i18n::t("清除凭据失败：{}")
+                };
+                self.cred_notice = Some(crate::i18n::fill(template, &[crate::i18n::arg(&error)]));
+                self.cred_notice_ok = false;
+            }
+        }
+        self.needs_cred_check = true;
+    }
+
+    /// Marks a finished auth session once so the credential probe runs
+    /// again.
+    pub fn poll_auth_finished(&mut self) {
+        if self.session_settled {
+            return;
+        }
+        if let Some(session) = &self.session {
+            if session.finished() {
+                self.session_settled = true;
+                self.needs_cred_check = true;
+            }
         }
     }
 
@@ -309,11 +514,12 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                                 .unwrap_or_else(|| crate::i18n::t("编辑账号").to_string()),
                             None => crate::i18n::t("新增账号").to_string(),
                         };
-                        let form = dialog.form_mut();
-                        let label = |ui: &mut Ui<'_>, text: &str| {
-                            ui.text(text).muted().text_sm().w(80.0);
-                        };
                         ui.column().w_fill().gap(10).children(|ui| {
+                            {
+                            let form = dialog.form_mut();
+                            let label = |ui: &mut Ui<'_>, text: &str| {
+                                ui.text(text).muted().text_sm().w(80.0);
+                            };
                             ui.text(title).muted().text_sm();
                             ui.row().w_fill().gap(8).items_center().children(|ui| {
                                 label(ui, crate::i18n::t("名称"));
@@ -378,6 +584,133 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                             ui.text(crate::i18n::t("凭据与权限由各平台管理：GitHub 用 gh auth login --scopes …，Gitea 用 tea login add，GitLab 用系统钥匙串"))
                                 .muted()
                                 .text_size(11.0);
+                            }
+                            // Authorization & HTTP credentials: status probe,
+                            // embedded CLI login, and keychain write/clear.
+                            ui.row().w_fill().h(1.0).bg(theme.border);
+                            ui.text(crate::i18n::t("授权与凭据")).font_semibold().text_sm();
+                            let (provider, url, login) = dialog.credential_form();
+                            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                let (label, color) = match &dialog.cred_status {
+                                    Some(status) if status.authorized => {
+                                        (crate::i18n::t("已授权"), theme.success)
+                                    }
+                                    Some(_) => (crate::i18n::t("未授权"), theme.warning),
+                                    None => (
+                                        crate::i18n::t("检查凭据状态"),
+                                        theme.muted_foreground,
+                                    ),
+                                };
+                                ui.text(label).text_sm().text_color(color);
+                                if let Some(status) = &dialog.cred_status {
+                                    ui.text(status.detail.clone())
+                                        .muted()
+                                        .text_size(11.0)
+                                        .truncate();
+                                }
+                                ui.spacer();
+                                if ui
+                                    .button(crate::i18n::t("重新检查"))
+                                    .small()
+                                    .ghost()
+                                    .clicked()
+                                {
+                                    dialog.cred_notice = None;
+                                    dialog.needs_cred_check = true;
+                                }
+                            });
+                            if login.is_empty() {
+                                ui.text(crate::i18n::t("先填写登录名和服务器地址"))
+                                    .muted()
+                                    .text_size(11.0);
+                            } else {
+                                match provider.as_str() {
+                                    "github"
+                                        if ui
+                                            .button(crate::i18n::t("登录 GitHub（gh）"))
+                                            .small()
+                                            .outline()
+                                            .clicked() =>
+                                    {
+                                        dialog.request_login("github");
+                                    }
+                                    "gitea"
+                                        if ui
+                                            .button(crate::i18n::t("登录 Gitea（tea）"))
+                                            .small()
+                                            .outline()
+                                            .clicked() =>
+                                    {
+                                        dialog.request_login("gitea");
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if provider == "gitlab" || provider == "gitea" {
+                                if let Some((scheme, host)) =
+                                    url.as_deref().and_then(crate::credentials::split_url)
+                                {
+                                    ui.text(format!(
+                                        "{}：{}://{}",
+                                        crate::i18n::t("HTTP 凭据（写入系统钥匙串）"),
+                                        scheme,
+                                        host
+                                    ))
+                                    .muted()
+                                    .text_size(11.0);
+                                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                        ui.text(crate::i18n::t("用户名"))
+                                            .muted()
+                                            .text_sm()
+                                            .w(80.0);
+                                        let placeholder = if login.is_empty() {
+                                            crate::i18n::t("用户名").to_string()
+                                        } else {
+                                            login.clone()
+                                        };
+                                        ui.text_input(&mut dialog.http_user)
+                                            .placeholder(placeholder)
+                                            .small()
+                                            .w_fill();
+                                    });
+                                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                        ui.text(crate::i18n::t("密码"))
+                                            .muted()
+                                            .text_sm()
+                                            .w(80.0);
+                                        ui.text_input(&mut dialog.http_secret)
+                                            .password()
+                                            .small()
+                                            .w_fill();
+                                    });
+                                    ui.row().w_fill().gap(8).children(|ui| {
+                                        if ui
+                                            .button(crate::i18n::t("保存到钥匙串"))
+                                            .small()
+                                            .primary()
+                                            .clicked()
+                                        {
+                                            dialog.queue_http_action(true);
+                                        }
+                                        if ui
+                                            .button(crate::i18n::t("清除钥匙串凭据"))
+                                            .small()
+                                            .ghost()
+                                            .clicked()
+                                        {
+                                            dialog.queue_http_action(false);
+                                        }
+                                    });
+                                }
+                            }
+                            if let Some(notice) = &dialog.cred_notice {
+                                let color = if dialog.cred_notice_ok {
+                                    theme.success
+                                } else {
+                                    theme.danger
+                                };
+                                ui.text(notice.clone()).text_size(11.0).text_color(color);
+                            }
                         });
                     });
 
@@ -404,6 +737,99 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                             }
                         });
                 });
+            // The embedded CLI authorization session, on top of the dialog.
+            if let Some(session) = dialog.session.clone() {
+                let term_w = 660.0_f32.min(w - 80.0);
+                let term_h = 460.0_f32.min(h - 120.0);
+                let term_left = (w - term_w) / 2.0;
+                let term_top = (h - term_h) / 2.0;
+                ui.column()
+                    .absolute()
+                    .left(term_left)
+                    .top(term_top)
+                    .w(term_w)
+                    .h(term_h)
+                    .bg(theme.surface)
+                    .border(1.0, theme.border_strong)
+                    .rounded(theme.radius_lg)
+                    .children(|ui| {
+                        ui.row()
+                            .w_fill()
+                            .px(16)
+                            .py(10)
+                            .gap(8)
+                            .items_center()
+                            .children(|ui| {
+                                ui.text(format!(
+                                    "{} · {}",
+                                    crate::i18n::t("授权"),
+                                    dialog.auth_label
+                                ))
+                                .font_semibold()
+                                .text_size(15.0)
+                                .truncate();
+                                ui.spacer();
+                                if ui
+                                    .button(crate::i18n::t("关闭授权窗口"))
+                                    .icon(IconName::Close)
+                                    .icon_only()
+                                    .ghost()
+                                    .tooltip(crate::i18n::t("关闭"))
+                                    .clicked()
+                                {
+                                    session.kill();
+                                    dialog.session = None;
+                                    dialog.session_settled = true;
+                                    dialog.needs_cred_check = true;
+                                }
+                            });
+                        ui.row().w_fill().h(1.0).bg(theme.border);
+                        ui.column()
+                            .w_fill()
+                            .h_fill()
+                            .bg(theme.muted)
+                            .px(12)
+                            .py(8)
+                            .children(|ui| {
+                                ui.scroll().w_fill().h_fill().children(|ui| {
+                                    ui.text(session.output())
+                                        .mono()
+                                        .text_size(11.0)
+                                        .selectable();
+                                });
+                            });
+                        ui.row()
+                            .w_fill()
+                            .px(12)
+                            .py(8)
+                            .gap(8)
+                            .items_center()
+                            .children(|ui| {
+                                let submitted = ui
+                                    .text_input(&mut dialog.session_input)
+                                    .placeholder(crate::i18n::t("输入"))
+                                    .small()
+                                    .w_fill()
+                                    .response()
+                                    .submitted();
+                                let send = ui
+                                    .button(crate::i18n::t("发送"))
+                                    .small()
+                                    .primary()
+                                    .clicked();
+                                if (submitted || send) && !session.finished() {
+                                    let line = dialog.session_input.clone();
+                                    session.write_line(&line);
+                                    dialog.session_input.clear();
+                                }
+                            });
+                        ui.row().w_fill().px(16).pb(10).children(|ui| {
+                            ui.text(crate::auth_session::session_status(&session))
+                                .text_size(11.0)
+                                .muted();
+                        });
+                    });
+            }
         });
     // The scrim takes clicks so nothing under the dialog is pressed.
     let _ = layer.1.clicked();
@@ -575,5 +1001,224 @@ mod tests {
             .map(|(value, _)| *value)
             .collect();
         assert_eq!(providers, vec!["github", "gitea", "gitlab"]);
+    }
+}
+
+#[cfg(test)]
+mod auth_tests {
+    use super::*;
+    use crate::credentials::{CommandRun, CredentialAction};
+    use cpui::{Context, Offscreen};
+    use gitwho::sources::Captured;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    struct FakeRun {
+        replies: HashMap<String, (bool, String)>,
+        inputs: RefCell<Vec<(String, String)>>,
+    }
+
+    impl FakeRun {
+        fn new() -> FakeRun {
+            FakeRun {
+                replies: HashMap::new(),
+                inputs: RefCell::new(Vec::new()),
+            }
+        }
+        fn reply(mut self, program: &str, args: &[&str], success: bool, stdout: &str) -> FakeRun {
+            self.replies.insert(
+                format!("{program} {}", args.join(" ")),
+                (success, stdout.to_string()),
+            );
+            self
+        }
+    }
+
+    impl CommandRun for FakeRun {
+        fn run(&self, program: &str, args: &[&str]) -> Result<Option<Captured>, String> {
+            let key = format!("{program} {}", args.join(" "));
+            Ok(self.replies.get(&key).map(|(success, stdout)| Captured {
+                success: *success,
+                stdout: stdout.clone(),
+                stderr: String::new(),
+            }))
+        }
+        fn run_input(
+            &self,
+            program: &str,
+            args: &[&str],
+            input: &str,
+        ) -> Result<Option<Captured>, String> {
+            let key = format!("{program} {}", args.join(" "));
+            self.inputs
+                .borrow_mut()
+                .push((key.clone(), input.to_string()));
+            Ok(self.replies.get(&key).map(|(success, stdout)| Captured {
+                success: *success,
+                stdout: stdout.clone(),
+                stderr: String::new(),
+            }))
+        }
+    }
+
+    struct Host {
+        dialog: AccountsDialog,
+        path: Option<std::path::PathBuf>,
+    }
+    impl cpui::App for Host {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let path = self.path.clone();
+            show(ui, &mut self.dialog, path.as_deref());
+        }
+    }
+
+    #[test]
+    fn the_form_shows_credential_status_and_queues_gh_login() {
+        let mut dialog = AccountsDialog::new(None);
+        dialog.open(None);
+        dialog.begin_new();
+        dialog.draft.name = "Work".to_string();
+        dialog.draft.login = "acme-user".to_string();
+        let run = FakeRun::new().reply(
+            "gh",
+            &[
+                "auth",
+                "token",
+                "--user",
+                "acme-user",
+                "--hostname",
+                "github.com",
+            ],
+            true,
+            "tok\n",
+        );
+        dialog.sync_credentials(&run);
+        assert!(
+            dialog.cred_status.as_ref().is_some_and(|s| s.authorized),
+            "gh login is recognized"
+        );
+
+        let mut app = Host { dialog, path: None };
+        let mut ctx = Context::new(crate::theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("offscreen");
+        ctx.frame(&mut target, &mut app);
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| n.value().or(n.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        for expected in ["授权与凭据", "已授权", "登录 GitHub（gh）"] {
+            assert!(
+                text.contains(expected),
+                "the form must show {expected}: {text}"
+            );
+        }
+
+        app.dialog.request_login("github");
+        let (program, args) = app.dialog.take_pending_auth().expect("login request");
+        assert_eq!(program, "gh");
+        assert!(args.iter().any(|a| a == "login"), "{args:?}");
+        assert!(app.dialog.take_pending_auth().is_none(), "taken once");
+    }
+
+    #[test]
+    fn http_credentials_are_stored_and_cleared_through_the_keychain() {
+        let mut dialog = AccountsDialog::new(None);
+        dialog.open(None);
+        dialog.begin_new();
+        dialog.draft.provider = "gitlab".to_string();
+        dialog.draft.url = "http://192.168.13.168".to_string();
+        dialog.draft.login = "acme-user".to_string();
+
+        // Empty password is refused before anything is queued.
+        dialog.queue_http_action(true);
+        assert!(dialog.take_pending_credential().is_none());
+        assert_eq!(dialog.cred_notice.as_deref(), Some("密码不能为空"));
+
+        dialog.http_secret = "s3cret".to_string();
+        dialog.queue_http_action(true);
+        let action = dialog.take_pending_credential().expect("store queued");
+        assert!(matches!(action, CredentialAction::Store { .. }));
+        let store_run = FakeRun::new().reply("git", &["credential-osxkeychain", "store"], true, "");
+        dialog.apply_credential(action, &store_run);
+        assert!(dialog.cred_notice_ok);
+        assert_eq!(dialog.cred_notice.as_deref(), Some("凭据已保存到钥匙串"));
+        assert!(
+            dialog.http_secret.is_empty(),
+            "the password does not linger in the form"
+        );
+        assert!(dialog.needs_cred_check);
+        let seen = store_run.inputs.borrow();
+        assert!(seen[0].1.contains("s3cret"));
+        assert!(seen[0].1.contains("protocol=http\n"));
+        assert!(seen[0].1.contains("host=192.168.13.168\n"));
+        assert!(seen[0].1.contains("username=acme-user\n"));
+
+        dialog.queue_http_action(false);
+        let action = dialog.take_pending_credential().expect("erase queued");
+        assert!(matches!(action, CredentialAction::Erase { .. }));
+        let erase_run = FakeRun::new().reply("git", &["credential-osxkeychain", "erase"], true, "");
+        dialog.apply_credential(action, &erase_run);
+        assert_eq!(dialog.cred_notice.as_deref(), Some("已清除钥匙串凭据"));
+
+        // A failing helper reports the failure, not success.
+        dialog.queue_http_action(false);
+        let action = dialog.take_pending_credential().expect("erase queued");
+        let failing = FakeRun::new().reply("git", &["credential-osxkeychain", "erase"], false, "");
+        dialog.apply_credential(action, &failing);
+        assert!(!dialog.cred_notice_ok);
+        assert!(
+            dialog
+                .cred_notice
+                .as_deref()
+                .is_some_and(|n| n.starts_with("清除凭据失败")),
+            "{:?}",
+            dialog.cred_notice
+        );
+    }
+
+    /// The embedded authorization session renders its output over the
+    /// dialog, with an input line and a status.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_auth_session_overlay_shows_output_and_input() {
+        let waker = cpui::Waker::new(|| {});
+        let session = crate::auth_session::spawn(
+            "/bin/sh",
+            &["-c", "printf 'ready-auth\\n'; sleep 1"],
+            waker,
+        )
+        .expect("pty session");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !session.output().contains("ready-auth") && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let mut dialog = AccountsDialog::new(None);
+        dialog.open(None);
+        dialog.begin_new();
+        dialog.auth_label = "gh auth login".to_string();
+        dialog.session = Some(session);
+        let mut app = Host { dialog, path: None };
+        let mut ctx = Context::new(crate::theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("offscreen");
+        ctx.frame(&mut target, &mut app);
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| n.value().or(n.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        for expected in ["gh auth login", "ready-auth", "发送"] {
+            assert!(
+                text.contains(expected),
+                "the session overlay must show {expected}: {text}"
+            );
+        }
+        if let Some(session) = &app.dialog.session {
+            session.kill();
+        }
     }
 }

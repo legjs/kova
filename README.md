@@ -37,8 +37,15 @@ Kova repository: <https://github.com/legjs/kova>
 
 - **Accounts**: manage `accounts.toml` from a dialog (add / edit / delete;
   GitHub, Gitea, GitLab; provider URL validation; comments preserved, atomic
-  writes). Credentials and their permissions stay with each platform
-  (`gh auth login --scopes …`, `tea login add`, GitLab via macOS keychain).
+  writes). The form has an **Authorization & credentials** section:
+  - credential status probe for the account (gh login, tea login, GitLab
+    keychain entry — read-only, never printing tokens);
+  - **embedded CLI login** for gh (`gh auth login --web …`) and tea
+    (`tea login add`) behind a pseudo-terminal shown inside the dialog
+    (output, input line, status);
+  - **HTTP credentials** for http(s) GitLab/Gitea accounts: username and
+    password saved to the macOS keychain through `git credential-osxkeychain`
+    (stdin, never argv, never accounts.toml) and removable again.
 - **Repositories sidebar**: all repositories of every account, grouped by
   account, with clone, filter, recent history and a per-repo mark.
 - **Browser panels**: three icon tabs — **Files / Search / History**

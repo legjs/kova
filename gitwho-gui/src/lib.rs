@@ -13,7 +13,9 @@
 pub mod accounts_dialog;
 pub mod accounts_view;
 pub mod app;
+pub mod auth_session;
 pub mod config_edit;
+pub mod credentials;
 pub mod doctor_view;
 pub mod file_icons;
 pub mod files;

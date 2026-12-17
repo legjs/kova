@@ -272,7 +272,35 @@ impl App for GitwhoApp {
                 None => {}
             }
         }
-        // Update check: a result that landed shows as a banner; a
+        // The account dialog's authorization and keychain work: spawn a
+        // pending CLI login behind a pty, apply queued keychain actions,
+        // and run the (fast, read-only) credential probe when asked.
+        if self.accounts_dialog.open {
+            if let Some((program, args)) = self.accounts_dialog.take_pending_auth() {
+                let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                match crate::auth_session::spawn(&program, &arg_refs, app.waker()) {
+                    Ok(session) => {
+                        self.accounts_dialog.session = Some(session);
+                        self.accounts_dialog.session_settled = false;
+                    }
+                    Err(error) => {
+                        self.accounts_dialog.cred_notice = Some(error);
+                        self.accounts_dialog.cred_notice_ok = false;
+                    }
+                }
+            }
+            if let Some(action) = self.accounts_dialog.take_pending_credential() {
+                self.accounts_dialog
+                    .apply_credential(action, &crate::credentials::ProcessRun);
+            }
+            self.accounts_dialog.poll_auth_finished();
+            if self.accounts_dialog.needs_cred_check {
+                self.accounts_dialog.needs_cred_check = false;
+                self.accounts_dialog
+                    .sync_credentials(&crate::credentials::ProcessRun);
+            }
+        }
+        // Update check: a result that landed shows as a popup; a
         // request starts the check on a thread of its own (the request
         // is network I/O, never on the frame loop).
         if let Some(receiver) = &self.update_rx {
