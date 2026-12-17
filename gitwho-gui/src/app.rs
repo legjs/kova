@@ -390,7 +390,6 @@ impl App for GitwhoApp {
         self.inspector.begin();
         ui.column().w_fill().h_fill().children(|ui| {
             render_title_bar(ui, self);
-            render_update_banner(ui, self);
             ui.row().w_fill().h_fill().children(|ui| {
                 render_sidebar(ui, self);
                 render_main(ui, self);
@@ -408,6 +407,9 @@ impl App for GitwhoApp {
                 waker.wake();
             }
         }
+        // The update check's progress and outcome as a modal popup, above
+        // dialogs and the scrim: a result must not hide under a dialog.
+        render_update_dialog(ui, self);
         // Last, so it is the topmost hit: the picker's click copies the
         // element under it instead of pressing it.
         self.inspector.overlay(ui);
@@ -453,40 +455,87 @@ fn repo_full_name(path: &std::path::Path) -> String {
 /// The window's traffic lights are the system's -- the app draws none of
 /// its own. The bar keeps clear of them via the title bar insets and
 /// drags the window as a title bar should.
-/// The update check's result: one line under the toolbar, coloured by
-/// outcome, with a close button. It stays until closed -- a result that
-/// vanishes before it is read is a result the user never saw (R8).
-fn render_update_banner(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
-    let theme = ui.theme();
+/// The update check as a modal popup: "checking…" while the request
+/// runs, then the outcome (up to date / newer version / failure) with an
+/// OK button. A popup, not a banner, so the result is noticed even when a
+/// dialog is open or the window was left alone.
+fn render_update_dialog(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
     if app.update_result.is_none() && !app.update_checking {
         return;
     }
-    let (message, color) = match &app.update_result {
+    let theme = ui.theme();
+    let (title, message, tone, done) = match &app.update_result {
         Some(result) => {
-            let color = match result {
+            let tone = match result {
                 crate::update_check::CheckResult::UpToDate => theme.success,
                 crate::update_check::CheckResult::Newer(_) => theme.warning,
                 crate::update_check::CheckResult::Failed(_) => theme.danger,
             };
-            (crate::update_check::summary(result), color)
+            (
+                crate::i18n::t("检查更新"),
+                crate::update_check::summary(result),
+                tone,
+                true,
+            )
         }
         None => (
+            crate::i18n::t("检查更新"),
             crate::i18n::t("检查中…").to_string(),
             theme.muted_foreground,
+            false,
         ),
     };
-    ui.row()
-        .w_fill()
-        .px(12)
-        .py(6)
-        .gap(8)
-        .items_center()
-        .bg(theme.surface)
-        .children(|ui| {
-            ui.text(message).text_sm().text_color(color);
-            if ui.button(crate::i18n::t("关闭")).small().ghost().clicked() {
-                app.update_result = None;
-            }
+    let (w, h) = ui.window_size();
+    let card_w = 420.0_f32.min(w - 80.0);
+    let card_h = 190.0;
+    let left = (w - card_w) / 2.0;
+    let top = (h - card_h) / 2.0;
+    ui.column()
+        .absolute()
+        .left(0.0)
+        .top(0.0)
+        .w(w)
+        .h(h)
+        .children_with_response(|ui| {
+            ui.canvas(w, h)
+                .pointer_events_none()
+                .paint(|p| p.rect(cpui::Rect::new(0.0, 0.0, w, h), theme.scrim));
+            ui.column()
+                .absolute()
+                .left(left)
+                .top(top)
+                .w(card_w)
+                .h(card_h)
+                .bg(theme.surface)
+                .border(1.0, theme.border_strong)
+                .rounded(theme.radius_lg)
+                .children(|ui| {
+                    ui.row()
+                        .w_fill()
+                        .px(18)
+                        .py(12)
+                        .items_center()
+                        .children(|ui| {
+                            ui.text(title).font_semibold().text_size(16.0);
+                        });
+                    ui.row().w_fill().h(1.0).bg(theme.border);
+                    ui.column()
+                        .w_fill()
+                        .h_fill()
+                        .px(18)
+                        .py(14)
+                        .gap(12)
+                        .children(|ui| {
+                            ui.text(message).text_sm().text_color(tone);
+                            ui.spacer();
+                            ui.row().w_fill().children(|ui| {
+                                ui.spacer();
+                                if done && ui.button(crate::i18n::t("确定")).primary().clicked() {
+                                    app.update_result = None;
+                                }
+                            });
+                        });
+                });
         });
 }
 
@@ -1329,14 +1378,14 @@ mod tests {
         ctx.frame(&mut target, &mut app);
         assert!(has(&ctx, "未配置更新源"), "a failure must be shown as such");
 
-        // Close it: click the banner's button.
+        // Close it: click the popup's OK button.
         let node = ctx
             .accessibility()
             .nodes
             .iter()
-            .find(|(_, node)| node.label() == Some("关闭"))
+            .find(|(_, node)| node.label() == Some("确定"))
             .map(|(_, node)| node.clone())
-            .expect("the close button is on screen");
+            .expect("the OK button is on screen");
         let bounds = node.bounds().expect("the close button has bounds");
         let at = (
             (bounds.x0 + bounds.x1) as f32 / 2.0,

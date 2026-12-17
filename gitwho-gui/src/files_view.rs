@@ -23,6 +23,8 @@ const ROW_HEIGHT: f32 = 24.0;
 const GUTTER_WIDTH: f32 = 44.0;
 /// The minimap column's width, in logical pixels.
 const MINIMAP_WIDTH: f32 = 72.0;
+/// The fold gutter's width (chevron column), in logical pixels.
+const FOLD_WIDTH: f32 = 16.0;
 
 /// The gutter column's width for a font size: five monospaced digits
 /// (Menlo's advance is ~0.6em) plus 8px padding on each side.
@@ -182,21 +184,14 @@ pub struct FilesView {
     history_diff: Vec<crate::history::DiffLine>,
     /// Why loading the diff failed, if it did.
     history_diff_error: Option<String>,
-    /// What the preview's search box holds: matching text in the code
-    /// preview is marked, as an editor's find marks it.
+    /// Matching text from the repository search panel: occurrences in the
+    /// preview are marked, the way an editor's find marks them.
     pub search_file: String,
-    /// The match the find is currently on, for Enter-to-next: an index
-    /// into the matching lines, wrapping.
-    search_cursor: usize,
-    /// The row the find asked to scroll to, set where the search box is
-    /// and consumed where the list is drawn.
+    /// The row the repository search asked to scroll to, consumed where
+    /// the code is drawn.
     pending_scroll: Option<usize>,
-    /// Whether the find box is open: closed, the tab row shows a search
-    /// icon only -- the box appears when it is being used, not as
-    /// furniture (the always-on box the user marked wrong).
-    searching: bool,
-    /// The frame the find box opened asks focus for its input.
-    focus_find: bool,
+    /// Collapsed fold blocks per open file: (path, start line).
+    folded: HashSet<(PathBuf, usize)>,
     /// The directory a new file is being made in, when the tree's context
     /// menu asked: the inline name row is open under the search box.
     new_file_in: Option<PathBuf>,
@@ -251,8 +246,7 @@ impl FilesView {
         self.history_diff.clear();
         self.history_diff_error = None;
         self.search_file.clear();
-        self.search_cursor = 0;
-        self.searching = false;
+        self.folded.clear();
         self.git_status = git_status(repo);
         if let Some(readme) = files::find_readme(repo) {
             self.open_file(&readme);
@@ -635,8 +629,7 @@ fn render_search_panel(
             if response.clicked() {
                 view.open_file(&hit.path);
                 view.search_file = view.search_query.trim().to_string();
-                view.searching = true;
-                view.search_cursor = 0;
+                view.folded.retain(|(path, _)| path != &hit.path);
                 view.pending_scroll = Some(hit.line.saturating_sub(1));
             }
         });
@@ -1236,124 +1229,19 @@ pub fn render(
                                     view.active = Some(index);
                                 }
                             }
-                            // The tab row's right end: the line count, and a
-                            // search icon; the find box itself appears only
-                            // while searching -- not as a permanent fixture
-                            // (the always-on box the user marked wrong). It
-                            // keeps clear of the right edge, not flush.
-                            let active_name = view
-                                .active_tab()
-                                .map(|tab| tab.name.clone())
-                                .unwrap_or_default();
-                            let active_text = match view.active_tab().map(|tab| &tab.content) {
-                                Some(FileContent::Text { lines, truncated }) => {
-                                    Some((lines.clone(), *truncated))
-                                }
-                                _ => None,
-                            };
-                            let is_md = {
-                                let lower = active_name.to_lowercase();
-                                lower.ends_with(".md") || lower.ends_with(".markdown")
-                            };
-                            if let Some((lines, truncated)) = active_text {
+                            // The right end keeps only the truncation
+                            // warning: line counts and the per-file find
+                            // box are gone (searching lives in the Search
+                            // panel).
+                            if matches!(
+                                view.active_tab().map(|tab| &tab.content),
+                                Some(FileContent::Text {
+                                    truncated: true,
+                                    ..
+                                })
+                            ) {
                                 ui.spacer();
-                                ui.text(crate::i18n::fill(
-                                    crate::i18n::t("{} 行"),
-                                    &[crate::i18n::arg(&lines.len())],
-                                ))
-                                .muted()
-                                .text_sm();
-                                if truncated {
-                                    ui.badge(crate::i18n::t("已截断")).tone(cpui::Tone::Warning);
-                                }
-                                if !is_md {
-                                    if view.searching {
-                                        let input = ui
-                                            .text_input(&mut view.search_file)
-                                            .placeholder(crate::i18n::t("在文件中查找"))
-                                            .small()
-                                            .w(180.0);
-                                        let response = input.response();
-                                        let submitted = response.submitted();
-                                        // The frame the box opened: focus it,
-                                        // so typing starts in the box.
-                                        if view.focus_find {
-                                            view.focus_find = false;
-                                            ui.focus(&response);
-                                        }
-                                        if !view.search_file.is_empty() {
-                                            let needle = view.search_file.to_lowercase();
-                                            let matching: Vec<usize> = lines
-                                                .iter()
-                                                .enumerate()
-                                                .filter(|(_, line)| {
-                                                    line.to_lowercase().contains(&needle)
-                                                })
-                                                .map(|(index, _)| index)
-                                                .collect();
-                                            if submitted && !matching.is_empty() {
-                                                view.search_cursor =
-                                                    (view.search_cursor + 1) % matching.len();
-                                                view.pending_scroll =
-                                                    Some(matching[view.search_cursor]);
-                                            }
-                                            let position = if matching.is_empty() {
-                                                crate::i18n::t("0 行匹配").to_string()
-                                            } else {
-                                                crate::i18n::fill(
-                                                    crate::i18n::t("{}/{} 行匹配"),
-                                                    &[
-                                                        crate::i18n::arg(
-                                                            &(view
-                                                                .search_cursor
-                                                                .min(matching.len() - 1)
-                                                                + 1),
-                                                        ),
-                                                        crate::i18n::arg(&matching.len()),
-                                                    ],
-                                                )
-                                            };
-                                            ui.text(position).muted().text_sm();
-                                        } else {
-                                            view.search_cursor = 0;
-                                        }
-                                        if ui
-                                            .button(crate::i18n::t("关闭查找"))
-                                            .icon(IconName::Close)
-                                            .icon_only()
-                                            .ghost()
-                                            .small()
-                                            .tooltip(crate::i18n::t("关闭查找"))
-                                            .clicked()
-                                        {
-                                            view.searching = false;
-                                            view.search_file.clear();
-                                            view.search_cursor = 0;
-                                        }
-                                    } else {
-                                        let find = ui
-                                            .button(crate::i18n::t("查找"))
-                                            .icon(IconName::Search)
-                                            .icon_only()
-                                            .ghost()
-                                            .small()
-                                            .tooltip(crate::i18n::t("在文件中查找"))
-                                            .response();
-                                        inspector.add(
-                                            crate::i18n::t("查找按钮"),
-                                            crate::i18n::t("在文件中查找"),
-                                            find.rect(),
-                                        );
-                                        if find.clicked() {
-                                            view.searching = true;
-                                            view.focus_find = true;
-                                            view.search_file.clear();
-                                            view.search_cursor = 0;
-                                        }
-                                    }
-                                }
-                                // Keeps the box (or the icon) clear of the
-                                // pane's right edge.
+                                ui.badge(crate::i18n::t("已截断")).tone(cpui::Tone::Warning);
                                 ui.column().w(16.0);
                             }
                         });
@@ -1372,6 +1260,7 @@ pub fn render(
                             ui.text(crate::i18n::t("二进制文件")).muted();
                         }
                         Some(OpenTab {
+                            path,
                             name,
                             content:
                                 FileContent::Text {
@@ -1434,10 +1323,32 @@ pub fn render(
                             let font_size = editor.font_size;
                             let weight = cpui::FontWeight(editor.font_weight);
                             let width_of_column = font_size * 0.713;
-                            let columns = shown
+                            // Folding: foldable blocks come from braces (or
+                            // indentation when a file has no braces); the
+                            // collapsed ranges hide their inner lines. The
+                            // displayed lines are the original line indices
+                            // that remain.
+                            let folds = fold_ranges(&shown);
+                            let path_key = path.clone();
+                            let collapsed: Vec<(usize, usize)> = folds
                                 .iter()
-                                .map(|line| {
-                                    line.chars()
+                                .copied()
+                                .filter(|(start, _)| {
+                                    view.folded.contains(&(path_key.clone(), *start))
+                                })
+                                .collect();
+                            let display_indices: Vec<usize> = (0..shown.len())
+                                .filter(|index| {
+                                    !collapsed
+                                        .iter()
+                                        .any(|(start, end)| *index > *start && *index <= *end)
+                                })
+                                .collect();
+                            let columns = display_indices
+                                .iter()
+                                .map(|&index| {
+                                    shown[index]
+                                        .chars()
                                         .map(|c| {
                                             if (c as u32) > 0x2e7f && (c as u32) < 0xa000 {
                                                 2.0
@@ -1458,12 +1369,13 @@ pub fn render(
                             } else {
                                 0.0
                             };
-                            let gutter_text = (1..=shown.len())
-                                .map(|i| format!("{i:>5}"))
+                            let gutter_text = display_indices
+                                .iter()
+                                .map(|index| format!("{:>5}", index + 1))
                                 .collect::<Vec<_>>()
                                 .join("\n");
                             let content_height =
-                                (shown.len() as f32 * line_height).max(line_height);
+                                (display_indices.len() as f32 * line_height).max(line_height);
                             let pending_scroll = view.pending_scroll.take();
                             // The preview: the scrolling code pane, and --
                             // beside it, outside the scroll -- the minimap
@@ -1481,9 +1393,74 @@ pub fn render(
                                     .scrollbar(cpui::Scrollbar::Auto)
                                     .children_with_response(|ui| {
                                         ui.row()
-                                            .w(gutter_width + content_width)
+                                            .w(FOLD_WIDTH + gutter_width + content_width)
                                             .items_start()
                                             .children(|ui| {
+                                                // The fold gutter: a chevron
+                                                // on every foldable start
+                                                // line, click to collapse or
+                                                // expand the block.
+                                                let dark_ink = crate::theme::gutter_ink(dark);
+                                                let gutter_bg = crate::theme::gutter(dark);
+                                                ui.column().w(FOLD_WIDTH).bg(gutter_bg).children(
+                                                    |ui| {
+                                                        for &index in &display_indices {
+                                                            let marker = folds
+                                                                .iter()
+                                                                .filter(|(start, _)| {
+                                                                    *start == index
+                                                                })
+                                                                .max_by_key(|(_, end)| *end)
+                                                                .copied();
+                                                            let is_folded =
+                                                                marker.is_some_and(|(start, _)| {
+                                                                    view.folded.contains(&(
+                                                                        path_key.clone(),
+                                                                        start,
+                                                                    ))
+                                                                });
+                                                            let response = ui
+                                                                .canvas(FOLD_WIDTH, line_height)
+                                                                .aria_label(format!(
+                                                                    "{} {}",
+                                                                    crate::i18n::t("折叠代码"),
+                                                                    index + 1
+                                                                ))
+                                                                .paint(move |p| {
+                                                                    if marker.is_some() {
+                                                                        let icon = if is_folded {
+                                                                            IconName::ChevronRight
+                                                                        } else {
+                                                                            IconName::ChevronDown
+                                                                        };
+                                                                        let y = (line_height
+                                                                            - 10.0)
+                                                                            / 2.0;
+                                                                        p.icon(
+                                                                            icon,
+                                                                            cpui::Rect::new(
+                                                                                (FOLD_WIDTH - 10.0)
+                                                                                    / 2.0,
+                                                                                y,
+                                                                                10.0,
+                                                                                10.0,
+                                                                            ),
+                                                                            dark_ink,
+                                                                        );
+                                                                    }
+                                                                });
+                                                            if response.clicked() {
+                                                                if let Some((start, _)) = marker {
+                                                                    let key =
+                                                                        (path_key.clone(), start);
+                                                                    if !view.folded.remove(&key) {
+                                                                        view.folded.insert(key);
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    },
+                                                );
                                                 if editor.line_numbers {
                                                     ui.column()
                                                         .w(gutter_width)
@@ -1502,8 +1479,8 @@ pub fn render(
                                                 let search = view.search_file.clone();
                                                 ui.column().w(content_width).children(|ui| {
                                                     ui.rich_text::<()>(|t| {
-                                                        for (index, _line) in
-                                                            shown.iter().enumerate()
+                                                        for (row, &index) in
+                                                            display_indices.iter().enumerate()
                                                         {
                                                             match crate::highlight::line_for(
                                                                 dark, &file_name, index, &shown,
@@ -1521,7 +1498,7 @@ pub fn render(
                                                                         .font_weight(weight);
                                                                 }
                                                             }
-                                                            if index + 1 < shown.len() {
+                                                            if row + 1 < display_indices.len() {
                                                                 t.text("\n").font_weight(weight);
                                                             }
                                                         }
@@ -1543,7 +1520,14 @@ pub fn render(
                                     pane.1.rect(),
                                 );
                                 if let Some(row) = pending_scroll {
-                                    ui.set_scroll_offset(&pane.1, row as f32 * line_height);
+                                    let position = display_indices
+                                        .iter()
+                                        .position(|&index| index == row)
+                                        .or_else(|| {
+                                            display_indices.iter().position(|&index| index > row)
+                                        })
+                                        .unwrap_or(display_indices.len().saturating_sub(1));
+                                    ui.set_scroll_offset(&pane.1, position as f32 * line_height);
                                 }
                                 // The minimap: pinned right, whole file
                                 // scaled in, viewport slider and drag to
@@ -1554,6 +1538,7 @@ pub fn render(
                                         ui,
                                         &pane.1,
                                         &shown,
+                                        &display_indices,
                                         content_height,
                                         dark,
                                         &file_name,
@@ -1568,6 +1553,107 @@ pub fn render(
     });
 }
 
+/// The foldable blocks of a file, as inclusive 0-based (start, end) row
+/// pairs: a `{` line paired with its matching `}` (strings, char literals
+/// and comments are skipped), or -- for brace-less files such as Python
+/// and YAML -- a line with the deeper-indented block that follows it.
+fn fold_ranges(lines: &[String]) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut in_block_comment = false;
+    for (li, line) in lines.iter().enumerate() {
+        let chars: Vec<char> = line.chars().collect();
+        let mut i = 0;
+        let mut in_string: Option<char> = None;
+        while i < chars.len() {
+            let c = chars[i];
+            if in_block_comment {
+                if c == '*' && chars.get(i + 1) == Some(&'/') {
+                    in_block_comment = false;
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            if let Some(quote) = in_string {
+                if c == '\\' {
+                    i += 2;
+                    continue;
+                }
+                if c == quote {
+                    in_string = None;
+                }
+                i += 1;
+                continue;
+            }
+            if c == '/' && chars.get(i + 1) == Some(&'/') {
+                break;
+            }
+            if c == '/' && chars.get(i + 1) == Some(&'*') {
+                in_block_comment = true;
+                i += 2;
+                continue;
+            }
+            if c == '"' || c == '`' {
+                in_string = Some(c);
+                i += 1;
+                continue;
+            }
+            if c == '\'' {
+                if chars.get(i + 1) == Some(&'\\') {
+                    if chars.get(i + 3) == Some(&'\'') {
+                        i += 4;
+                        continue;
+                    }
+                } else if chars.get(i + 2) == Some(&'\'') {
+                    i += 3;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            if c == '{' {
+                stack.push(li);
+            } else if c == '}' {
+                if let Some(start) = stack.pop() {
+                    if li > start {
+                        ranges.push((start, li));
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    if ranges.is_empty() {
+        let indent = |line: &str| line.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+        for (li, line) in lines.iter().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let base = indent(line);
+            let mut end = li;
+            let mut j = li + 1;
+            while j < lines.len() {
+                if lines[j].trim().is_empty() {
+                    j += 1;
+                    continue;
+                }
+                if indent(&lines[j]) <= base {
+                    break;
+                }
+                end = j;
+                j += 1;
+            }
+            if end > li {
+                ranges.push((li, end));
+            }
+        }
+    }
+    ranges.sort_by_key(|(start, end)| (*start, std::cmp::Reverse(*end)));
+    ranges
+}
+
 /// The preview's minimap, pinned to the right of `pane`: one thin bar per
 /// code line (indented and sized to the line's text), a translucent slider
 /// for the visible range, and drag-to-scroll -- pressing and moving on it
@@ -1576,6 +1662,7 @@ fn render_minimap(
     ui: &mut Ui<'_>,
     pane: &cpui::Response,
     shown: &[String],
+    display_indices: &[usize],
     content_height: f32,
     dark: bool,
     file_name: &str,
@@ -1585,6 +1672,7 @@ fn render_minimap(
     let fallback_ink = crate::theme::gutter_ink(dark);
     let slider = minimap_slider_color(dark);
     let lines: Vec<String> = shown.to_vec();
+    let display: Vec<usize> = display_indices.to_vec();
     let file_name = file_name.to_string();
     ui.column()
         .w(MINIMAP_WIDTH)
@@ -1600,7 +1688,7 @@ fn render_minimap(
                         return;
                     }
                     let max_scroll = (content_height - viewport_h).max(0.0);
-                    let line_count = lines.len().max(1);
+                    let line_count = display.len().max(1);
                     // The minimap's glyph rows: 2.4px tall like winc's
                     // miniature text, fitting the whole document when it
                     // can, otherwise scrolling in proportion to the editor.
@@ -1619,8 +1707,8 @@ fn render_minimap(
                     };
                     const COLUMN: f32 = 0.62;
                     const PAD: f32 = 4.0;
-                    for (index, _line) in lines.iter().enumerate() {
-                        let y = index as f32 * row_h - map_scroll;
+                    for (row, &index) in display.iter().enumerate() {
+                        let y = row as f32 * row_h - map_scroll;
                         if y + row_h < 0.0 || y > viewport_h {
                             continue;
                         }
@@ -2244,25 +2332,16 @@ mod ui_regression_tests {
         );
     }
 
-    /// The preview's search marks the matches: the count line appears in
-    /// the header, and the frame draws without panicking.
+    /// The tab row no longer carries a line count or a per-file find box:
+    /// searching lives in the Search panel.
     #[test]
-    fn the_preview_search_counts_the_matches() {
+    fn the_preview_header_has_no_line_count_or_find_box() {
         let dir = repo();
         let mut view = FilesView::new();
         view.open(dir.path());
         view.open_file(&dir.path().join("src/main.rs"));
-        view.searching = true;
-        view.search_file = "main".to_string();
-
-        let mut ctx = Context::new(cpui::Theme::light());
-        let mut target = Offscreen::new(1100.0, 720.0, 1.0).expect("an offscreen target");
-        let mut app = super::tests::Host {
-            view,
-            inspector: crate::inspector::Inspector::new(),
-        };
+        let (mut ctx, mut target, mut app) = host(view);
         ctx.frame(&mut target, &mut app);
-
         let text = ctx
             .accessibility()
             .nodes
@@ -2270,10 +2349,12 @@ mod ui_regression_tests {
             .filter_map(|(_, node)| node.value().or(node.label()))
             .collect::<Vec<_>>()
             .join(" | ");
-        assert!(
-            text.contains("行匹配"),
-            "the match count must be on screen: {text}"
-        );
+        for gone in ["查找", "在文件中查找", "行匹配"] {
+            assert!(
+                !text.contains(gone),
+                "the preview must not offer {gone}: {text}"
+            );
+        }
     }
 }
 
@@ -2281,35 +2362,6 @@ mod ui_regression_tests {
 mod find_and_new_file_tests {
     use super::tests::{host, repo};
     use super::FilesView;
-
-    /// The find shows where it is among the matches, and Enter's cursor
-    /// wraps through them.
-    #[test]
-    fn the_find_position_is_shown() {
-        let dir = repo();
-        let mut view = FilesView::new();
-        view.open(dir.path());
-        view.open_file(&dir.path().join("src/main.rs"));
-        view.searching = true;
-        view.search_file = "main".to_string();
-        // Pretend Enter was pressed once: the cursor moves to the next
-        // match (wrapping over the one matching line).
-        view.search_cursor = 0;
-        let (mut ctx, mut target, mut app) = host(view);
-        ctx.frame(&mut target, &mut app);
-
-        let text = ctx
-            .accessibility()
-            .nodes
-            .iter()
-            .filter_map(|(_, node)| node.value().or(node.label()))
-            .collect::<Vec<_>>()
-            .join(" | ");
-        assert!(
-            text.contains("1/1 行匹配"),
-            "the find position must be on screen: {text}"
-        );
-    }
 
     /// The new-file row opens on request and names its input.
     #[test]
@@ -2448,64 +2500,6 @@ mod header_cleanup_tests {
         assert_eq!(
             named, 1,
             "the name must appear once in the content area (the tab), found {named}"
-        );
-    }
-
-    /// The find box is not on screen until the search icon asks for it,
-    /// and once open it keeps clear of the right edge.
-    #[test]
-    fn the_find_box_opens_on_demand_and_keeps_off_the_edge() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(dir.path().join("a.rs"), "let x = 1;\n").expect("write");
-        let mut view = FilesView::new();
-        view.open(dir.path());
-        view.open_file(&dir.path().join("a.rs"));
-        let (mut ctx, mut target, mut app) = host(view);
-        ctx.frame(&mut target, &mut app);
-
-        let find_text = |ctx: &cpui::Context| {
-            ctx.accessibility().nodes.iter().any(|(_, node)| {
-                node.label().is_some_and(|l| l.contains("在文件中查找"))
-                    || node.value().is_some_and(|v| v.contains("在文件中查找"))
-            })
-        };
-        assert!(
-            !find_text(&ctx),
-            "the find box must not be on screen until asked for"
-        );
-
-        // Ask for it: click the search icon.
-        let node = ctx
-            .accessibility()
-            .nodes
-            .iter()
-            .find(|(_, node)| node.label() == Some("查找"))
-            .map(|(_, node)| node.clone())
-            .expect("the find icon is on screen");
-        let b = node.bounds().expect("bounds");
-        let at = ((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
-        ctx.input.pointer = Some(at);
-        (ctx.input.pressed, ctx.input.down) = (true, true);
-        ctx.frame(&mut target, &mut app);
-        (ctx.input.released, ctx.input.down) = (true, false);
-        ctx.frame(&mut target, &mut app);
-        assert!(app.view.searching, "the search icon must open the find box");
-
-        ctx.frame(&mut target, &mut app);
-        let input = ctx
-            .accessibility()
-            .nodes
-            .iter()
-            .find(|(_, node)| {
-                node.role() == cpui::accesskit::Role::TextInput
-                    && node.bounds().is_some_and(|b| b.x0 > 300.0)
-            })
-            .map(|(_, node)| node.clone())
-            .expect("the find box must be on screen now");
-        let ib = input.bounds().expect("bounds");
-        assert!(
-            ib.x1 <= 1100.0 - 12.0,
-            "the find box must keep clear of the right edge: {ib:?}"
         );
     }
 }
@@ -2803,5 +2797,104 @@ mod editor_settings_tests {
         );
         assert!(dark.a >= 0.12, "the dark slider must be visible: {dark:?}");
         assert_ne!(light, cpui::Color::hex(0x3a6fd8));
+    }
+}
+
+#[cfg(test)]
+mod folding_tests {
+    use super::tests::host;
+    use super::{fold_ranges, FilesView};
+
+    #[test]
+    fn braces_make_fold_ranges_and_strings_are_ignored() {
+        let lines: Vec<String> = [
+            "fn a() {",
+            "    let x = \"{\";",
+            "    if x {",
+            "        y();",
+            "    }",
+            "}",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let ranges = fold_ranges(&lines);
+        assert!(ranges.contains(&(0, 5)), "outer block: {ranges:?}");
+        assert!(ranges.contains(&(2, 4)), "inner block: {ranges:?}");
+        assert_eq!(ranges.len(), 2, "{ranges:?}");
+    }
+
+    #[test]
+    fn brace_less_files_fold_by_indentation() {
+        let lines: Vec<String> = [
+            "def f():",
+            "    a = 1",
+            "    if a:",
+            "        b = 2",
+            "    return a",
+            "done = True",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let ranges = fold_ranges(&lines);
+        assert!(ranges.contains(&(0, 4)), "{ranges:?}");
+        assert!(ranges.contains(&(2, 3)), "{ranges:?}");
+    }
+
+    /// Clicking a fold chevron hides the block's inner lines and clicking
+    /// it again brings them back.
+    #[test]
+    fn clicking_a_fold_chevron_collapses_and_expands_the_block() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("main.rs"),
+            "fn a() {\n    let secret = 1;\n    let other = 2;\n}\nfn b() {}\n",
+        )
+        .expect("write");
+        let mut view = FilesView::new();
+        view.open(dir.path());
+        view.open_file(&dir.path().join("main.rs"));
+        let (mut ctx, mut target, mut app) = host(view);
+        ctx.frame(&mut target, &mut app);
+        let has = |ctx: &cpui::Context, text: &str| {
+            ctx.accessibility().nodes.iter().any(|(_, node)| {
+                node.label().is_some_and(|label| label.contains(text))
+                    || node.value().is_some_and(|value| value.contains(text))
+            })
+        };
+        assert!(has(&ctx, "secret"), "the body is visible before folding");
+
+        let click_fold = |ctx: &mut cpui::Context,
+                          target: &mut cpui::Offscreen,
+                          app: &mut super::tests::Host| {
+            let bounds = ctx
+                .accessibility()
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.label()
+                        .or_else(|| node.value())
+                        .is_some_and(|label| label.starts_with("折叠代码"))
+                })
+                .and_then(|(_, node)| node.bounds())
+                .expect("a fold chevron is on screen");
+            let at = (
+                (bounds.x0 + bounds.x1) as f32 / 2.0,
+                (bounds.y0 + bounds.y1) as f32 / 2.0,
+            );
+            ctx.input.pointer = Some(at);
+            (ctx.input.pressed, ctx.input.down) = (true, true);
+            ctx.frame(target, app);
+            (ctx.input.released, ctx.input.down) = (true, false);
+            ctx.frame(target, app);
+        };
+
+        click_fold(&mut ctx, &mut target, &mut app);
+        assert!(has(&ctx, "fn a()"), "the opening line stays visible");
+        assert!(!has(&ctx, "secret"), "the folded body must be hidden");
+
+        click_fold(&mut ctx, &mut target, &mut app);
+        assert!(has(&ctx, "secret"), "expanding brings the body back");
     }
 }
