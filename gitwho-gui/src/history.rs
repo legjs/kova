@@ -182,11 +182,16 @@ pub fn log(repo: &Path, limit: usize) -> Result<Vec<Commit>, String> {
             "--numstat",
         ])
         .output()
-        .map_err(|error| format!("无法运行 git：{error}"))?;
+        .map_err(|error| {
+            crate::i18n::fill(
+                crate::i18n::t("无法运行 git：{}"),
+                &[crate::i18n::arg(&error)],
+            )
+        })?;
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(if message.is_empty() {
-            "读取历史失败".to_string()
+            crate::i18n::t("读取历史失败").to_string()
         } else {
             message
         });
@@ -209,11 +214,16 @@ pub fn file_diff(repo: &Path, sha: &str, path: &str) -> Result<String, String> {
             path,
         ])
         .output()
-        .map_err(|error| format!("无法运行 git：{error}"))?;
+        .map_err(|error| {
+            crate::i18n::fill(
+                crate::i18n::t("无法运行 git：{}"),
+                &[crate::i18n::arg(&error)],
+            )
+        })?;
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(if message.is_empty() {
-            "读取差异失败".to_string()
+            crate::i18n::t("读取差异失败").to_string()
         } else {
             message
         });

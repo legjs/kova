@@ -20,6 +20,7 @@ pub mod files;
 mod files_view;
 pub mod highlight;
 pub mod history;
+pub mod i18n;
 pub mod inspector;
 pub mod macos_status;
 pub mod markdown;

@@ -165,7 +165,7 @@ pub fn insert_account(
         .entry("accounts")
         .or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
     let Some(array) = accounts.as_array_of_tables_mut() else {
-        return Err("accounts 不是账号数组".to_string());
+        return Err(crate::i18n::t("accounts 不是账号数组").to_string());
     };
     let mut table = Table::new();
     for (key, value) in crate::model::edited_fields(added) {

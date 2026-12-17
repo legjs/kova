@@ -188,7 +188,19 @@ impl GitwhoApp {
     /// Takes saved settings from the dialog: appearance goes to the UI now,
     /// the editor settings are read by the preview every frame.
     fn apply_settings(&mut self, new: crate::settings::Settings, ui: Option<&mut Ui<'_>>) {
+        let language_changed = self.settings.language != new.language;
         self.settings = new;
+        if language_changed {
+            crate::i18n::set_language(self.settings.language);
+            // The menu bar's titles are built when the item is created:
+            // drop it so the next update builds it in the new language.
+            self.status = None;
+            self.status_rx = None;
+            self.status_booted = false;
+            if let Some(waker) = &self.waker {
+                waker.wake();
+            }
+        }
         let appearance = self.settings.appearance.unwrap_or(Appearance::System);
         if self.appearance != appearance {
             self.appearance = appearance;
@@ -437,13 +449,19 @@ fn render_update_banner(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
     let theme = ui.theme();
     let (message, color) = match &result {
         CheckResult::UpToDate => (
-            format!("已是最新版本（{}）", crate::update_check::current_version()),
+            crate::i18n::fill(
+                crate::i18n::t("已是最新版本（{}）"),
+                &[crate::i18n::arg(&crate::update_check::current_version())],
+            ),
             theme.success,
         ),
         CheckResult::Newer(version) => (
-            format!(
-                "发现新版本 {version}（当前 {}）",
-                crate::update_check::current_version()
+            crate::i18n::fill(
+                crate::i18n::t("发现新版本 {}（当前 {}）"),
+                &[
+                    crate::i18n::arg(&version),
+                    crate::i18n::arg(&crate::update_check::current_version()),
+                ],
             ),
             theme.warning,
         ),
@@ -458,7 +476,7 @@ fn render_update_banner(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
         .bg(theme.surface)
         .children(|ui| {
             ui.text(message).text_sm().text_color(color);
-            if ui.button("关闭").small().ghost().clicked() {
+            if ui.button(crate::i18n::t("关闭")).small().ghost().clicked() {
                 app.update_result = None;
             }
         });
@@ -497,7 +515,7 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                     // -- the sidebar's own toggle, not a handle on a seam and
                     // not a chevron that reads as "back".
                     let fold = ui
-                        .button("切换侧栏")
+                        .button(crate::i18n::t("切换侧栏"))
                         .icon(if app.nav_collapsed {
                             IconName::SidebarCollapsed
                         } else {
@@ -506,17 +524,17 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                         .icon_only()
                         .ghost()
                         .tooltip(if app.nav_collapsed {
-                            "展开侧栏"
+                            crate::i18n::t("展开侧栏")
                         } else {
-                            "折叠侧栏"
+                            crate::i18n::t("折叠侧栏")
                         })
                         .response();
                     app.inspector.add(
-                        "工具栏按钮",
+                        crate::i18n::t("工具栏按钮"),
                         if app.nav_collapsed {
-                            "展开侧栏"
+                            crate::i18n::t("展开侧栏")
                         } else {
-                            "折叠侧栏"
+                            crate::i18n::t("折叠侧栏")
                         },
                         fold.rect(),
                     );
@@ -528,13 +546,17 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                     // popover under it. The panel is gone; the check is not --
                     // it runs on demand and says what it found, there (R12).
                     let doctor = ui
-                        .button("诊断")
+                        .button(crate::i18n::t("诊断"))
                         .icon(IconName::ShieldCheck)
                         .icon_only()
                         .ghost()
-                        .tooltip("诊断接线")
+                        .tooltip(crate::i18n::t("诊断接线"))
                         .response();
-                    app.inspector.add("工具栏按钮", "诊断", doctor.rect());
+                    app.inspector.add(
+                        crate::i18n::t("工具栏按钮"),
+                        crate::i18n::t("诊断"),
+                        doctor.rect(),
+                    );
                     if doctor.clicked() && app.doctor.state.is_none() {
                         app.doctor.run(app.path.as_deref());
                     }
@@ -542,7 +564,7 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                         let theme = ui.theme();
                         match &app.doctor.state {
                             None => {
-                                ui.text("检查中…").muted().text_sm();
+                                ui.text(crate::i18n::t("检查中…")).muted().text_sm();
                             }
                             Some(state) => {
                                 let problems = state
@@ -562,9 +584,9 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                                     .count();
                                 ui.row().gap(16).children(|ui| {
                                     for (label, count, colour) in [
-                                        ("通过", oks, theme.success),
-                                        ("警告", warnings, theme.warning),
-                                        ("错误", problems, theme.danger),
+                                        (crate::i18n::t("通过"), oks, theme.success),
+                                        (crate::i18n::t("警告"), warnings, theme.warning),
+                                        (crate::i18n::t("错误"), problems, theme.danger),
                                     ] {
                                         ui.column().gap(1).children(|ui| {
                                             ui.text(label).muted().text_size(11.0);
@@ -597,7 +619,7 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                                     }
                                 }
                                 if problems == 0 && warnings == 0 {
-                                    ui.text("接线全部正常").muted().text_sm();
+                                    ui.text(crate::i18n::t("接线全部正常")).muted().text_sm();
                                 }
                             }
                         }
@@ -611,14 +633,17 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                     // The refresh: the listing is the sidebar's content, so its
                     // refresh lives where the toolbar's actions live.
                     let refresh = ui
-                        .button("刷新仓库列表")
+                        .button(crate::i18n::t("刷新仓库列表"))
                         .icon(IconName::Refresh)
                         .icon_only()
                         .ghost()
-                        .tooltip("刷新仓库列表")
+                        .tooltip(crate::i18n::t("刷新仓库列表"))
                         .response();
-                    app.inspector
-                        .add("工具栏按钮", "刷新仓库列表", refresh.rect());
+                    app.inspector.add(
+                        crate::i18n::t("工具栏按钮"),
+                        crate::i18n::t("刷新仓库列表"),
+                        refresh.rect(),
+                    );
                     if refresh.clicked() {
                         repos_view::refresh(&mut app.repos, app.path.as_deref());
                     }
@@ -626,19 +651,25 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                     // 深色, the same three choices as the menu bar and the
                     // settings page; the glyph shows the current mode.
                     let (theme_icon, theme_name) = match app.appearance {
-                        Appearance::System => (IconName::Contrast, "跟随系统"),
-                        Appearance::Light => (IconName::Sun, "浅色"),
-                        Appearance::Dark => (IconName::Moon, "深色"),
+                        Appearance::System => (IconName::Contrast, crate::i18n::t("跟随系统")),
+                        Appearance::Light => (IconName::Sun, crate::i18n::t("浅色")),
+                        Appearance::Dark => (IconName::Moon, crate::i18n::t("深色")),
                     };
                     let theme_button = ui
-                        .button("切换主题")
+                        .button(crate::i18n::t("切换主题"))
                         .icon(theme_icon)
                         .icon_only()
                         .ghost()
-                        .tooltip(format!("切换主题（当前：{theme_name}）"))
+                        .tooltip(crate::i18n::fill(
+                            crate::i18n::t("切换主题（当前：{}）"),
+                            &[crate::i18n::arg(&theme_name)],
+                        ))
                         .response();
-                    app.inspector
-                        .add("工具栏按钮", "切换主题", theme_button.rect());
+                    app.inspector.add(
+                        crate::i18n::t("工具栏按钮"),
+                        crate::i18n::t("切换主题"),
+                        theme_button.rect(),
+                    );
                     if theme_button.clicked() {
                         let next = match app.appearance {
                             Appearance::System => Appearance::Light,
@@ -657,13 +688,17 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                     // The settings: the gear at the toolbar's right end, as
                     // the reference puts it in the window's corner.
                     let gear = ui
-                        .button("设置")
+                        .button(crate::i18n::t("设置"))
                         .icon(IconName::Gear)
                         .icon_only()
                         .ghost()
-                        .tooltip("设置")
+                        .tooltip(crate::i18n::t("设置"))
                         .response();
-                    app.inspector.add("工具栏按钮", "设置", gear.rect());
+                    app.inspector.add(
+                        crate::i18n::t("工具栏按钮"),
+                        crate::i18n::t("设置"),
+                        gear.rect(),
+                    );
                     if gear.clicked() {
                         app.open_settings_dialog();
                     }
@@ -704,22 +739,29 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                 let search = ui
                     .text_input(&mut app.repos.search)
                     .icon(IconName::Search)
-                    .placeholder("搜索仓库")
+                    .placeholder(crate::i18n::t("搜索仓库"))
                     .w_fill()
                     .response();
-                app.inspector.add("侧栏搜索框", "搜索仓库", search.rect());
+                app.inspector.add(
+                    crate::i18n::t("侧栏搜索框"),
+                    crate::i18n::t("搜索仓库"),
+                    search.rect(),
+                );
             });
             let (_, filter) = ui.row().w_fill().px(8).children_with_response(|ui| {
                 ui.segmented(&mut app.repos.filter)
                     .small()
                     .children(|group| {
-                        group.item(repos_view::RepoFilter::All, "全部");
-                        group.item(repos_view::RepoFilter::Private, "仅私有");
-                        group.item(repos_view::RepoFilter::Public, "仅公开");
+                        group.item(repos_view::RepoFilter::All, crate::i18n::t("全部"));
+                        group.item(repos_view::RepoFilter::Private, crate::i18n::t("仅私有"));
+                        group.item(repos_view::RepoFilter::Public, crate::i18n::t("仅公开"));
                     });
             });
-            app.inspector
-                .add("筛选", "全部 / 仅私有 / 仅公开", filter.rect());
+            app.inspector.add(
+                crate::i18n::t("筛选"),
+                crate::i18n::t("全部 / 仅私有 / 仅公开"),
+                filter.rect(),
+            );
 
             // The list, scrolling: the repositories in the shared order
             // (own first by recency, then the rest), the shared filter
@@ -729,7 +771,9 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
             let listed = app.repos.state.listed;
             ui.scroll().w_fill().h_fill().px(8).gap(2).children(|ui| {
                 if !listed {
-                    ui.text("点右上「刷新仓库列表」列出仓库").muted().text_sm();
+                    ui.text(crate::i18n::t("点右上「刷新仓库列表」列出仓库"))
+                        .muted()
+                        .text_sm();
                 }
                 {
                     for repo in &repos {
@@ -783,12 +827,12 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                                         // "open" with a click: this answers
                                         // "bring it here" (R8).
                                         if ui
-                                            .button("克隆")
+                                            .button(crate::i18n::t("克隆"))
                                             .icon(IconName::Download)
                                             .icon_only()
                                             .ghost()
                                             .small()
-                                            .tooltip("克隆")
+                                            .tooltip(crate::i18n::t("克隆"))
                                             .clicked()
                                             && app.repos.clone.is_none()
                                         {
@@ -811,7 +855,7 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                                 }
                             });
                         app.inspector.add(
-                            "仓库行",
+                            crate::i18n::t("仓库行"),
                             format!("{}（{}）", repo.full_name, repo.description),
                             row.1.rect(),
                         );
@@ -832,10 +876,15 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
             // named by the repository the click was on.
             if let Some((name, _)) = app.repos.confirm_clone.clone() {
                 let dialog = ui
-                    .alert_dialog("confirm-clone", format!("克隆 {name}？"))
-                    .description("选择存放位置后开始克隆；token 按需读取，不写入配置。")
-                    .confirm("选择位置并克隆")
-                    .cancel("取消");
+                    .alert_dialog(
+                        "confirm-clone",
+                        crate::i18n::fill(crate::i18n::t("克隆 {}？"), &[crate::i18n::arg(&name)]),
+                    )
+                    .description(crate::i18n::t(
+                        "选择存放位置后开始克隆；token 按需读取，不写入配置。",
+                    ))
+                    .confirm(crate::i18n::t("选择位置并克隆"))
+                    .cancel(crate::i18n::t("取消"));
                 if dialog.confirmed() {
                     app.repos.confirm_clone = None;
                     let key = ("clone", name);
@@ -906,7 +955,7 @@ fn render_account(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                         });
                     }
                     None => {
-                        ui.text("没有账号").muted().text_sm();
+                        ui.text(crate::i18n::t("没有账号")).muted().text_sm();
                     }
                 }
                 ui.spacer();
@@ -931,10 +980,13 @@ fn render_account(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                 }
             }
             ui.menu_separator();
-            if ui.menu_item("管理账号…").clicked() {
+            if ui.menu_item(crate::i18n::t("管理账号…")).clicked() {
                 app.accounts_dialog.open(app.path.as_deref());
             }
-            if ui.menu_item("打开 accounts.toml…").clicked() {
+            if ui
+                .menu_item(crate::i18n::t("打开 accounts.toml…"))
+                .clicked()
+            {
                 if let Some(path) = app.path.clone() {
                     std::process::Command::new("open").arg(path).spawn().ok();
                 }
@@ -976,11 +1028,15 @@ fn render_recent(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
     let recent = app.repos.recent.clone();
     ui.column().w_fill().h_fill().p(24).gap(12).children(|ui| {
         ui.column().gap(2).children(|ui| {
-            ui.text("最近打开").font_semibold().text_size(17.0);
-            ui.text("点一个仓库继续浏览").muted().text_sm();
+            ui.text(crate::i18n::t("最近打开"))
+                .font_semibold()
+                .text_size(17.0);
+            ui.text(crate::i18n::t("点一个仓库继续浏览"))
+                .muted()
+                .text_sm();
         });
         if recent.is_empty() {
-            ui.text("还没有打开过仓库：从左侧列表点一个开始。")
+            ui.text(crate::i18n::t("还没有打开过仓库：从左侧列表点一个开始。"))
                 .muted()
                 .text_sm();
             return;
@@ -1018,7 +1074,11 @@ fn render_recent(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                             .text_color(theme.muted_foreground);
                         ui.text(name.clone()).font_semibold().text_sm();
                         if path.is_none() {
-                            widgets::tag(ui, "本地已不存在", widgets::TagTone::Warn);
+                            widgets::tag(
+                                ui,
+                                crate::i18n::t("本地已不存在"),
+                                widgets::TagTone::Warn,
+                            );
                         }
                     });
                     if let Some(description) = row.as_ref().map(|row| row.description.clone()) {
@@ -1061,10 +1121,11 @@ fn main_options() -> Options {
 /// the app alive after its window closes, and its "show window" item asks
 /// for the window back.
 pub fn run() -> Result<(), cpui::Error> {
-    cpui::run_in_background(
-        main_options(),
-        GitwhoApp::with_accounts_path(accounts_path()),
-    )
+    let app = GitwhoApp::with_accounts_path(accounts_path());
+    // The saved interface language applies from the first frame; with no
+    // gui.toml yet, the release default is English.
+    crate::i18n::set_language(app.settings.language);
+    cpui::run_in_background(main_options(), app)
 }
 
 /// The listing cache's path: beside the accounts file, where this app
@@ -1268,6 +1329,7 @@ mod tests {
         let (dir, path) = two_accounts();
         let settings = crate::settings::Settings {
             appearance: Some(Appearance::Dark),
+            language: crate::i18n::Lang::En,
             editor: crate::settings::EditorSettings {
                 font_size: 14.0,
                 line_numbers: false,

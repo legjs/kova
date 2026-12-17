@@ -21,17 +21,23 @@ pub fn config_error(message: &str) -> String {
     if let Some(rest) = message.strip_prefix("account ") {
         if let Some((account, problem)) = rest.split_once(": ") {
             if let Some(chinese) = account_problem(problem) {
-                return format!("账号 {account}：{chinese}");
+                return crate::i18n::fill(
+                    crate::i18n::t("账号 {}：{}"),
+                    &[crate::i18n::arg(&account), crate::i18n::arg(&chinese)],
+                );
             }
         }
     }
     if let Some(rest) = message.strip_prefix("defaults.account names ") {
         if let Some(name) = rest.strip_suffix(", which is not a declared account") {
-            return format!("默认账号 {name} 不是一个已声明的账号");
+            return crate::i18n::fill(
+                crate::i18n::t("默认账号 {} 不是一个已声明的账号"),
+                &[crate::i18n::arg(&name)],
+            );
         }
     }
     if message.contains("accounts.toml is not valid") {
-        return "账号配置文件不是合法的 TOML".to_string();
+        return crate::i18n::t("账号配置文件不是合法的 TOML").to_string();
     }
     if message.contains("which gitwho no longer reads") {
         // The message names the field that was removed and what to do about
@@ -46,13 +52,20 @@ pub fn config_error(message: &str) -> String {
             None => return message.to_string(),
         };
         let advice = if field == "secretBackend" {
-            "gitwho 已经不再保存密钥：请删掉这个字段，并清理钥匙串里 service 为 `gitwho` 的条目"
+            crate::i18n::t("gitwho 已经不再保存密钥：请删掉这个字段，并清理钥匙串里 service 为 `gitwho` 的条目")
         } else if field == "env" {
-            "现在由 provider 决定使用哪些环境变量：请删掉这个字段，并写明 `login`（gitea 还要写 `url`）"
+            crate::i18n::t("现在由 provider 决定使用哪些环境变量：请删掉这个字段，并写明 `login`（gitea 还要写 `url`）")
         } else {
-            "请删掉这个字段"
+            crate::i18n::t("请删掉这个字段")
         };
-        return format!("{place} 里的 `{field}` 已经不再被 gitwho 读取：{advice}");
+        return crate::i18n::fill(
+            crate::i18n::t("{} 里的 `{}` 已经不再被 gitwho 读取：{}"),
+            &[
+                crate::i18n::arg(&place),
+                crate::i18n::arg(&field),
+                crate::i18n::arg(&advice),
+            ],
+        );
     }
     // The GUI's own messages -- the ones `model::edit_error` builds -- are a
     // fixed set, so they are matched exactly rather than parsed. Parsing
@@ -61,15 +74,15 @@ pub fn config_error(message: &str) -> String {
     for (english, chinese) in [
         (
             "cannot read or write accounts.toml",
-            "读不到账号配置文件 accounts.toml",
+            crate::i18n::t("读不到账号配置文件 accounts.toml"),
         ),
         (
             "conflict: accounts.toml changed on disk since it was loaded; reload before saving",
-            "冲突：账号配置文件在载入后被改动过，请先重新载入",
+            crate::i18n::t("冲突：账号配置文件在载入后被改动过，请先重新载入"),
         ),
         (
             "account not found in accounts.toml",
-            "账号配置文件里没有这个账号",
+            crate::i18n::t("账号配置文件里没有这个账号"),
         ),
     ] {
         if let Some(rest) = message.strip_prefix(english) {
@@ -88,16 +101,28 @@ pub fn config_error(message: &str) -> String {
             None => (rest, ""),
         };
         if path.is_empty() {
-            return format!("账号配置文件里没有第 {index} 个账号");
+            return crate::i18n::fill(
+                crate::i18n::t("账号配置文件里没有第 {} 个账号"),
+                &[crate::i18n::arg(&index)],
+            );
         }
-        return format!("账号配置文件 {path} 里没有第 {index} 个账号");
+        return crate::i18n::fill(
+            crate::i18n::t("账号配置文件 {} 里没有第 {} 个账号"),
+            &[crate::i18n::arg(&path), crate::i18n::arg(&index)],
+        );
     }
     if let Some(rest) = message.strip_prefix("cannot read ") {
         let (path, reason) = match rest.rsplit_once(": ") {
             Some((path, reason)) => (path, reason),
             None => (rest, ""),
         };
-        return format!("读不到 {path}：{}", read_reason(reason));
+        return crate::i18n::fill(
+            crate::i18n::t("读不到 {}：{}"),
+            &[
+                crate::i18n::arg(&path),
+                crate::i18n::arg(&read_reason(reason)),
+            ],
+        );
     }
     message.to_string()
 }
@@ -105,16 +130,18 @@ pub fn config_error(message: &str) -> String {
 /// The problem with one account, in Chinese.
 fn account_problem(problem: &str) -> Option<String> {
     if problem.contains("`login` must name the gh or tea login") {
-        return Some("`login` 必须是 gh 或 tea 持有的登录名，现在是空的".to_string());
+        return Some(
+            crate::i18n::t("`login` 必须是 gh 或 tea 持有的登录名，现在是空的").to_string(),
+        );
     }
     if problem.contains("a gitea account needs `url`") {
-        return Some("gitea 账号需要 `url`，即服务器的 https 地址".to_string());
+        return Some(crate::i18n::t("gitea 账号需要 `url`，即服务器的 https 地址").to_string());
     }
     if problem.contains("a gitea `url` must start with https:// or http://") {
-        return Some("gitea 的 `url` 必须以 https:// 或 http:// 开头".to_string());
+        return Some(crate::i18n::t("gitea 的 `url` 必须以 https:// 或 http:// 开头").to_string());
     }
     if problem.contains("github means github.com, so `url` is not allowed") {
-        return Some("github 就是 github.com，所以不能有 `url`".to_string());
+        return Some(crate::i18n::t("github 就是 github.com，所以不能有 `url`").to_string());
     }
     None
 }
@@ -145,31 +172,41 @@ pub fn repos_error(message: &str) -> String {
     // thing the user has to install or fix.
     if let Some(rest) = rest.strip_prefix("gh is not installed") {
         let _ = rest;
-        return "没有安装 gh，而它持有这个账号的 token；请先安装 gh".to_string();
+        return crate::i18n::t("没有安装 gh，而它持有这个账号的 token；请先安装 gh").to_string();
     }
     if let Some(rest) = rest.strip_prefix("tea is not installed") {
         let _ = rest;
-        return "没有安装 tea，而它持有这个账号的 token；请先安装 tea".to_string();
+        return crate::i18n::t("没有安装 tea，而它持有这个账号的 token；请先安装 tea").to_string();
     }
     for program in ["gh", "tea"] {
         if let Some(rest) = rest.strip_prefix(&format!("{program} could not list repositories: ")) {
-            return format!("{program} 列出仓库失败：{}", provider_said(rest));
+            return crate::i18n::fill(
+                crate::i18n::t("{} 列出仓库失败：{}"),
+                &[
+                    crate::i18n::arg(&program),
+                    crate::i18n::arg(&provider_said(rest)),
+                ],
+            );
         }
         if let Some(rest) =
             rest.strip_prefix(&format!("{program} returned a list gitwho cannot read: "))
         {
             let _ = rest;
-            return format!("{program} 返回的仓库列表无法解析").to_string();
+            return crate::i18n::fill(
+                crate::i18n::t("{} 返回的仓库列表无法解析"),
+                &[crate::i18n::arg(&program)],
+            )
+            .to_string();
         }
     }
     if rest.contains("needs `url`") {
-        return "gitea 账号需要 `url`，也就是服务器的 https 地址".to_string();
+        return crate::i18n::t("gitea 账号需要 `url`，也就是服务器的 https 地址").to_string();
     }
 
     // A message nobody has translated says only that something was wrong.
     // Half-translating a sentence we do not understand would say something
     // else (R8).
-    "列出仓库失败".to_string()
+    crate::i18n::t("列出仓库失败").to_string()
 }
 
 /// What the provider said, when it is safe to show.
@@ -180,24 +217,24 @@ pub fn repos_error(message: &str) -> String {
 fn provider_said(detail: &str) -> String {
     let detail = detail.trim();
     if detail.is_empty() {
-        return "没有说明原因".to_string();
+        return crate::i18n::t("没有说明原因").to_string();
     }
     detail.to_string()
 }
 
 pub fn read_reason(reason: &str) -> String {
     if reason.contains("No such file or directory") {
-        "文件不存在".to_string()
+        crate::i18n::t("文件不存在").to_string()
     } else if reason.contains("Permission denied") {
-        "没有读取权限".to_string()
+        crate::i18n::t("没有读取权限").to_string()
     } else if reason.contains("accounts.toml is not valid") {
-        "文件不是合法的 TOML".to_string()
+        crate::i18n::t("文件不是合法的 TOML").to_string()
     } else if reason.contains("no longer reads") {
-        "文件里有 gitwho 不再读取的字段".to_string()
+        crate::i18n::t("文件里有 gitwho 不再读取的字段").to_string()
     } else if reason.contains("uses `") {
-        "文件里有不被接受的账号设置".to_string()
+        crate::i18n::t("文件里有不被接受的账号设置").to_string()
     } else {
-        "文件无法读取".to_string()
+        crate::i18n::t("文件无法读取").to_string()
     }
 }
 

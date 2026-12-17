@@ -53,15 +53,13 @@ pub const ACCENT_STRIPE: f32 = 3.0;
 /// The user never saw the TOML key `match`: they saw a field labelled
 /// "匹配规则". A message that names the key instead of the label is a message
 /// about a thing that is not on screen (R8).
-const FIELD_LABELS: [(&str, &str); 2] = [("match", "匹配规则"), ("paths", "目录前缀")];
-
-/// The Chinese label of a field, by the model's field name.
-fn field_label(field: &str) -> &str {
-    FIELD_LABELS
-        .iter()
-        .find(|(name, _)| *name == field)
-        .map(|(_, label)| *label)
-        .unwrap_or("字段")
+/// The interface label of a field, by the model's field name.
+fn field_label(field: &str) -> &'static str {
+    crate::i18n::t(match field {
+        "match" => "匹配规则",
+        "paths" => "目录前缀",
+        _ => "字段",
+    })
 }
 
 /// What the panel says about the last thing that happened.
@@ -85,7 +83,7 @@ impl Status {
     /// The Chinese text the status marker shows.
     pub fn text(&self) -> String {
         match self {
-            Status::Reloaded => "已重新载入".to_string(),
+            Status::Reloaded => crate::i18n::t("已重新载入").to_string(),
             Status::Error(message) | Status::Conflict(message) => message.clone(),
         }
     }
@@ -247,8 +245,10 @@ impl Form {
 pub fn load(path: Option<&Path>) -> AccountsView {
     let Some(path) = path else {
         return AccountsView {
-            status: Some(Status::Error("没有可用的账号配置文件".to_string())),
-            load_error: Some("没有可用的账号配置文件".to_string()),
+            status: Some(Status::Error(
+                crate::i18n::t("没有可用的账号配置文件").to_string(),
+            )),
+            load_error: Some(crate::i18n::t("没有可用的账号配置文件").to_string()),
             ..AccountsView::default()
         };
     };
@@ -332,10 +332,12 @@ pub fn suggested_row(login: &str) -> model::AccountRow {
 /// problems, and the user has to be able to tell them apart -- in the
 /// language they are reading.
 fn load_error_message(path: &Path, reason: &str) -> String {
-    format!(
-        "读不到账号配置文件 {}：{}",
-        path.display(),
-        load_reason(reason)
+    crate::i18n::fill(
+        crate::i18n::t("读不到账号配置文件 {}：{}"),
+        &[
+            crate::i18n::arg(&path.display()),
+            crate::i18n::arg(&load_reason(reason)),
+        ],
     )
 }
 
@@ -414,15 +416,21 @@ impl AccountsView {
         let row = self.form_row();
         if let Err(_error) = self.state.select_account(index, &row) {
             let message = if self.is_dirty() {
-                "有未保存的修改：请先保存或还原，再切换账号".to_string()
+                crate::i18n::t("有未保存的修改：请先保存或还原，再切换账号").to_string()
             } else {
-                format!("没有第 {index} 个账号")
+                crate::i18n::fill(
+                    crate::i18n::t("没有第 {} 个账号"),
+                    &[crate::i18n::arg(&index)],
+                )
             };
             self.status = Some(Status::Error(message.clone()));
             return Err(message);
         }
         let Some(row) = self.state.accounts.get(index).cloned() else {
-            let message = format!("没有第 {index} 个账号");
+            let message = crate::i18n::fill(
+                crate::i18n::t("没有第 {} 个账号"),
+                &[crate::i18n::arg(&index)],
+            );
             self.status = Some(Status::Error(message.clone()));
             return Err(message);
         };
@@ -447,7 +455,7 @@ impl AccountsView {
     /// where the form is clean and the user simply wants the file again.
     pub fn reload(&mut self, path: Option<&Path>) -> Result<(), String> {
         let Some(path) = path else {
-            let message = "没有可重新载入的账号配置文件".to_string();
+            let message = crate::i18n::t("没有可重新载入的账号配置文件").to_string();
             self.status = Some(Status::Error(message.clone()));
             return Err(message);
         };
@@ -477,7 +485,7 @@ impl AccountsView {
                 // "unsaved changes" about a deleted file would send the user
                 // after the wrong thing.
                 let message = if self.is_dirty() {
-                    "有未保存的修改：请先保存或还原，再重新载入".to_string()
+                    crate::i18n::t("有未保存的修改：请先保存或还原，再重新载入").to_string()
                 } else {
                     load_error_message(path, &error)
                 };
@@ -514,7 +522,7 @@ impl AccountsView {
     /// they did (R8).
     pub fn rebase(&mut self, path: Option<&Path>) -> Result<(), String> {
         let Some(path) = path else {
-            let message = "没有可重新载入的账号配置文件".to_string();
+            let message = crate::i18n::t("没有可重新载入的账号配置文件").to_string();
             self.status = Some(Status::Error(message.clone()));
             return Err(message);
         };
@@ -548,7 +556,7 @@ impl AccountsView {
     /// click: nothing reaches the file before someone asked for it.
     pub fn add_suggested(&mut self, login: &str, path: Option<&Path>) -> Result<(), String> {
         let Some(path) = path else {
-            let message = "没有可写入的账号配置文件".to_string();
+            let message = crate::i18n::t("没有可写入的账号配置文件").to_string();
             self.status = Some(Status::Error(message.clone()));
             return Err(message);
         };
@@ -592,12 +600,12 @@ impl AccountsView {
 
     pub fn save(&mut self, path: Option<&Path>) -> Result<(), String> {
         let Some(path) = path else {
-            let message = "没有可保存的账号配置文件".to_string();
+            let message = crate::i18n::t("没有可保存的账号配置文件").to_string();
             self.status = Some(Status::Error(message.clone()));
             return Err(message);
         };
         let Some(loaded) = self.state.loaded_row().cloned() else {
-            let message = "没有选中的账号".to_string();
+            let message = crate::i18n::t("没有选中的账号").to_string();
             self.status = Some(Status::Error(message.clone()));
             return Err(message);
         };
@@ -659,7 +667,7 @@ impl AccountsView {
                 // The confirmation is a toast: it is true for a moment, and
                 // then it is not. A badge that stayed on screen would say
                 // "saved" over a form the user had edited since (R8).
-                self.toast = Some("已保存".to_string());
+                self.toast = Some(crate::i18n::t("已保存").to_string());
                 Ok(())
             }
             Err(error) => {
@@ -668,9 +676,10 @@ impl AccountsView {
                 // (R8).
                 let status = match &on_disk {
                     Ok(text) if text != &self.baseline => Status::Conflict(conflict_message(path)),
-                    Err(_) => {
-                        Status::Error(format!("读不到 {}：文件可能已被移动或删除", path.display()))
-                    }
+                    Err(_) => Status::Error(crate::i18n::fill(
+                        crate::i18n::t("读不到 {}：文件可能已被移动或删除"),
+                        &[crate::i18n::arg(&path.display())],
+                    )),
                     // The library's message, in Chinese: the most likely
                     // error a user hits here is a gitea account with no
                     // url, and it must not arrive in English in a Chinese
@@ -738,9 +747,9 @@ const EMPTY_ROW: AccountRow = AccountRow {
 /// keeps the form and takes the file as the new baseline, so the save that
 /// follows writes the user's own edit over the file that is now on disk.
 fn conflict_message(path: &Path) -> String {
-    format!(
-        "{path} 在磁盘上已被改动：请先重新载入，再保存",
-        path = path.display()
+    crate::i18n::fill(
+        crate::i18n::t("{} 在磁盘上已被改动：请先重新载入，再保存"),
+        &[crate::i18n::arg(&path.display())],
     )
 }
 
@@ -762,7 +771,10 @@ fn pattern_error_message(errors: &[PatternError]) -> String {
         })
         .collect::<Vec<_>>()
         .join("；");
-    format!("匹配规则有误：{detail}")
+    crate::i18n::fill(
+        crate::i18n::t("匹配规则有误：{}"),
+        &[crate::i18n::arg(&detail)],
+    )
 }
 
 /// The Chinese reason a glob does not parse.
@@ -777,21 +789,21 @@ pub fn glob_reason(reason: &str) -> String {
     // here, so no English reaches the interface: the user typed a pattern
     // and the panel owes them a Chinese sentence about it.
     if reason.contains("unclosed character class") {
-        "方括号没有闭合".to_string()
+        crate::i18n::t("方括号没有闭合").to_string()
     } else if reason.contains("invalid range") {
-        "字符区间的起止顺序反了".to_string()
+        crate::i18n::t("字符区间的起止顺序反了").to_string()
     } else if reason.contains("invalid use of **") {
-        "** 只能作为一个路径段使用".to_string()
+        crate::i18n::t("** 只能作为一个路径段使用").to_string()
     } else if reason.contains("unclosed alternate group") {
-        "花括号没有闭合".to_string()
+        crate::i18n::t("花括号没有闭合").to_string()
     } else if reason.contains("unopened alternate group") {
-        "花括号没有配对".to_string()
+        crate::i18n::t("花括号没有配对").to_string()
     } else if reason.contains("nested alternate groups") {
-        "花括号不能嵌套".to_string()
+        crate::i18n::t("花括号不能嵌套").to_string()
     } else if reason.contains("dangling") {
-        "结尾的转义符没有跟着字符".to_string()
+        crate::i18n::t("结尾的转义符没有跟着字符").to_string()
     } else {
-        "这个通配符无法解析".to_string()
+        crate::i18n::t("这个通配符无法解析").to_string()
     }
 }
 
@@ -817,7 +829,7 @@ pub fn render(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
         // bottom of the panel (R10).
         widgets::note(
             ui,
-            "🔒 accounts.toml 只含 provider + login，永不存 token · token 按需从 gh / tea 现读，换 token 无需改配置",
+            crate::i18n::t("🔒 accounts.toml 只含 provider + login，永不存 token · token 按需从 gh / tea 现读，换 token 无需改配置"),
         );
     });
     // The toast is declared after the panel, so the confirmation is the last
@@ -853,8 +865,11 @@ fn render_account_list(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&P
             .children(|ui| {
                 widgets::card_header(
                     ui,
-                    "账号列表",
-                    format_args!("{count} 个账号 · provider + login，不含任何 token"),
+                    crate::i18n::t("账号列表"),
+                    crate::i18n::fill(
+                        crate::i18n::t("{} 个账号 · provider + login，不含任何 token"),
+                        &[crate::i18n::arg(&count)],
+                    ),
                 );
                 for (index, row) in view.state.accounts.clone().iter().enumerate() {
                     let selected = view.state.selected == Some(index);
@@ -913,8 +928,8 @@ fn render_account_list(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&P
                                 let _ = host;
                             });
                             widgets::dot(ui, theme.success);
-                            widgets::tag(ui, "已连接", widgets::TagTone::Good);
-                            if ui.button("编辑").small().clicked() {
+                            widgets::tag(ui, crate::i18n::t("已连接"), widgets::TagTone::Good);
+                            if ui.button(crate::i18n::t("编辑")).small().clicked() {
                                 let _ = view.select(index);
                             }
                         });
@@ -944,12 +959,16 @@ fn render_merge(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
         .border(1.0, theme.border)
         .rounded(theme.radius_lg)
         .children(|ui| {
-            widgets::card_header(ui, "逐字段三方合并", "双方同时改动，字段级保留，不冲突");
+            widgets::card_header(
+                ui,
+                crate::i18n::t("逐字段三方合并"),
+                crate::i18n::t("双方同时改动，字段级保留，不冲突"),
+            );
             widgets::card_body(ui, |ui| {
                 ui.row().w_fill().gap(10).children(|ui| {
                     for (title, rows) in [
-                        ("你的修改", merge_form_rows(view)),
-                        ("远端修改", merge_file_rows(view)),
+                        (crate::i18n::t("你的修改"), merge_form_rows(view)),
+                        (crate::i18n::t("远端修改"), merge_file_rows(view)),
                     ] {
                         ui.column()
                             .w_fill()
@@ -981,15 +1000,22 @@ fn render_merge(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
                 // The prototype's actions, on one line, with the write's own
                 // mechanism stated beside them (the atomic rename).
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
-                    if ui.button("接受合并并写入").primary().small().clicked() {
+                    if ui
+                        .button(crate::i18n::t("接受合并并写入"))
+                        .primary()
+                        .small()
+                        .clicked()
+                    {
                         if let Err(error) = view.rebase(path) {
                             view.status = Some(Status::Error(error));
                         }
                     }
-                    ui.button("放弃").small();
-                    ui.text("写入方式：临时文件 + 原子 rename，保留全部注释")
-                        .muted()
-                        .text_size(11.5);
+                    ui.button(crate::i18n::t("放弃")).small();
+                    ui.text(crate::i18n::t(
+                        "写入方式：临时文件 + 原子 rename，保留全部注释",
+                    ))
+                    .muted()
+                    .text_size(11.5);
                 });
             });
         });
@@ -1047,7 +1073,12 @@ fn render_header(ui: &mut Ui<'_>, view: &mut AccountsView) {
             if view.state.selected.is_none() && !view.is_dirty() {
                 let _ = view.select(0);
             }
-            ui.text(format_args!("{count} 个账号")).muted().text_sm();
+            ui.text(crate::i18n::fill(
+                crate::i18n::t("{} 个账号"),
+                &[crate::i18n::arg(&count)],
+            ))
+            .muted()
+            .text_sm();
             let options: Vec<(String, String)> = view
                 .state
                 .accounts
@@ -1096,10 +1127,13 @@ fn render_suggestions(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Pa
             .bg(theme.muted)
             .children(|ui| {
                 ui.icon(cpui::IconName::UserPlus);
-                ui.text(format_args!("gh 里有登录 {login}，还没有账号声明它"))
-                    .text_sm();
+                ui.text(crate::i18n::fill(
+                    crate::i18n::t("gh 里有登录 {}，还没有账号声明它"),
+                    &[crate::i18n::arg(&login)],
+                ))
+                .text_sm();
                 ui.spacer();
-                if ui.button("添加账号").clicked() {
+                if ui.button(crate::i18n::t("添加账号")).clicked() {
                     let _ = view.add_suggested(&login, path);
                 }
             });
@@ -1123,7 +1157,7 @@ fn render_form(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
             // the user may have fixed it, and the only way to find out is to
             // try again. The reload button is offered here for that reason.
             ui.alert(error).danger();
-            if ui.button("重新载入").clicked() {
+            if ui.button(crate::i18n::t("重新载入")).clicked() {
                 // A load that failed leaves nothing to lose, so a plain
                 // reload is right here. The error stays until the reload
                 // actually succeeds: a reload that fails must not leave the
@@ -1148,13 +1182,16 @@ fn render_form(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
             // A panel that says "select an account" and shows no button
             // leaves the user's typing with nowhere to go (R8).
             if view.is_dirty() {
-                ui.alert("正在编辑的账号已不在文件里了：请还原修改，或重新载入文件".to_string())
-                    .danger();
+                ui.alert(
+                    crate::i18n::t("正在编辑的账号已不在文件里了：请还原修改，或重新载入文件")
+                        .to_string(),
+                )
+                .danger();
                 ui.row().w_fill().gap(8).children(|ui| {
-                    if ui.button("还原").clicked() {
+                    if ui.button(crate::i18n::t("还原")).clicked() {
                         view.revert();
                     }
-                    if ui.button("重新载入").clicked() {
+                    if ui.button(crate::i18n::t("重新载入")).clicked() {
                         // The rebase, not the plain reload: the plain one
                         // refuses a dirty form -- and there is nothing to
                         // save into anyway -- while the rebase keeps the
@@ -1176,9 +1213,9 @@ fn render_form(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
                 return;
             }
             if view.state.accounts.is_empty() {
-                ui.text("配置里没有账号").muted();
+                ui.text(crate::i18n::t("配置里没有账号")).muted();
             } else {
-                ui.text("请选择一个账号").muted();
+                ui.text(crate::i18n::t("请选择一个账号")).muted();
             }
             return;
         }
@@ -1219,11 +1256,13 @@ fn render_form(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
                 // claims about the same form, and they can disagree (R8).
                 let danger = ui.theme().danger;
                 for error in &view.glob_errors {
-                    ui.text(format_args!(
-                        "{}「{}」无效：{}",
-                        field_label(error.field),
-                        error.pattern,
-                        glob_reason(&error.reason)
+                    ui.text(crate::i18n::fill(
+                        crate::i18n::t("{}「{}」无效：{}"),
+                        &[
+                            crate::i18n::arg(&field_label(error.field)),
+                            crate::i18n::arg(&error.pattern),
+                            crate::i18n::arg(&glob_reason(&error.reason)),
+                        ],
                     ))
                     .text_color(danger)
                     .text_sm();
@@ -1235,13 +1274,18 @@ fn render_form(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>) {
 
 /// The form's fields.
 fn render_fields(ui: &mut Ui<'_>, form: &mut Form) {
-    render_field(ui, "名称", &mut form.name, |ui, value| {
+    render_field(ui, crate::i18n::t("名称"), &mut form.name, |ui, value| {
         ui.text_input(value).w_fill();
     });
     render_provider(ui, &mut form.provider);
-    render_field(ui, "登录名", &mut form.login, |ui, value| {
-        ui.text_input(value).w_fill();
-    });
+    render_field(
+        ui,
+        crate::i18n::t("登录名"),
+        &mut form.login,
+        |ui, value| {
+            ui.text_input(value).w_fill();
+        },
+    );
     // A github account means github.com, and the config refuses a `url` on
     // one, so the field is not offered where it cannot be used -- and the
     // value is dropped, not just hidden. A hidden field with a value in it
@@ -1249,31 +1293,61 @@ fn render_fields(ui: &mut Ui<'_>, form: &mut Form) {
     // with a `url`, so the save would fail with a message about a field the
     // user cannot even see (R8).
     if form.provider == "gitea" {
-        render_field(ui, "服务器地址", &mut form.url, |ui, value| {
-            ui.text_input(value)
-                .placeholder("https://git.example.com")
-                .w_fill();
-        });
+        render_field(
+            ui,
+            crate::i18n::t("服务器地址"),
+            &mut form.url,
+            |ui, value| {
+                ui.text_input(value)
+                    .placeholder("https://git.example.com")
+                    .w_fill();
+            },
+        );
     } else {
         form.url.clear();
     }
-    render_field(ui, "邮箱", &mut form.email, |ui, value| {
-        ui.text_input(value).w_fill();
-    });
-    render_field(ui, "SSH 私钥", &mut form.ssh_key, |ui, value| {
-        ui.text_input(value)
-            .placeholder("~/.ssh/id_ed25519")
-            .w_fill();
-    });
-    render_field(ui, "git 姓名", &mut form.git_name, |ui, value| {
-        ui.text_input(value).w_fill();
-    });
-    render_field(ui, "匹配规则", &mut form.matches, |ui, value| {
-        ui.text_input(value).multiline(4).w_fill();
-    });
-    render_field(ui, "目录前缀", &mut form.paths, |ui, value| {
-        ui.text_input(value).multiline(3).w_fill();
-    });
+    render_field(
+        ui,
+        crate::i18n::t("邮箱"),
+        &mut form.email,
+        |ui, value| {
+            ui.text_input(value).w_fill();
+        },
+    );
+    render_field(
+        ui,
+        crate::i18n::t("SSH 私钥"),
+        &mut form.ssh_key,
+        |ui, value| {
+            ui.text_input(value)
+                .placeholder("~/.ssh/id_ed25519")
+                .w_fill();
+        },
+    );
+    render_field(
+        ui,
+        crate::i18n::t("git 姓名"),
+        &mut form.git_name,
+        |ui, value| {
+            ui.text_input(value).w_fill();
+        },
+    );
+    render_field(
+        ui,
+        crate::i18n::t("匹配规则"),
+        &mut form.matches,
+        |ui, value| {
+            ui.text_input(value).multiline(4).w_fill();
+        },
+    );
+    render_field(
+        ui,
+        crate::i18n::t("目录前缀"),
+        &mut form.paths,
+        |ui, value| {
+            ui.text_input(value).multiline(3).w_fill();
+        },
+    );
 }
 
 /// The status marker by the buttons: how the form stands.
@@ -1295,7 +1369,7 @@ fn render_fields(ui: &mut Ui<'_>, form: &mut Form) {
 /// (R8).
 fn render_marker(ui: &mut Ui<'_>, view: &AccountsView, dirty: bool) {
     if dirty {
-        ui.badge("有未保存的修改").primary();
+        ui.badge(crate::i18n::t("有未保存的修改")).primary();
     }
     match &view.status {
         Some(Status::Error(message)) => {
@@ -1305,7 +1379,7 @@ fn render_marker(ui: &mut Ui<'_>, view: &AccountsView, dirty: bool) {
             ui.alert(message).warning();
         }
         Some(Status::Reloaded) => {
-            ui.badge("已重新载入").success();
+            ui.badge(crate::i18n::t("已重新载入")).success();
         }
         // The save confirmation is a toast, not a badge: it is true for a
         // moment, and then it is not.
@@ -1339,7 +1413,7 @@ fn render_provider(ui: &mut Ui<'_>, provider: &mut String) {
         .map(|(value, label)| (value.to_string(), *label))
         .collect();
     ui.row().w_fill().gap(12).items_start().children(|ui| {
-        ui.text("提供方")
+        ui.text(crate::i18n::t("提供方"))
             .w(LABEL_WIDTH)
             .muted()
             .text_sm()
@@ -1363,14 +1437,19 @@ fn render_provider(ui: &mut Ui<'_>, provider: &mut String) {
 fn render_actions(ui: &mut Ui<'_>, view: &mut AccountsView, path: Option<&Path>, dirty: bool) {
     let conflict = view.status.as_ref().is_some_and(Status::is_conflict);
     ui.row().w_fill().gap(8).items_center().children(|ui| {
-        if ui.button("保存").primary().clicked() {
+        if ui.button(crate::i18n::t("保存")).primary().clicked() {
             let _ = view.save(path);
         }
-        if ui.button("还原").outline().disabled(!dirty).clicked() {
+        if ui
+            .button(crate::i18n::t("还原"))
+            .outline()
+            .disabled(!dirty)
+            .clicked()
+        {
             view.revert();
         }
         if ui
-            .button("重新载入")
+            .button(crate::i18n::t("重新载入"))
             .ghost()
             .disabled(dirty && !conflict)
             .clicked()

@@ -31,10 +31,10 @@ impl Category {
 
     fn title(self) -> &'static str {
         match self {
-            Category::General => "通用",
-            Category::Appearance => "外观",
-            Category::Editor => "编辑器",
-            Category::About => "关于",
+            Category::General => crate::i18n::t("通用"),
+            Category::Appearance => crate::i18n::t("外观"),
+            Category::Editor => crate::i18n::t("编辑器"),
+            Category::About => crate::i18n::t("关于"),
         }
     }
 
@@ -127,10 +127,15 @@ impl SettingsDialog {
         self.changed = true;
         match &self.path {
             Some(path) => match self.settings.save(path) {
-                Ok(()) => self.status = Some("已保存".to_string()),
-                Err(error) => self.status = Some(format!("保存失败：{error}")),
+                Ok(()) => self.status = Some(crate::i18n::t("已保存").to_string()),
+                Err(error) => {
+                    self.status = Some(crate::i18n::fill(
+                        crate::i18n::t("保存失败：{}"),
+                        &[crate::i18n::arg(&error)],
+                    ))
+                }
             },
-            None => self.status = Some("没有可保存设置的位置".to_string()),
+            None => self.status = Some(crate::i18n::t("没有可保存设置的位置").to_string()),
         }
     }
 }
@@ -186,14 +191,16 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) {
                         .py(12)
                         .items_center()
                         .children(|ui| {
-                            ui.text("设置").font_semibold().text_size(17.0);
+                            ui.text(crate::i18n::t("设置"))
+                                .font_semibold()
+                                .text_size(17.0);
                             ui.spacer();
                             if ui
-                                .button("关闭设置")
+                                .button(crate::i18n::t("关闭设置"))
                                 .icon(IconName::Close)
                                 .icon_only()
                                 .ghost()
-                                .tooltip("关闭")
+                                .tooltip(crate::i18n::t("关闭"))
                                 .clicked()
                             {
                                 dialog.open = false;
@@ -288,54 +295,59 @@ fn row(ui: &mut Ui<'_>, label: &str, help: &str, control: impl FnOnce(&mut Ui<'_
 
 fn general_page(ui: &mut Ui<'_>) {
     let theme = ui.theme();
-    ui.text("通用").font_semibold();
+    ui.text(crate::i18n::t("通用")).font_semibold();
     ui.column().w_fill().gap(2).children(|ui| {
         row(
             ui,
-            "界面语言",
-            "界面为中文，CLI 输出为英文",
+            crate::i18n::t("界面语言"),
+            crate::i18n::t("界面显示语言；CLI 输出为英文"),
             |ui| {
-                ui.text("中文").muted().text_sm();
+                ui.text(crate::i18n::t("中文")).muted().text_sm();
             },
         );
         row(
             ui,
-            "更新源",
+            crate::i18n::t("更新源"),
             if crate::update_check::DEFAULT_FEED.is_some() {
-                "构建时配置了 KOVA_UPDATE_FEED"
+                crate::i18n::t("构建时配置了 KOVA_UPDATE_FEED")
             } else {
-                "未配置 KOVA_UPDATE_FEED，检查更新会如实报告未配置"
+                crate::i18n::t("未配置 KOVA_UPDATE_FEED，检查更新会如实报告未配置")
             },
             |ui| {
                 let (text, colour) = if crate::update_check::DEFAULT_FEED.is_some() {
-                    ("已配置", theme.success)
+                    (crate::i18n::t("已配置"), theme.success)
                 } else {
-                    ("未配置", theme.muted_foreground)
+                    (crate::i18n::t("未配置"), theme.muted_foreground)
                 };
                 ui.text(text).text_sm().text_color(colour);
             },
         );
-        row(ui, "账号配置", "由 gitwho 读写 accounts.toml", |ui| {
-            ui.text("accounts.toml").muted().text_sm();
-        });
+        row(
+            ui,
+            crate::i18n::t("账号配置"),
+            crate::i18n::t("由 gitwho 读写 accounts.toml"),
+            |ui| {
+                ui.text("accounts.toml").muted().text_sm();
+            },
+        );
     });
 }
 
 fn appearance_page(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) -> bool {
-    ui.text("外观").font_semibold();
+    ui.text(crate::i18n::t("外观")).font_semibold();
     let mut current = dialog.settings.appearance.unwrap_or(Appearance::System);
     let before = current;
     row(
         ui,
-        "主题",
-        "跟随系统，或固定浅色 / 深色",
+        crate::i18n::t("主题"),
+        crate::i18n::t("跟随系统，或固定浅色 / 深色"),
         |ui| {
             ui.select(
                 &mut current,
                 &[
-                    (Appearance::System, "跟随系统"),
-                    (Appearance::Light, "浅色"),
-                    (Appearance::Dark, "深色"),
+                    (Appearance::System, crate::i18n::t("跟随系统")),
+                    (Appearance::Light, crate::i18n::t("浅色")),
+                    (Appearance::Dark, crate::i18n::t("深色")),
                 ],
             );
         },
@@ -353,21 +365,28 @@ fn editor_page(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) -> bool {
     let editor = &mut dialog.settings.editor;
 
     ui.row().w_fill().items_center().children(|ui| {
-        ui.text("编辑器").font_semibold();
+        ui.text(crate::i18n::t("编辑器")).font_semibold();
         ui.spacer();
-        if ui.button("恢复默认").small().ghost().clicked() {
+        if ui
+            .button(crate::i18n::t("恢复默认"))
+            .small()
+            .ghost()
+            .clicked()
+        {
             changed |= apply(editor, EditorSettings::default());
         }
     });
 
     // 字体与缩进
-    ui.text("字体与缩进").muted().text_size(11.0);
+    ui.text(crate::i18n::t("字体与缩进"))
+        .muted()
+        .text_size(11.0);
     let fonts = ["Menlo", "Monaco", "SF Mono", "JetBrains Mono", "Fira Code"];
     let before_font = editor.font.clone();
     row(
         ui,
-        "字体",
-        "等宽字体，下次启动生效（CPUI 启动时固定字体集）",
+        crate::i18n::t("字体"),
+        crate::i18n::t("等宽字体，下次启动生效（CPUI 启动时固定字体集）"),
         |ui| {
             let current = fonts
                 .iter()
@@ -386,8 +405,8 @@ fn editor_page(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) -> bool {
 
     inputs_changed |= number_row(
         ui,
-        "字号",
-        "代码与行号的字号，单位像素",
+        crate::i18n::t("字号"),
+        crate::i18n::t("代码与行号的字号，单位像素"),
         &mut editor.font_size,
         8.0,
         24.0,
@@ -396,8 +415,8 @@ fn editor_page(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) -> bool {
     );
     inputs_changed |= number_row(
         ui,
-        "行高",
-        "每一行的高度，行号与代码共用",
+        crate::i18n::t("行高"),
+        crate::i18n::t("每一行的高度，行号与代码共用"),
         &mut editor.line_height,
         14.0,
         48.0,
@@ -407,17 +426,22 @@ fn editor_page(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) -> bool {
     {
         let mut weight = editor.font_weight;
         let before = weight;
-        row(ui, "字重", "代码的字重", |ui| {
-            ui.select(
-                &mut weight,
-                &[
-                    (300u16, "300 细"),
-                    (400u16, "400 常规"),
-                    (500u16, "500 中等"),
-                    (600u16, "600 半粗"),
-                ],
-            );
-        });
+        row(
+            ui,
+            crate::i18n::t("字重"),
+            crate::i18n::t("代码的字重"),
+            |ui| {
+                ui.select(
+                    &mut weight,
+                    &[
+                        (300u16, crate::i18n::t("300 细")),
+                        (400u16, crate::i18n::t("400 常规")),
+                        (500u16, crate::i18n::t("500 中等")),
+                        (600u16, crate::i18n::t("600 半粗")),
+                    ],
+                );
+            },
+        );
         if weight != before {
             editor.font_weight = weight;
             inputs_changed = true;
@@ -425,8 +449,8 @@ fn editor_page(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) -> bool {
     }
     inputs_changed |= number_row(
         ui,
-        "制表符长度",
-        "一个制表符显示为几个空格宽",
+        crate::i18n::t("制表符长度"),
+        crate::i18n::t("一个制表符显示为几个空格宽"),
         &mut editor.tab_size,
         1.0,
         8.0,
@@ -435,16 +459,21 @@ fn editor_page(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) -> bool {
     );
 
     // 显示
-    ui.text("显示").muted().text_size(11.0);
-    row(ui, "行号", "在代码左侧显示行号", |ui| {
-        if ui.switch(&mut editor.line_numbers, "").changed() {
-            inputs_changed = true;
-        }
-    });
+    ui.text(crate::i18n::t("显示")).muted().text_size(11.0);
     row(
         ui,
-        "小地图",
-        "在代码右侧显示代码缩略图",
+        crate::i18n::t("行号"),
+        crate::i18n::t("在代码左侧显示行号"),
+        |ui| {
+            if ui.switch(&mut editor.line_numbers, "").changed() {
+                inputs_changed = true;
+            }
+        },
+    );
+    row(
+        ui,
+        crate::i18n::t("小地图"),
+        crate::i18n::t("在代码右侧显示代码缩略图"),
         |ui| {
             if ui.switch(&mut editor.minimap, "").changed() {
                 inputs_changed = true;
@@ -500,7 +529,10 @@ fn number_row<T: Steppable>(
             .button("−")
             .small()
             .ghost()
-            .tooltip(format!("减小{label}"))
+            .tooltip(crate::i18n::fill(
+                crate::i18n::t("减小{}"),
+                &[crate::i18n::arg(&label)],
+            ))
             .clicked()
         {
             current = (current - step).max(min);
@@ -512,7 +544,10 @@ fn number_row<T: Steppable>(
             .button("+")
             .small()
             .ghost()
-            .tooltip(format!("增加{label}"))
+            .tooltip(crate::i18n::fill(
+                crate::i18n::t("增加{}"),
+                &[crate::i18n::arg(&label)],
+            ))
             .clicked()
         {
             current = (current + step).min(max);
@@ -528,28 +563,28 @@ fn number_row<T: Steppable>(
 
 fn trim_number(value: f32) -> String {
     if (value - value.round()).abs() < f32::EPSILON {
-        format!("{}", value as i64)
+        crate::i18n::arg(&(value as i64))
     } else {
         format!("{value}")
     }
 }
 
 fn about_page(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) {
-    ui.text("关于").font_semibold();
+    ui.text(crate::i18n::t("关于")).font_semibold();
     row(
         ui,
         "kova",
-        "多账号 git 身份与凭据管理（本地 GitLab / GitHub）",
+        crate::i18n::t("多账号 git 身份与凭据管理（本地 GitLab / GitHub）"),
         |ui| {
             ui.text(format!("v{}", gitwho::VERSION)).muted().text_sm();
         },
     );
     row(
         ui,
-        "检查更新",
-        "从 GitHub Releases 比对最新版本",
+        crate::i18n::t("检查更新"),
+        crate::i18n::t("从 GitHub Releases 比对最新版本"),
         |ui| {
-            if ui.button("检查更新").small().clicked() {
+            if ui.button(crate::i18n::t("检查更新")).small().clicked() {
                 dialog.check_update_requested = true;
             }
         },

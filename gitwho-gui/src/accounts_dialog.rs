@@ -129,7 +129,7 @@ impl AccountsDialog {
     /// list and starts a fresh draft.
     pub fn save(&mut self, path: Option<&Path>) -> Result<(), String> {
         let Some(path) = path else {
-            let message = "没有可保存的账号配置文件".to_string();
+            let message = crate::i18n::t("没有可保存的账号配置文件").to_string();
             self.status = Some(message.clone());
             return Err(message);
         };
@@ -142,7 +142,10 @@ impl AccountsDialog {
             let row = self.draft_row();
             let problems = model::check_patterns(&row);
             if let Some(problem) = problems.first() {
-                let message = format!("匹配规则「{}」无效", problem.pattern);
+                let message = crate::i18n::fill(
+                    crate::i18n::t("匹配规则「{}」无效"),
+                    &[crate::i18n::arg(&problem.pattern)],
+                );
                 self.status = Some(message.clone());
                 return Err(message);
             }
@@ -159,14 +162,14 @@ impl AccountsDialog {
             provider: "github".to_string(),
             ..Form::default()
         };
-        self.status = Some("已保存，运行 gitwho sync 生效".to_string());
+        self.status = Some(crate::i18n::t("已保存，运行 gitwho sync 生效").to_string());
         Ok(())
     }
 
     /// Deletes the account at `index` from the file and reloads the list.
     pub fn delete(&mut self, path: Option<&Path>, index: usize) -> Result<(), String> {
         let Some(path) = path else {
-            let message = "没有可保存的账号配置文件".to_string();
+            let message = crate::i18n::t("没有可保存的账号配置文件").to_string();
             self.status = Some(message.clone());
             return Err(message);
         };
@@ -178,7 +181,7 @@ impl AccountsDialog {
         let _ = self.view.reload(Some(path));
         self.editing = None;
         self.adding = false;
-        self.status = Some("已删除，运行 gitwho sync 生效".to_string());
+        self.status = Some(crate::i18n::t("已删除，运行 gitwho sync 生效").to_string());
         Ok(())
     }
 }
@@ -224,14 +227,14 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                         .py(12)
                         .items_center()
                         .children(|ui| {
-                            ui.text("管理账号").font_semibold().text_size(17.0);
+                            ui.text(crate::i18n::t("管理账号")).font_semibold().text_size(17.0);
                             ui.spacer();
                             if ui
-                                .button("关闭管理账号")
+                                .button(crate::i18n::t("关闭管理账号"))
                                 .icon(IconName::Close)
                                 .icon_only()
                                 .ghost()
-                                .tooltip("关闭")
+                                .tooltip(crate::i18n::t("关闭"))
                                 .clicked()
                             {
                                 dialog.open = false;
@@ -267,11 +270,11 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                                     .text_sm()
                                     .truncate();
                                     ui.spacer();
-                                    if ui.button(format!("编辑 {}", row.name)).small().clicked() {
+                                    if ui.button(crate::i18n::fill(crate::i18n::t("编辑 {}"), &[crate::i18n::arg(&row.name)])).small().clicked() {
                                         dialog.begin_edit(index);
                                     }
                                     if ui
-                                        .button(format!("删除 {}", row.name))
+                                        .button(crate::i18n::fill(crate::i18n::t("删除 {}"), &[crate::i18n::arg(&row.name)]))
                                         .small()
                                         .ghost()
                                         .clicked()
@@ -280,7 +283,7 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                                     }
                                 });
                         }
-                        if ui.button("＋ 新增账号").small().outline().clicked() {
+                        if ui.button(crate::i18n::t("＋ 新增账号")).small().outline().clicked() {
                             dialog.begin_new();
                         }
                     });
@@ -291,7 +294,7 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                     let show_form = dialog.adding || dialog.editing.is_some();
                     ui.scroll().w_fill().h_fill().px(16).py(10).children(|ui| {
                         if !show_form {
-                            ui.text("点击「＋ 新增账号」新建账号，或点「编辑」修改已有账号")
+                            ui.text(crate::i18n::t("点击「＋ 新增账号」新建账号，或点「编辑」修改已有账号"))
                                 .muted()
                                 .text_sm();
                             return;
@@ -302,9 +305,9 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                                 .state
                                 .accounts
                                 .get(index)
-                                .map(|row| format!("编辑 {}", row.name))
-                                .unwrap_or_else(|| "编辑账号".to_string()),
-                            None => "新增账号".to_string(),
+                                .map(|row| crate::i18n::fill(crate::i18n::t("编辑 {}"), &[crate::i18n::arg(&row.name)]))
+                                .unwrap_or_else(|| crate::i18n::t("编辑账号").to_string()),
+                            None => crate::i18n::t("新增账号").to_string(),
                         };
                         let form = dialog.form_mut();
                         let label = |ui: &mut Ui<'_>, text: &str| {
@@ -313,11 +316,11 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                         ui.column().w_fill().gap(10).children(|ui| {
                             ui.text(title).muted().text_sm();
                             ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                label(ui, "名称");
+                                label(ui, crate::i18n::t("名称"));
                                 ui.text_input(&mut form.name).small().w_fill();
                             });
                             ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                label(ui, "提供方");
+                                label(ui, crate::i18n::t("提供方"));
                                 let options: Vec<(String, &str)> = crate::accounts_view::PROVIDERS
                                     .iter()
                                     .map(|(v, l)| (v.to_string(), *l))
@@ -326,7 +329,7 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                             });
                             if form.provider != "github" {
                                 ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                    label(ui, "服务器");
+                                    label(ui, crate::i18n::t("服务器"));
                                     ui.text_input(&mut form.url)
                                         .placeholder("https://git.example.com")
                                         .small()
@@ -336,26 +339,26 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                                 form.url.clear();
                             }
                             ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                label(ui, "登录名");
+                                label(ui, crate::i18n::t("登录名"));
                                 ui.text_input(&mut form.login).small().w_fill();
                             });
                             ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                label(ui, "邮箱");
+                                label(ui, crate::i18n::t("邮箱"));
                                 ui.text_input(&mut form.email).small().w_fill();
                             });
                             ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                label(ui, "SSH 私钥");
+                                label(ui, crate::i18n::t("SSH 私钥"));
                                 ui.text_input(&mut form.ssh_key)
                                     .placeholder("~/.ssh/id_ed25519")
                                     .small()
                                     .w_fill();
                             });
                             ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                label(ui, "git 姓名");
+                                label(ui, crate::i18n::t("git 姓名"));
                                 ui.text_input(&mut form.git_name).small().w_fill();
                             });
                             ui.row().w_fill().gap(8).items_start().children(|ui| {
-                                ui.text("匹配规则").muted().text_sm().w(80.0);
+                                ui.text(crate::i18n::t("匹配规则")).muted().text_sm().w(80.0);
                                 ui.text_input(&mut form.matches)
                                     .placeholder("github.com/org/**")
                                     .small()
@@ -363,7 +366,7 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                                     .w_fill();
                             });
                             ui.row().w_fill().gap(8).items_start().children(|ui| {
-                                ui.text("目录前缀").muted().text_sm().w(80.0);
+                                ui.text(crate::i18n::t("目录前缀")).muted().text_sm().w(80.0);
                                 ui.text_input(&mut form.paths)
                                     .placeholder("~/workspace")
                                     .small()
@@ -372,7 +375,7 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                             });
                             // Where credentials and their scopes live:
                             // kova stores none of them (R10).
-                            ui.text("凭据与权限由各平台管理：GitHub 用 gh auth login --scopes …，Gitea 用 tea login add，GitLab 用系统钥匙串")
+                            ui.text(crate::i18n::t("凭据与权限由各平台管理：GitHub 用 gh auth login --scopes …，Gitea 用 tea login add，GitLab 用系统钥匙串"))
                                 .muted()
                                 .text_size(11.0);
                         });
@@ -389,10 +392,10 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                         .items_center()
                         .children(|ui| {
                             if show_form {
-                                if ui.button("保存").primary().clicked() {
+                                if ui.button(crate::i18n::t("保存")).primary().clicked() {
                                     let _ = dialog.save(path);
                                 }
-                                if ui.button("取消").ghost().clicked() {
+                                if ui.button(crate::i18n::t("取消")).ghost().clicked() {
                                     dialog.open = false;
                                 }
                             }

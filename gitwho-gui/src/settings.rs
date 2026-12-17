@@ -48,6 +48,9 @@ impl Default for EditorSettings {
 pub struct Settings {
     /// The chosen appearance; `None` follows the system.
     pub appearance: Option<Appearance>,
+    /// The interface language: English by default (release builds);
+    /// 简体中文 / 繁體中文 by choice.
+    pub language: crate::i18n::Lang,
     pub editor: EditorSettings,
 }
 
@@ -79,6 +82,13 @@ impl Settings {
             .and_then(appearance_from_str)
         {
             settings.appearance = Some(appearance);
+        }
+        if let Some(language) = document
+            .get("language")
+            .and_then(|item| item.as_str())
+            .and_then(crate::i18n::Lang::from_code)
+        {
+            settings.language = language;
         }
         if let Some(editor) = document.get("editor").and_then(|item| item.as_table_like()) {
             let mut out = EditorSettings::default();
@@ -136,6 +146,7 @@ impl Settings {
         format!(
             "# kova's own settings. Written by the settings page; hand edits are read too.\n\
              appearance = \"{appearance}\"\n\
+             language = \"{}\"\n\
              \n\
              [editor]\n\
              font = \"{}\"\n\
@@ -145,6 +156,7 @@ impl Settings {
              tab_size = {}\n\
              line_numbers = {}\n\
              minimap = {}\n",
+            self.language.code(),
             escape(&editor.font),
             number(editor.font_size),
             number(editor.line_height),
@@ -181,7 +193,7 @@ pub fn appearance_from_str(text: &str) -> Option<Appearance> {
 /// A number as TOML wants it: `24` for whole numbers, `11.5` otherwise.
 fn number(value: f32) -> String {
     if (value - value.round()).abs() < f32::EPSILON {
-        format!("{}", value as i64)
+        crate::i18n::arg(&(value as i64))
     } else {
         format!("{value}")
     }
@@ -212,6 +224,7 @@ mod tests {
         let path = dir.path().join("gui.toml");
         let settings = Settings {
             appearance: Some(Appearance::Dark),
+            language: crate::i18n::Lang::ZhTw,
             editor: EditorSettings {
                 font: "JetBrains Mono".to_string(),
                 font_size: 13.0,

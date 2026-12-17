@@ -498,9 +498,9 @@ fn render_file_tree(
                 });
             inspector.add(
                 if row.entry.is_dir {
-                    "文件树目录"
+                    crate::i18n::t("文件树目录")
                 } else {
-                    "文件树文件"
+                    crate::i18n::t("文件树文件")
                 },
                 row.entry.name.clone(),
                 response.rect(),
@@ -517,7 +517,7 @@ fn render_file_tree(
             // The row's context menu, as winc's tree has: the
             // file's own actions, on the file.
             ui.context_menu(&response).children(|ui| {
-                if ui.menu_item("新建文件").clicked() {
+                if ui.menu_item(crate::i18n::t("新建文件")).clicked() {
                     let dir = if row.entry.is_dir {
                         row.entry.path.clone()
                     } else {
@@ -530,14 +530,14 @@ fn render_file_tree(
                     view.new_file_in = Some(dir);
                     view.new_file_name.clear();
                 }
-                if ui.menu_item("在访达中显示").clicked() {
+                if ui.menu_item(crate::i18n::t("在访达中显示")).clicked() {
                     std::process::Command::new("open")
                         .arg("-R")
                         .arg(&row.entry.path)
                         .spawn()
                         .ok();
                 }
-                if ui.menu_item("复制路径").clicked() {
+                if ui.menu_item(crate::i18n::t("复制路径")).clicked() {
                     if let Ok(mut child) = std::process::Command::new("pbcopy")
                         .stdin(std::process::Stdio::piped())
                         .spawn()
@@ -565,7 +565,7 @@ fn render_search_panel(
 ) {
     let theme = ui.theme();
     ui.text_input(&mut view.search_query)
-        .placeholder("搜索仓库内容")
+        .placeholder(crate::i18n::t("搜索仓库内容"))
         .small()
         .w_fill();
     if view.search_loaded_for != view.search_query {
@@ -573,17 +573,22 @@ fn render_search_panel(
         view.search_loaded_for = view.search_query.clone();
     }
     if view.search_query.trim().is_empty() {
-        ui.text("输入关键词搜索仓库文件内容").muted().text_sm();
+        ui.text(crate::i18n::t("输入关键词搜索仓库文件内容"))
+            .muted()
+            .text_sm();
         return;
     }
     if view.search_results.is_empty() {
-        ui.text("没有匹配的行").muted().text_sm();
+        ui.text(crate::i18n::t("没有匹配的行")).muted().text_sm();
         return;
     }
     let hits = view.search_results.clone();
-    ui.text(format!("{} 条匹配", hits.len()))
-        .muted()
-        .text_size(11.0);
+    ui.text(crate::i18n::fill(
+        crate::i18n::t("{} 条匹配"),
+        &[crate::i18n::arg(&hits.len())],
+    ))
+    .muted()
+    .text_size(11.0);
     ui.list(hits.len())
         .row_height(40.0)
         .w(TREE_WIDTH)
@@ -623,7 +628,7 @@ fn render_search_panel(
                     });
                 });
             inspector.add(
-                "搜索结果",
+                crate::i18n::t("搜索结果"),
                 format!("{}:{}", hit.relative, hit.line),
                 response.rect(),
             );
@@ -673,7 +678,7 @@ fn render_history_panel(
         return;
     }
     if view.history.is_empty() {
-        ui.text("没有提交历史").muted().text_sm();
+        ui.text(crate::i18n::t("没有提交历史")).muted().text_sm();
         return;
     }
     let mut rows = Vec::new();
@@ -738,7 +743,11 @@ fn render_history_panel(
                             });
                         });
                     });
-                inspector.add("历史提交", commit.short.clone(), response.rect());
+                inspector.add(
+                    crate::i18n::t("历史提交"),
+                    commit.short.clone(),
+                    response.rect(),
+                );
                 if response.clicked() && view.history_selected != Some(ci) {
                     view.select_history_file(ci, 0);
                 }
@@ -793,7 +802,11 @@ fn render_history_panel(
                                 .text_color(theme.danger);
                         }
                     });
-                inspector.add("历史文件", file.path.clone(), response.rect());
+                inspector.add(
+                    crate::i18n::t("历史文件"),
+                    file.path.clone(),
+                    response.rect(),
+                );
                 if response.clicked() {
                     view.select_history_file(ci, fi);
                 }
@@ -813,7 +826,8 @@ fn render_history_diff(
 ) {
     let theme = ui.theme();
     let Some(ci) = view.history_selected else {
-        ui.text("在左侧选择一次提交查看改动").muted();
+        ui.text(crate::i18n::t("在左侧选择一次提交查看改动"))
+            .muted();
         return;
     };
     let Some(commit) = view.history.get(ci).cloned() else {
@@ -851,9 +865,9 @@ fn render_history_diff(
     }
     if view.history_diff.is_empty() {
         ui.text(if file.is_some() {
-            "这个文件在提交里没有文本差异"
+            crate::i18n::t("这个文件在提交里没有文本差异")
         } else {
-            "在左侧选择文件查看差异"
+            crate::i18n::t("在左侧选择文件查看差异")
         })
         .muted()
         .text_sm();
@@ -935,7 +949,12 @@ fn render_history_diff(
                                 .justify_center()
                                 .items_center()
                                 .children(|ui| {
-                                    ui.text(format!("{count} 行未改动")).text_size(11.0).muted();
+                                    ui.text(crate::i18n::fill(
+                                        crate::i18n::t("{} 行未改动"),
+                                        &[crate::i18n::arg(&count)],
+                                    ))
+                                    .text_size(11.0)
+                                    .muted();
                                 });
                         }
                         crate::history::DiffRow::Hunk(header) => {
@@ -1065,7 +1084,7 @@ fn render_history_diff(
             });
         });
     inspector.add(
-        "历史差异区",
+        crate::i18n::t("历史差异区"),
         file.map(|f| f.path.clone()).unwrap_or(commit.short),
         response.rect(),
     );
@@ -1082,7 +1101,7 @@ pub fn render(
 
     ui.column().w_fill().h_fill().children(|ui| {
         let Some(repo) = view.repo.clone() else {
-            ui.text("从仓库面板打开浏览").muted();
+            ui.text(crate::i18n::t("从仓库面板打开浏览")).muted();
             return;
         };
 
@@ -1106,9 +1125,9 @@ pub fn render(
                         .items_center()
                         .children(|ui| {
                             for (panel, label, icon) in [
-                                (Panel::Files, "文件", IconName::Files),
-                                (Panel::Search, "搜索", IconName::Search),
-                                (Panel::History, "历史", IconName::History),
+                                (Panel::Files, crate::i18n::t("文件"), IconName::Files),
+                                (Panel::Search, crate::i18n::t("搜索"), IconName::Search),
+                                (Panel::History, crate::i18n::t("历史"), IconName::History),
                             ] {
                                 let button = ui.button(label).icon(icon).icon_only().tooltip(label);
                                 let button = if view.panel == panel {
@@ -1189,19 +1208,22 @@ pub fn render(
                                         }
                                         if active
                                             && ui
-                                                .button(format!("关闭 {name}"))
+                                                .button(crate::i18n::fill(
+                                                    crate::i18n::t("关闭 {}"),
+                                                    &[crate::i18n::arg(&name)],
+                                                ))
                                                 .icon(IconName::Close)
                                                 .icon_only()
                                                 .ghost()
                                                 .small()
-                                                .tooltip("关闭")
+                                                .tooltip(crate::i18n::t("关闭"))
                                                 .clicked()
                                         {
                                             view.close_tab(index);
                                             closed_this_frame = true;
                                         }
                                     });
-                                inspector.add("标签页", name.clone(), tab.1.rect());
+                                inspector.add(crate::i18n::t("标签页"), name.clone(), tab.1.rect());
                                 // A click that closed a tab must not also select
                                 // its (now shifted) index -- close_tab already
                                 // picked the neighbour (R8).
@@ -1233,15 +1255,20 @@ pub fn render(
                             };
                             if let Some((lines, truncated)) = active_text {
                                 ui.spacer();
-                                ui.text(format!("{} 行", lines.len())).muted().text_sm();
+                                ui.text(crate::i18n::fill(
+                                    crate::i18n::t("{} 行"),
+                                    &[crate::i18n::arg(&lines.len())],
+                                ))
+                                .muted()
+                                .text_sm();
                                 if truncated {
-                                    ui.badge("已截断").tone(cpui::Tone::Warning);
+                                    ui.badge(crate::i18n::t("已截断")).tone(cpui::Tone::Warning);
                                 }
                                 if !is_md {
                                     if view.searching {
                                         let input = ui
                                             .text_input(&mut view.search_file)
-                                            .placeholder("在文件中查找")
+                                            .placeholder(crate::i18n::t("在文件中查找"))
                                             .small()
                                             .w(180.0);
                                         let response = input.response();
@@ -1269,12 +1296,19 @@ pub fn render(
                                                     Some(matching[view.search_cursor]);
                                             }
                                             let position = if matching.is_empty() {
-                                                "0 行匹配".to_string()
+                                                crate::i18n::t("0 行匹配").to_string()
                                             } else {
-                                                format!(
-                                                    "{}/{} 行匹配",
-                                                    view.search_cursor.min(matching.len() - 1) + 1,
-                                                    matching.len()
+                                                crate::i18n::fill(
+                                                    crate::i18n::t("{}/{} 行匹配"),
+                                                    &[
+                                                        crate::i18n::arg(
+                                                            &(view
+                                                                .search_cursor
+                                                                .min(matching.len() - 1)
+                                                                + 1),
+                                                        ),
+                                                        crate::i18n::arg(&matching.len()),
+                                                    ],
                                                 )
                                             };
                                             ui.text(position).muted().text_sm();
@@ -1282,12 +1316,12 @@ pub fn render(
                                             view.search_cursor = 0;
                                         }
                                         if ui
-                                            .button("关闭查找")
+                                            .button(crate::i18n::t("关闭查找"))
                                             .icon(IconName::Close)
                                             .icon_only()
                                             .ghost()
                                             .small()
-                                            .tooltip("关闭查找")
+                                            .tooltip(crate::i18n::t("关闭查找"))
                                             .clicked()
                                         {
                                             view.searching = false;
@@ -1296,14 +1330,18 @@ pub fn render(
                                         }
                                     } else {
                                         let find = ui
-                                            .button("查找")
+                                            .button(crate::i18n::t("查找"))
                                             .icon(IconName::Search)
                                             .icon_only()
                                             .ghost()
                                             .small()
-                                            .tooltip("在文件中查找")
+                                            .tooltip(crate::i18n::t("在文件中查找"))
                                             .response();
-                                        inspector.add("查找按钮", "在文件中查找", find.rect());
+                                        inspector.add(
+                                            crate::i18n::t("查找按钮"),
+                                            crate::i18n::t("在文件中查找"),
+                                            find.rect(),
+                                        );
                                         if find.clicked() {
                                             view.searching = true;
                                             view.focus_find = true;
@@ -1321,7 +1359,7 @@ pub fn render(
                     // The active file, or the invitation to pick one.
                     match view.active_tab().cloned() {
                         None => {
-                            ui.text("点一个文件查看内容").muted();
+                            ui.text(crate::i18n::t("点一个文件查看内容")).muted();
                         }
                         Some(OpenTab {
                             name,
@@ -1329,7 +1367,7 @@ pub fn render(
                             ..
                         }) => {
                             ui.text(name).font_semibold();
-                            ui.text("二进制文件").muted();
+                            ui.text(crate::i18n::t("二进制文件")).muted();
                         }
                         Some(OpenTab {
                             name,
@@ -1497,7 +1535,11 @@ pub fn render(
                                                 });
                                             });
                                     });
-                                inspector.add("代码预览区", file_name.clone(), pane.1.rect());
+                                inspector.add(
+                                    crate::i18n::t("代码预览区"),
+                                    file_name.clone(),
+                                    pane.1.rect(),
+                                );
                                 if let Some(row) = pending_scroll {
                                     ui.set_scroll_offset(&pane.1, row as f32 * line_height);
                                 }
@@ -1549,7 +1591,7 @@ fn render_minimap(
         .children(|ui| {
             let map = ui
                 .canvas(MINIMAP_WIDTH, cpui::Sizing::FILL)
-                .aria_label("小地图")
+                .aria_label(crate::i18n::t("小地图"))
                 .paint(move |p| {
                     let (_, viewport_h) = p.size();
                     if viewport_h <= 0.0 {

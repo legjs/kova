@@ -288,16 +288,16 @@ fn render_toolbar(ui: &mut Ui<'_>, view: &mut ReposView, config_file: Option<&Pa
             // it is typed, because a search that waited for Enter is a
             // search answering a question the user has moved past.
             ui.text_input(&mut view.search)
-                .placeholder("搜索仓库")
+                .placeholder(crate::i18n::t("搜索仓库"))
                 .small()
                 .w(200.0);
 
             // The visibility filter, as a small segmented control.
             let mut filter = view.filter;
             ui.segmented(&mut filter).small().children(|group| {
-                group.item(RepoFilter::All, "全部");
-                group.item(RepoFilter::Private, "私有");
-                group.item(RepoFilter::Public, "公开");
+                group.item(RepoFilter::All, crate::i18n::t("全部"));
+                group.item(RepoFilter::Private, crate::i18n::t("私有"));
+                group.item(RepoFilter::Public, crate::i18n::t("公开"));
             });
             view.filter = filter;
 
@@ -306,18 +306,18 @@ fn render_toolbar(ui: &mut Ui<'_>, view: &mut ReposView, config_file: Option<&Pa
             // checkbox holds the flag itself, and the marks follow it at
             // once (R8).
             let mut show_local = view.show_local;
-            ui.checkbox(&mut show_local, "标记本地克隆");
+            ui.checkbox(&mut show_local, crate::i18n::t("标记本地克隆"));
             if show_local != view.show_local {
                 view.show_local = show_local;
                 remark_local(view, config_file);
             }
 
             if ui
-                .button("刷新")
+                .button(crate::i18n::t("刷新"))
                 .icon(IconName::Refresh)
                 .icon_only()
                 .ghost()
-                .tooltip("刷新")
+                .tooltip(crate::i18n::t("刷新"))
                 .small()
                 .clicked()
             {
@@ -330,13 +330,19 @@ fn render_toolbar(ui: &mut Ui<'_>, view: &mut ReposView, config_file: Option<&Pa
         if view.state.listed {
             let (_accounts, repos, cloned) = counts(&view.state);
             let cloned_note = if view.show_local {
-                format!(" · {cloned} 个已克隆")
+                crate::i18n::fill(
+                    crate::i18n::t(" · {} 个已克隆"),
+                    &[crate::i18n::arg(&cloned)],
+                )
             } else {
                 String::new()
             };
-            ui.text(format!("共 {repos} 个仓库{cloned_note}"))
-                .muted()
-                .text_size(11.5);
+            ui.text(crate::i18n::fill(
+                crate::i18n::t("共 {} 个仓库{}"),
+                &[crate::i18n::arg(&repos), crate::i18n::arg(&cloned_note)],
+            ))
+            .muted()
+            .text_size(11.5);
         }
 
         if let Some(error) = &view.error {
@@ -517,10 +523,10 @@ fn render_repositories(
                 ui.column().gap(8).items_center().children(|ui| {
                     ui.icon(IconName::FolderOpen);
                     if view.state.listed {
-                        ui.text("这些账号下没有仓库").muted();
+                        ui.text(crate::i18n::t("这些账号下没有仓库")).muted();
                     } else {
-                        ui.text("点「刷新」列出仓库").muted();
-                        ui.text("每个账号用自己的 token 列出，互相隔离")
+                        ui.text(crate::i18n::t("点「刷新」列出仓库")).muted();
+                        ui.text(crate::i18n::t("每个账号用自己的 token 列出，互相隔离"))
                             .muted()
                             .text_sm();
                     }
@@ -592,7 +598,12 @@ fn render_repositories(
         ui.row().w_fill().gap(8).items_center().children(|ui| {
             widgets::dot(ui, crate::theme::account_color(&group.account));
             ui.text(group.account.clone()).font_semibold();
-            ui.text(format!("{} 个仓库", repos.len())).muted().text_sm();
+            ui.text(crate::i18n::fill(
+                crate::i18n::t("{} 个仓库"),
+                &[crate::i18n::arg(&repos.len())],
+            ))
+            .muted()
+            .text_sm();
         });
 
         ui.grid(440.0).gap(8).children(|ui| {
@@ -666,7 +677,7 @@ fn render_repo(
                     widgets::tag(ui, "fork", widgets::TagTone::Neutral);
                 }
                 if repo.archived {
-                    widgets::tag(ui, "已归档", widgets::TagTone::Warn);
+                    widgets::tag(ui, crate::i18n::t("已归档"), widgets::TagTone::Warn);
                 }
                 widgets::tag(
                     ui,
@@ -684,7 +695,7 @@ fn render_repo(
                 // word -- the whole row of marks should read as marks.
                 if local {
                     ui.icon(IconName::Check)
-                        .tooltip("已克隆")
+                        .tooltip(crate::i18n::t("已克隆"))
                         .text_color(theme.success);
                 }
 
@@ -693,11 +704,11 @@ fn render_repo(
                 // the user works in is a question only they can answer.
                 if let Some(path) = &repo.local_path {
                     if ui
-                        .button("浏览")
+                        .button(crate::i18n::t("浏览"))
                         .icon(IconName::FolderOpen)
                         .icon_only()
                         .ghost()
-                        .tooltip("浏览")
+                        .tooltip(crate::i18n::t("浏览"))
                         .clicked()
                     {
                         opened = Some(path.clone());
@@ -712,15 +723,20 @@ fn render_repo(
                         .as_ref()
                         .map(|job| job.progress.clone())
                         .unwrap_or_default();
-                    ui.text(format!("克隆中 · {progress}")).muted().text_sm();
+                    ui.text(crate::i18n::fill(
+                        crate::i18n::t("克隆中 · {}"),
+                        &[crate::i18n::arg(&progress)],
+                    ))
+                    .muted()
+                    .text_sm();
                 } else if view.clone.is_some() {
-                    ui.text("等待克隆").muted().text_sm();
+                    ui.text(crate::i18n::t("等待克隆")).muted().text_sm();
                 } else if ui
-                    .button("克隆")
+                    .button(crate::i18n::t("克隆"))
                     .icon(IconName::Download)
                     .icon_only()
                     .ghost()
-                    .tooltip("克隆")
+                    .tooltip(crate::i18n::t("克隆"))
                     .clicked()
                 {
                     // The destination is picked before anything is written:
@@ -746,14 +762,14 @@ fn render_repo(
                 // is for before it is opened -- an icon alone made the user
                 // hover to find out (R8).
                 let open_with = ui
-                    .button("打开方式")
+                    .button(crate::i18n::t("打开方式"))
                     .icon_end(IconName::ChevronDown)
                     .outline()
                     .small()
                     .response();
                 ui.dropdown_menu(&open_with).children(|ui| {
                     if ui
-                        .menu_item("在终端打开")
+                        .menu_item(crate::i18n::t("在终端打开"))
                         .icon(IconName::Terminal)
                         .clicked()
                     {
@@ -767,7 +783,7 @@ fn render_repo(
                         }
                     }
                     if ui
-                        .menu_item("在访达中显示")
+                        .menu_item(crate::i18n::t("在访达中显示"))
                         .icon(IconName::FolderOpen)
                         .clicked()
                     {
@@ -780,7 +796,7 @@ fn render_repo(
                         }
                     }
                     if ui
-                        .menu_item("用 VS Code 打开")
+                        .menu_item(crate::i18n::t("用 VS Code 打开"))
                         .icon(IconName::Code)
                         .clicked()
                     {
@@ -794,7 +810,7 @@ fn render_repo(
                         }
                     }
                     if ui
-                        .menu_item("用 Cursor 打开")
+                        .menu_item(crate::i18n::t("用 Cursor 打开"))
                         .icon(IconName::Code)
                         .clicked()
                     {
@@ -808,7 +824,7 @@ fn render_repo(
                         }
                     }
                     if ui
-                        .menu_item("用默认编辑器打开")
+                        .menu_item(crate::i18n::t("用默认编辑器打开"))
                         .icon(IconName::FileText)
                         .clicked()
                     {
@@ -818,7 +834,7 @@ fn render_repo(
                     }
                     ui.menu_separator();
                     if ui
-                        .menu_item("在浏览器打开仓库页")
+                        .menu_item(crate::i18n::t("在浏览器打开仓库页"))
                         .icon(IconName::Globe)
                         .clicked()
                     {
@@ -841,9 +857,12 @@ fn render_repo(
 
             // The footer: when it changed, and where it is when it is here.
             ui.row().w_fill().gap(8).items_center().children(|ui| {
-                ui.text(format!("更新于 {}", repo.updated_at))
-                    .muted()
-                    .text_size(11.0);
+                ui.text(crate::i18n::fill(
+                    crate::i18n::t("更新于 {}"),
+                    &[crate::i18n::arg(&repo.updated_at)],
+                ))
+                .muted()
+                .text_size(11.0);
                 if let Some(path) = &repo.local_path {
                     ui.icon(IconName::FolderOpen);
                     ui.text(path.display().to_string())
@@ -875,10 +894,18 @@ fn render_repo(
         .is_some_and(|(name, _)| *name == repo.full_name)
     {
         let dialog = ui
-            .alert_dialog("confirm-clone", format!("克隆 {}？", repo.full_name))
-            .description("选择存放位置后开始克隆；token 按需读取，不写入配置。")
-            .confirm("选择位置并克隆")
-            .cancel("取消");
+            .alert_dialog(
+                "confirm-clone",
+                crate::i18n::fill(
+                    crate::i18n::t("克隆 {}？"),
+                    &[crate::i18n::arg(&repo.full_name)],
+                ),
+            )
+            .description(crate::i18n::t(
+                "选择存放位置后开始克隆；token 按需读取，不写入配置。",
+            ))
+            .confirm(crate::i18n::t("选择位置并克隆"))
+            .cancel(crate::i18n::t("取消"));
         if dialog.confirmed() {
             view.confirm_clone = None;
             let key = ("clone", repo.full_name.clone());
@@ -910,7 +937,7 @@ fn spawn_clone(
     let (sender, receiver) = std::sync::mpsc::channel();
     view.clone = Some(CloneJob {
         repo: repo.full_name.clone(),
-        progress: "准备中".to_string(),
+        progress: crate::i18n::t("准备中").to_string(),
         receiver,
     });
 
@@ -957,16 +984,22 @@ fn clone_into(
 ) -> Result<(), String> {
     use std::io::{BufRead, BufReader};
 
-    let config_path = config_path.ok_or("没有账号配置文件，无法取到凭据")?;
+    let config_path = config_path.ok_or(crate::i18n::t("没有账号配置文件，无法取到凭据"))?;
     let config = gitwho::config::Config::load(config_path).map_err(|e| e.to_string())?;
-    let account = config
-        .account(account)
-        .ok_or_else(|| format!("账号 {account} 不在配置里"))?;
+    let account = config.account(account).ok_or_else(|| {
+        crate::i18n::fill(
+            crate::i18n::t("账号 {} 不在配置里"),
+            &[crate::i18n::arg(&account)],
+        )
+    })?;
     let plan = gitwho::exec::plan_env(&gitwho::sources::ProcessRunner::unshimmed(), account)
         .map_err(|e| e.to_string())?;
 
     if destination.exists() {
-        return Err(format!("{} 已存在，未覆盖", destination.display()));
+        return Err(crate::i18n::fill(
+            crate::i18n::t("{} 已存在，未覆盖"),
+            &[crate::i18n::arg(&destination.display())],
+        ));
     }
 
     // The credential helper reads the token from the child's environment,
@@ -1001,9 +1034,12 @@ fn clone_into(
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
 
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("无法运行 git：{error}"))?;
+    let mut child = command.spawn().map_err(|error| {
+        crate::i18n::fill(
+            crate::i18n::t("无法运行 git：{}"),
+            &[crate::i18n::arg(&error)],
+        )
+    })?;
     if let Some(stderr) = child.stderr.take() {
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
             let line = line.trim();
@@ -1014,15 +1050,18 @@ fn clone_into(
             }
         }
     }
-    let status = child
-        .wait()
-        .map_err(|error| format!("等待 git 失败：{error}"))?;
+    let status = child.wait().map_err(|error| {
+        crate::i18n::fill(
+            crate::i18n::t("等待 git 失败：{}"),
+            &[crate::i18n::arg(&error)],
+        )
+    })?;
     if status.success() {
         Ok(())
     } else {
-        Err(format!(
-            "git clone 失败（退出码 {}）",
-            status.code().unwrap_or(-1)
+        Err(crate::i18n::fill(
+            crate::i18n::t("git clone 失败（退出码 {}）"),
+            &[crate::i18n::arg(&status.code().unwrap_or(-1))],
         ))
     }
 }
@@ -1038,7 +1077,7 @@ fn run_listing(
     local: bool,
 ) -> Result<ReposState, String> {
     let Some(config_file) = config_file else {
-        return Err("没有可用的账号配置文件".to_string());
+        return Err(crate::i18n::t("没有可用的账号配置文件").to_string());
     };
 
     let config = gitwho::config::Config::load(config_file)

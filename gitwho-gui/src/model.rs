@@ -821,16 +821,16 @@ pub fn resolve_dir(config: &Config, dir: &Path) -> ResolveOutcome {
 /// pattern from a coincidence (R8).
 pub fn resolve_status_label(outcome: &ResolveOutcome) -> (&'static str, &'static str) {
     match outcome {
-        ResolveOutcome::Resolved { .. } => ("已匹配", "找到了明确认领这个仓库的账号，结论可靠。"),
+        ResolveOutcome::Resolved { .. } => (crate::i18n::t("已匹配"), crate::i18n::t("找到了明确认领这个仓库的账号，结论可靠。")),
         ResolveOutcome::Unmatched => (
-            "未匹配",
-            "找到了远程仓库，却没有账号声明它；只能落到默认账号，凭据助手会拒绝。",
+            crate::i18n::t("未匹配"),
+            crate::i18n::t("找到了远程仓库，却没有账号声明它；只能落到默认账号，凭据助手会拒绝。"),
         ),
         ResolveOutcome::Default { .. } => (
-            "默认兜底",
-            "没有任何依据能确定这个仓库属于谁：既没有远程仓库，也没有路径前缀命中；只能落到默认账号，凭据助手会拒绝。",
+            crate::i18n::t("默认兜底"),
+            crate::i18n::t("没有任何依据能确定这个仓库属于谁：既没有远程仓库，也没有路径前缀命中；只能落到默认账号，凭据助手会拒绝。"),
         ),
-        ResolveOutcome::Error(_) => ("错误", "没有得出结论：路径无效，或账号配置有问题。"),
+        ResolveOutcome::Error(_) => (crate::i18n::t("错误"), crate::i18n::t("没有得出结论：路径无效，或账号配置有问题。")),
     }
 }
 
@@ -932,9 +932,12 @@ pub fn list_repos_for(
     runner: &dyn Runner,
     local: &[gitwho::local::LocalRepo],
 ) -> Result<RepoGroup, String> {
-    let account = config
-        .account(name)
-        .ok_or_else(|| format!("没有名为 {name} 的账号"))?;
+    let account = config.account(name).ok_or_else(|| {
+        crate::i18n::fill(
+            crate::i18n::t("没有名为 {} 的账号"),
+            &[crate::i18n::arg(&name)],
+        )
+    })?;
 
     gitwho::repos::list(account, runner)
         .map(|mut listed| {
@@ -975,12 +978,12 @@ pub fn repo_name(full_name: &str) -> &str {
 /// did not make (R8).
 pub fn visibility_label(repo: &RepoRow, provider: &str) -> &'static str {
     if provider == "gitea" {
-        return "未标注";
+        return crate::i18n::t("未标注");
     }
     if repo.private {
-        "私有"
+        crate::i18n::t("私有")
     } else {
-        "公开"
+        crate::i18n::t("公开")
     }
 }
 
@@ -1142,9 +1145,9 @@ fn error_state(check: &str, message: String) -> DoctorState {
 /// warning).
 pub fn level_label(level: Level) -> &'static str {
     match level {
-        Level::Ok => "正常",
-        Level::Warn => "警告",
-        Level::Problem => "问题",
+        Level::Ok => crate::i18n::t("正常"),
+        Level::Warn => crate::i18n::t("警告"),
+        Level::Problem => crate::i18n::t("问题"),
     }
 }
 
@@ -1405,8 +1408,11 @@ match = ["git.example.com/**"]
             local_path: None,
         };
 
-        assert_eq!(visibility_label(&private, "github"), "私有");
-        assert_eq!(visibility_label(&private, "gitea"), "未标注");
+        assert_eq!(visibility_label(&private, "github"), crate::i18n::t("私有"));
+        assert_eq!(
+            visibility_label(&private, "gitea"),
+            crate::i18n::t("未标注")
+        );
     }
 
     /// tea's answer carries no visibility field, so the panel says so rather
@@ -1426,7 +1432,7 @@ match = ["git.example.com/**"]
             local_path: None,
         };
 
-        assert_eq!(visibility_label(&repo, "gitea"), "未标注");
+        assert_eq!(visibility_label(&repo, "gitea"), crate::i18n::t("未标注"));
     }
 
     /// A row with the three fields every test here needs.

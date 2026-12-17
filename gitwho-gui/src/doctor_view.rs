@@ -56,7 +56,7 @@ impl DoctorView {
     /// be a test of the user's machine (R8).
     pub fn run(&mut self, config_file: Option<&Path>) {
         let Some(config_file) = config_file else {
-            self.error = Some("没有可用的账号配置文件".to_string());
+            self.error = Some(crate::i18n::t("没有可用的账号配置文件").to_string());
             return;
         };
         self.state = Some(model::run_doctor_at(config_file, None));
@@ -89,7 +89,7 @@ pub fn render(ui: &mut Ui<'_>, view: &mut DoctorView, _config_file: Option<&Path
                 .rounded(theme.radius_lg)
                 .children(|ui| {
                     ui.icon(cpui::IconName::ShieldCheck);
-                    ui.text("点右上角的「重新检查」检查账号配置和 git 接线是否一致。")
+                    ui.text(crate::i18n::t("点右上角的「重新检查」检查账号配置和 git 接线是否一致。"))
                         .muted();
                 });
             return;
@@ -142,7 +142,7 @@ pub fn render(ui: &mut Ui<'_>, view: &mut DoctorView, _config_file: Option<&Path
         // fixes are. The prototype's last line of the doctor page.
         widgets::note(
             ui,
-            "本面板只报告问题，不提供修改接线入口 · 修复请在 CLI 执行 gitwho init / gitwho sync · 全流程非零退出，可进 CI",
+            crate::i18n::t("本面板只报告问题，不提供修改接线入口 · 修复请在 CLI 执行 gitwho init / gitwho sync · 全流程非零退出，可进 CI"),
         );
     });
 }
@@ -179,16 +179,16 @@ fn render_summary(ui: &mut Ui<'_>, state: &DoctorState) {
         .children(|ui| {
             widgets::card_header(
                 ui,
-                "doctor 只读体检",
-                "不修改任何接线 · 有问题只报告，不修复",
+                crate::i18n::t("doctor 只读体检"),
+                crate::i18n::t("不修改任何接线 · 有问题只报告，不修复"),
             );
             widgets::card_body(ui, |ui| {
                 ui.row().w_fill().gap(26).children(|ui| {
                     for (label, value, color) in [
-                        ("检查项", total, theme.foreground),
-                        ("通过", ok, theme.success),
-                        ("警告", warn, theme.warning),
-                        ("错误", problem, theme.danger),
+                        (crate::i18n::t("检查项"), total, theme.foreground),
+                        (crate::i18n::t("通过"), ok, theme.success),
+                        (crate::i18n::t("警告"), warn, theme.warning),
+                        (crate::i18n::t("错误"), problem, theme.danger),
                     ] {
                         ui.column().gap(2).children(|ui| {
                             ui.text(label).muted().text_size(11.0);

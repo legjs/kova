@@ -136,17 +136,30 @@ pub fn save(path: &Path, state: &ReposState) -> Result<(), String> {
     // back as a listing missing half its repositories.
     let temporary = path.with_extension("cache.tmp");
     {
-        let mut file = std::fs::File::create(&temporary)
-            .map_err(|error| format!("无法写入仓库缓存：{error}"))?;
+        let mut file = std::fs::File::create(&temporary).map_err(|error| {
+            crate::i18n::fill(
+                crate::i18n::t("无法写入仓库缓存：{}"),
+                &[crate::i18n::arg(&error)],
+            )
+        })?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
         }
-        file.write_all(text.as_bytes())
-            .map_err(|error| format!("无法写入仓库缓存：{error}"))?;
+        file.write_all(text.as_bytes()).map_err(|error| {
+            crate::i18n::fill(
+                crate::i18n::t("无法写入仓库缓存：{}"),
+                &[crate::i18n::arg(&error)],
+            )
+        })?;
     }
-    std::fs::rename(&temporary, path).map_err(|error| format!("无法写入仓库缓存：{error}"))
+    std::fs::rename(&temporary, path).map_err(|error| {
+        crate::i18n::fill(
+            crate::i18n::t("无法写入仓库缓存：{}"),
+            &[crate::i18n::arg(&error)],
+        )
+    })
 }
 
 /// The path a text field takes: `\` escapes itself, `\t` and `\n` their

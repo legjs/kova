@@ -64,16 +64,25 @@ impl StatusAction {
 /// 界面的语言是中文，菜单也是中文（与 CLI 的英文输出不同，这是刻意的）。
 pub fn menu_entries() -> Vec<Option<(isize, &'static str)>> {
     vec![
-        Some((StatusAction::ShowWindow.tag(), "显示窗口")),
+        Some((StatusAction::ShowWindow.tag(), crate::i18n::t("显示窗口"))),
         None,
-        Some((StatusAction::Theme(Appearance::Light).tag(), "浅色")),
-        Some((StatusAction::Theme(Appearance::Dark).tag(), "深色")),
-        Some((StatusAction::Theme(Appearance::System).tag(), "跟随系统")),
+        Some((
+            StatusAction::Theme(Appearance::Light).tag(),
+            crate::i18n::t("浅色"),
+        )),
+        Some((
+            StatusAction::Theme(Appearance::Dark).tag(),
+            crate::i18n::t("深色"),
+        )),
+        Some((
+            StatusAction::Theme(Appearance::System).tag(),
+            crate::i18n::t("跟随系统"),
+        )),
         None,
-        Some((StatusAction::Settings.tag(), "设置…")),
-        Some((StatusAction::CheckUpdate.tag(), "检查更新…")),
+        Some((StatusAction::Settings.tag(), crate::i18n::t("设置…"))),
+        Some((StatusAction::CheckUpdate.tag(), crate::i18n::t("检查更新…"))),
         None,
-        Some((StatusAction::Quit.tag(), "退出 kova")),
+        Some((StatusAction::Quit.tag(), crate::i18n::t("退出 kova"))),
     ]
 }
 

@@ -76,21 +76,7 @@ impl Inspector {
     /// The description a click copies: the element's address, one per line
     /// and as JSON, so it reads in a message and parses in a tool.
     fn describe(item: &Item) -> String {
-        format!(
-            "元素: {} · {} · 位置 ({:.0}, {:.0}) 尺寸 {:.0}×{:.0}\n{{\"kind\":\"{}\",\"label\":\"{}\",\"x\":{:.0},\"y\":{:.0},\"w\":{:.0},\"h\":{:.0}}}",
-            item.kind,
-            item.label,
-            item.rect.x,
-            item.rect.y,
-            item.rect.w,
-            item.rect.h,
-            item.kind,
-            item.label.replace('"', "\\\""),
-            item.rect.x,
-            item.rect.y,
-            item.rect.w,
-            item.rect.h
-        )
+        crate::i18n::fill(crate::i18n::t("元素: {} · {} · 位置 ({}, {}) 尺寸 {}×{}\n{\"kind\":\"{}\",\"label\":\"{}\",\"x\":{},\"y\":{},\"w\":{},\"h\":{}}"), &[crate::i18n::arg(&item.kind), crate::i18n::arg(&item.label), format!("{:.0}", item.rect.x), format!("{:.0}", item.rect.y), format!("{:.0}", item.rect.w), format!("{:.0}", item.rect.h), crate::i18n::arg(&item.kind), crate::i18n::arg(&item.label.replace('"', "\\\"")), format!("{:.0}", item.rect.x), format!("{:.0}", item.rect.y), format!("{:.0}", item.rect.w), format!("{:.0}", item.rect.h)])
     }
 
     /// Draws the picker over the whole window and handles its input: the
@@ -116,7 +102,10 @@ impl Inspector {
                 .collect::<Vec<_>>()
                 .join("\n");
             ui.copy_text(all);
-            self.copied = Some(format!("全部 {} 个元素", self.items.len()));
+            self.copied = Some(crate::i18n::fill(
+                crate::i18n::t("全部 {} 个元素"),
+                &[crate::i18n::arg(&self.items.len())],
+            ));
         }
         let theme = ui.theme();
         let accent = theme.accent;
@@ -194,9 +183,11 @@ impl Inspector {
                                 .border(1.0, border)
                                 .children(|ui| {
                                     let hint = if nearest.is_empty() {
-                                        "检查器：此处没有登记元素（当前页面没有登记任何元素）"
+                                        crate::i18n::t(
+                                            "检查器：此处没有登记元素（当前页面没有登记任何元素）",
+                                        )
                                     } else {
-                                        "检查器：此处没有登记元素 · 最近的："
+                                        crate::i18n::t("检查器：此处没有登记元素 · 最近的：")
                                     };
                                     ui.text(hint).text_sm().text_color(muted);
                                     for item in &nearest {
@@ -207,7 +198,7 @@ impl Inspector {
                                         .text_size(11.0)
                                         .text_color(ink);
                                     }
-                                    ui.text("悬停高亮 · 点击复制 · ⌘I 关闭")
+                                    ui.text(crate::i18n::t("悬停高亮 · 点击复制 · ⌘I 关闭"))
                                         .text_size(11.0)
                                         .text_color(accent);
                                 });
@@ -241,13 +232,16 @@ impl Inspector {
                             ))
                             .text_size(11.0)
                             .text_color(muted);
-                            ui.text("点击复制元素描述到剪贴板")
+                            ui.text(crate::i18n::t("点击复制元素描述到剪贴板"))
                                 .text_size(11.0)
                                 .text_color(accent);
                             if let Some(copied) = &self.copied {
-                                ui.text(format!("已复制：{copied}"))
-                                    .text_size(11.0)
-                                    .text_color(muted);
+                                ui.text(crate::i18n::fill(
+                                    crate::i18n::t("已复制：{}"),
+                                    &[crate::i18n::arg(&copied)],
+                                ))
+                                .text_size(11.0)
+                                .text_color(muted);
                             }
                         });
                 });
