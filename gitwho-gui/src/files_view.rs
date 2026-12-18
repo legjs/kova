@@ -200,11 +200,27 @@ pub struct FilesView {
     /// Active tab changed: scroll the tab strip so it is visible on this
     /// frame (consumed where the tabs are drawn).
     pending_tab_scroll: Option<usize>,
+    /// A drag-pan of the tab strip in progress.
+    tab_drag: Option<TabDrag>,
+    /// The tab strip's rect, from the last frame (hit testing a new press).
+    tab_strip_rect: Option<cpui::Rect>,
+    /// The tab strip's horizontal offset, from the last frame.
+    tab_scroll_x: f32,
     /// The repository's git status, as `git status --porcelain` answered:
     /// each changed path and its two-letter state. Read once when the
     /// repository opens -- a tree that re-ran git every frame would be a
     /// tree that paid for what it already knows (R15).
     git_status: HashMap<PathBuf, String>,
+}
+
+/// A drag-pan of the file-tab strip: where the pointer started and the
+/// scroll offset then, and whether it moved far enough to be a drag rather
+/// than a click.
+#[derive(Clone, Copy)]
+struct TabDrag {
+    start_x: f32,
+    start_offset: f32,
+    moved: bool,
 }
 
 /// One open file: its path, its name, and its content as it was read.
@@ -250,6 +266,10 @@ impl FilesView {
         self.history_diff_error = None;
         self.search_file.clear();
         self.folded.clear();
+        self.pending_tab_scroll = None;
+        self.tab_drag = None;
+        self.tab_strip_rect = None;
+        self.tab_scroll_x = 0.0;
         self.git_status = git_status(repo);
         if let Some(readme) = files::find_readme(repo) {
             self.open_file(&readme);
@@ -1169,7 +1189,43 @@ pub fn render(
                                 })
                                 .collect();
                             let mut closed_this_frame = false;
-                            let mut tab_rects: Vec<(f32, f32)> = Vec::new();
+                            let mut tab_rects: Vec<(f32, f32, f32)> = Vec::new();
+                            // Drag-pan on the tab strip: pressing inside the
+                            // strip (from the last frame's rect) starts a
+                            // drag; moving more than 4px pans the strip and
+                            // suppresses the tab click on release.
+                            let pointer_now = ui.pointer();
+                            let (pressed_now, down_now) = {
+                                let input = ui.input();
+                                (input.pressed, input.down)
+                            };
+                            if pressed_now {
+                                if let (Some((px, py)), Some(rect)) =
+                                    (pointer_now, view.tab_strip_rect)
+                                {
+                                    if px >= rect.x
+                                        && px <= rect.x + rect.w
+                                        && py >= rect.y
+                                        && py <= rect.y + rect.h
+                                    {
+                                        view.tab_drag = Some(TabDrag {
+                                            start_x: px,
+                                            start_offset: view.tab_scroll_x,
+                                            moved: false,
+                                        });
+                                    }
+                                }
+                            }
+                            if down_now {
+                                if let (Some(drag), Some((px, _))) =
+                                    (view.tab_drag.as_mut(), pointer_now)
+                                {
+                                    if (px - drag.start_x).abs() > 4.0 {
+                                        drag.moved = true;
+                                    }
+                                }
+                            }
+                            let drag_moved = view.tab_drag.as_ref().is_some_and(|drag| drag.moved);
                             let (_, scroller) = ui
                                 .scroll()
                                 .both_axes()
@@ -1177,7 +1233,7 @@ pub fn render(
                                 .h(36.0)
                                 .scrollbar(cpui::Scrollbar::Auto)
                                 .children_with_response(|ui| {
-                                    ui.row().w_fill().gap(2).items_center().children(|ui| {
+                                    ui.row().gap(2).items_center().children(|ui| {
                                         for (index, name, active) in tabs {
                                             // winc's tabs: the active tab wears the
                                             // editor's own paper with normal text, the
@@ -1221,6 +1277,7 @@ pub fn render(
                                                         ui.text(name.clone()).text_sm().muted();
                                                     }
                                                     if active
+                                                        && !drag_moved
                                                         && ui
                                                             .button(crate::i18n::fill(
                                                                 crate::i18n::t("关闭 {}"),
@@ -1240,6 +1297,7 @@ pub fn render(
                                             tab_rects.push((
                                                 tab.1.rect().x,
                                                 tab.1.rect().x + tab.1.rect().w,
+                                                tab.1.rect().y,
                                             ));
                                             inspector.add(
                                                 crate::i18n::t("标签页"),
@@ -1249,7 +1307,8 @@ pub fn render(
                                             // A click that closed a tab must not also select
                                             // its (now shifted) index -- close_tab already
                                             // picked the neighbour (R8).
-                                            if !closed_this_frame
+                                            if !drag_moved
+                                                && !closed_this_frame
                                                 && tab.1.clicked()
                                                 && view.active != Some(index)
                                             {
@@ -1259,24 +1318,85 @@ pub fn render(
                                         }
                                     });
                                 });
-                            if let Some(target) = view.pending_tab_scroll.take() {
-                                if let Some((x0, x1)) = tab_rects.get(target).copied() {
-                                    let bounds = scroller.rect();
-                                    let current = ui.scroll_offset_x(&scroller);
-                                    let mut delta = 0.0_f32;
-                                    if x0 < bounds.x {
-                                        delta = x0 - bounds.x - 4.0;
-                                    } else if x1 > bounds.x + bounds.w {
-                                        delta = x1 - (bounds.x + bounds.w) + 4.0;
-                                    }
-                                    if delta != 0.0 {
-                                        ui.set_scroll_offset_x(
-                                            &scroller,
-                                            (current + delta).max(0.0),
-                                        );
+                            // The scroll response's rect is zero on the
+                            // first frame, so use the scroll metrics for
+                            // the viewport and the first tab's rect for the
+                            // content origin.
+                            let metrics = ui.scroll_metrics_x(&scroller);
+                            let viewport = metrics.map(|m| m.viewport).unwrap_or(0.0);
+                            let current = metrics
+                                .map(|m| m.offset)
+                                .unwrap_or_else(|| ui.scroll_offset_x(&scroller));
+                            let mut scroll_x = current;
+                            if let Some(&(first_x, _, first_y)) = tab_rects.first() {
+                                let origin_x = first_x + current;
+                                if viewport > 0.0 {
+                                    view.tab_strip_rect =
+                                        Some(cpui::Rect::new(origin_x, first_y, viewport, 36.0));
+                                    if let Some(target) = view.pending_tab_scroll.take() {
+                                        if let Some(&(x0, x1, _)) = tab_rects.get(target) {
+                                            let content_left = x0 + current;
+                                            let content_right = x1 + current;
+                                            if content_left < current {
+                                                scroll_x = (content_left - 4.0).max(0.0);
+                                            } else if content_right > current + viewport {
+                                                scroll_x =
+                                                    (content_right - viewport + 4.0).max(0.0);
+                                            }
+                                            ui.set_scroll_offset_x(&scroller, scroll_x);
+                                        }
                                     }
                                 }
                             }
+                            let max_x = ui
+                                .scroll_metrics_x(&scroller)
+                                .map(|metrics| metrics.max_offset())
+                                .unwrap_or(f32::INFINITY)
+                                .max(0.0);
+                            // Wheel over the tab strip scrolls it sideways:
+                            // a mouse wheel's vertical notch pans the tabs,
+                            // and a trackpad's horizontal delta is followed.
+                            let pointer_in_strip = pointer_now.is_some_and(|(px, py)| {
+                                view.tab_strip_rect.is_some_and(|bounds| {
+                                    px >= bounds.x
+                                        && px <= bounds.x + bounds.w
+                                        && py >= bounds.y
+                                        && py <= bounds.y + bounds.h
+                                })
+                            });
+                            if pointer_in_strip && !drag_moved {
+                                let (notch, horizontal) = {
+                                    let input = ui.input();
+                                    (
+                                        if input.scroll_notches {
+                                            input.scroll
+                                        } else {
+                                            0.0
+                                        },
+                                        input.scroll_x,
+                                    )
+                                };
+                                let delta = -notch * 3.0 - horizontal;
+                                if delta != 0.0 {
+                                    scroll_x = (scroll_x + delta).clamp(0.0, max_x);
+                                    ui.set_scroll_offset_x(&scroller, scroll_x);
+                                }
+                            }
+                            // Drag-pan: the strip follows the pointer.
+                            if let Some(drag) = view.tab_drag {
+                                if down_now {
+                                    if drag.moved {
+                                        if let Some((px, _)) = pointer_now {
+                                            scroll_x = (drag.start_offset - (px - drag.start_x))
+                                                .clamp(0.0, max_x);
+                                            ui.set_scroll_offset_x(&scroller, scroll_x);
+                                        }
+                                    }
+                                } else {
+                                    view.tab_drag = None;
+                                }
+                            }
+                            view.tab_scroll_x = scroll_x;
                             if matches!(
                                 view.active_tab().map(|tab| &tab.content),
                                 Some(FileContent::Text {
@@ -2914,6 +3034,7 @@ mod folding_tests {
             inspector: crate::inspector::Inspector::new(),
         };
         ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
         assert!(
             app.view.pending_tab_scroll.is_none(),
             "the scroll request is consumed"
@@ -2979,5 +3100,86 @@ mod folding_tests {
 
         click_fold(&mut ctx, &mut target, &mut app);
         assert!(has(&ctx, "secret"), "expanding brings the body back");
+    }
+}
+
+#[cfg(test)]
+mod tab_scroll_tests {
+    use super::tests::Host;
+    use super::FilesView;
+
+    fn wide_tabs() -> (tempfile::TempDir, FilesView) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for index in 0..10 {
+            std::fs::write(
+                dir.path().join(format!("very-long-file-name-{index}.txt")),
+                format!("line {index}\n"),
+            )
+            .expect("write");
+        }
+        let mut view = FilesView::new();
+        view.open(dir.path());
+        for index in 0..10 {
+            view.open_file_for_test(&dir.path().join(format!("very-long-file-name-{index}.txt")));
+        }
+        (dir, view)
+    }
+
+    /// The tab strip pans with the mouse wheel and with a click-drag; a
+    /// drag does not select the tab it started on.
+    #[test]
+    fn the_tab_strip_scrolls_with_the_wheel_and_by_dragging() {
+        let (_dir, view) = wide_tabs();
+        let mut ctx = cpui::Context::new(cpui::Theme::light());
+        let mut target = cpui::Offscreen::new(700.0, 500.0, 1.0).expect("offscreen");
+        let mut app = Host {
+            view,
+            inspector: crate::inspector::Inspector::new(),
+        };
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        let strip = app.view.tab_strip_rect.expect("the tab strip drew");
+        assert!(app.view.tab_scroll_x > 0.0, "the active tab was revealed");
+        let before_wheel = app.view.tab_scroll_x;
+
+        // A discrete mouse wheel notch pans the tabs sideways.
+        ctx.input.pointer = Some((strip.x + 40.0, strip.y + strip.h / 2.0));
+        ctx.input.scroll_notches = true;
+        ctx.input.scroll = 3.0;
+        ctx.frame(&mut target, &mut app);
+        let after_wheel = app.view.tab_scroll_x;
+        assert!(
+            after_wheel < before_wheel,
+            "a wheel pan changes the tab offset: {before_wheel} -> {after_wheel}"
+        );
+        ctx.input.scroll = 0.0;
+        ctx.input.scroll_notches = false;
+
+        // Press on the strip, drag left, release: the strip follows the
+        // pointer and the drag does not switch tabs.
+        let before_drag = app.view.tab_scroll_x;
+        let active_before = app.view.active;
+        let start = (strip.x + 80.0, strip.y + strip.h / 2.0);
+        ctx.input.pointer = Some(start);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.pressed, ctx.input.down) = (false, true);
+        // Dragging right pans back toward the start of the strip (we are
+        // already at the right end after revealing the active tab).
+        ctx.input.pointer = Some((start.0 + 50.0, start.1));
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        let after_drag = app.view.tab_scroll_x;
+        assert!(
+            after_drag < before_drag,
+            "dragging right pans the strip back: {before_drag} -> {after_drag}"
+        );
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+        assert!(app.view.tab_drag.is_none(), "the drag ends on release");
+        assert_eq!(
+            app.view.active, active_before,
+            "a drag must not select another tab"
+        );
     }
 }
