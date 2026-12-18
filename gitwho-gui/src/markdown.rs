@@ -53,11 +53,7 @@ enum Block {
 /// Returns the local file a link pointed at, when one was clicked: a
 /// README's relative links (`docs/INSTALL.md`) open inside the app, as
 /// GitHub's own READMEs navigate; only real urls go to the browser.
-pub fn render(
-    ui: &mut Ui<'_>,
-    lines: &[String],
-    repo: Option<&std::path::Path>,
-) -> Option<std::path::PathBuf> {
+pub fn render(ui: &mut Ui<'_>, lines: &[String], repo: Option<&std::path::Path>) -> Option<String> {
     let theme = ui.theme();
     let blocks = parse(lines);
     let mut opened = None;
@@ -156,11 +152,7 @@ pub fn render(
 /// A paragraph with its links live: the runs are built, and a clicked
 /// link opens -- a relative path in the app (the file exists in the
 /// repository), a real url in the browser, as GitHub's README does.
-fn render_linked(
-    ui: &mut Ui<'_>,
-    text: &str,
-    repo: Option<&std::path::Path>,
-) -> Option<std::path::PathBuf> {
+fn render_linked(ui: &mut Ui<'_>, text: &str, repo: Option<&std::path::Path>) -> Option<String> {
     let opened = ui
         .rich_text::<String>(|t| {
             inline(t, text, false);
@@ -180,14 +172,13 @@ fn render_linked(
 /// `./Cargo.toml`; the anchor of `#section` is dropped, and a target
 /// that does not exist is not opened -- quietly opening nothing is
 /// better than opening the wrong file (R8). `None` for an empty target.
-pub fn local_link_target(url: &str, repo: &std::path::Path) -> Option<std::path::PathBuf> {
+pub fn local_link_target(url: &str, repo: &std::path::Path) -> Option<String> {
     let without_anchor = url.split('#').next().unwrap_or(url);
     let relative = without_anchor.trim_start_matches("./");
     if relative.is_empty() {
         return None;
     }
-    let target = repo.join(relative);
-    target.exists().then_some(target)
+    repo.join(relative).exists().then(|| relative.to_string())
 }
 
 /// A code block: the highlighter's answer, line by line, on the paper,
@@ -969,10 +960,7 @@ mod tests {
         std::fs::write(dir.path().join("README.txt"), "text").expect("write");
         std::fs::write(dir.path().join("Readme.md"), "# md").expect("write");
         let found = crate::files::find_readme(dir.path()).expect("a README is found");
-        assert_eq!(
-            found.file_name().map(|name| name.to_string_lossy()),
-            Some("Readme.md".into())
-        );
+        assert_eq!(found, "Readme.md".to_string());
     }
 
     /// A table parses: the header from the line above the rule, the
@@ -1026,15 +1014,15 @@ mod link_tests {
 
         assert_eq!(
             local_link_target("docs/INSTALL.md", dir.path()),
-            Some(dir.path().join("docs/INSTALL.md"))
+            Some("docs/INSTALL.md".to_string())
         );
         assert_eq!(
             local_link_target("./docs/INSTALL.md", dir.path()),
-            Some(dir.path().join("docs/INSTALL.md"))
+            Some("docs/INSTALL.md".to_string())
         );
         assert_eq!(
             local_link_target("docs/INSTALL.md#section", dir.path()),
-            Some(dir.path().join("docs/INSTALL.md"))
+            Some("docs/INSTALL.md".to_string())
         );
         assert_eq!(local_link_target("docs/MISSING.md", dir.path()), None);
         assert_eq!(local_link_target("#just-an-anchor", dir.path()), None);

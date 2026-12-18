@@ -2189,8 +2189,17 @@ mod snapshot_tests {
                 let py = std::fs::read_dir(&repo).ok().and_then(|entries| {
                     entries
                         .flatten()
-                        .map(|e| e.path())
-                        .find(|p| p.extension().is_some_and(|e| e == "py"))
+                        .find(|e| {
+                            e.path()
+                                .extension()
+                                .is_some_and(|e| e.to_string_lossy() == "py")
+                        })
+                        .and_then(|e| {
+                            e.path()
+                                .strip_prefix(&repo)
+                                .ok()
+                                .map(|relative| relative.to_string_lossy().replace('\\', "/"))
+                        })
                 });
                 if let Some(py) = py {
                     app.files.open_file_for_test(&py);

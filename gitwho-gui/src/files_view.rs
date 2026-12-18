@@ -155,7 +155,7 @@ pub struct FilesView {
     /// The repository whose tree is shown.
     repo: Option<PathBuf>,
     /// The directories whose children are shown.
-    expanded: HashSet<PathBuf>,
+    expanded: HashSet<String>,
     /// The open files, in the order they were opened: a row of tabs above
     /// the pane, as an editor has, so reading a second file does not
     /// throw the first away (R8).
@@ -191,10 +191,10 @@ pub struct FilesView {
     /// the code is drawn.
     pending_scroll: Option<usize>,
     /// Collapsed fold blocks per open file: (path, start line).
-    folded: HashSet<(PathBuf, usize)>,
+    folded: HashSet<(String, usize)>,
     /// The directory a new file is being made in, when the tree's context
     /// menu asked: the inline name row is open under the search box.
-    new_file_in: Option<PathBuf>,
+    new_file_in: Option<String>,
     /// The new file's name, as typed.
     new_file_name: String,
     /// Active tab changed: scroll the tab strip so it is visible on this
@@ -210,7 +210,7 @@ pub struct FilesView {
     /// each changed path and its two-letter state. Read once when the
     /// repository opens -- a tree that re-ran git every frame would be a
     /// tree that paid for what it already knows (R15).
-    git_status: HashMap<PathBuf, String>,
+    git_status: HashMap<String, String>,
 }
 
 /// A drag-pan of the file-tab strip: where the pointer started and the
@@ -226,7 +226,7 @@ struct TabDrag {
 /// One open file: its path, its name, and its content as it was read.
 #[derive(Clone)]
 struct OpenTab {
-    path: PathBuf,
+    path: String,
     name: String,
     content: FileContent,
 }
@@ -308,15 +308,12 @@ impl FilesView {
     /// Opens `path` as a tab. Public for tests that drive the app end to
     /// end (the snapshot test).
     #[cfg(test)]
-    pub fn open_file_for_test(&mut self, path: &Path) {
+    pub fn open_file_for_test(&mut self, path: &str) {
         self.open_file(path);
     }
 
-    fn open_file(&mut self, path: &Path) {
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_default();
+    fn open_file(&mut self, path: &str) {
+        let name = path.rsplit('/').next().unwrap_or(path).to_string();
         // Already open: just bring its tab forward.
         if let Some(index) = self.tabs.iter().position(|tab| tab.path == path) {
             self.active = Some(index);
@@ -324,9 +321,16 @@ impl FilesView {
             return;
         }
         self.tabs.push(OpenTab {
-            path: path.to_path_buf(),
+            path: path.to_string(),
             name,
-            content: files::read_file(path),
+            content: self
+                .repo
+                .as_deref()
+                .map(|root| files::read_file_at(root, path))
+                .unwrap_or(FileContent::Text {
+                    lines: Vec::new(),
+                    truncated: false,
+                }),
         });
         self.active = Some(self.tabs.len() - 1);
         self.pending_tab_scroll = self.active;
@@ -335,17 +339,11 @@ impl FilesView {
 
     /// Expands the directories from the repository's root down to `path`'s
     /// parent, so the tree shows the file.
-    fn reveal_in_tree(&mut self, path: &Path) {
-        let Some(repo) = self.repo.clone() else {
-            return;
-        };
-        let mut dir = path.parent();
-        while let Some(parent) = dir {
-            if parent == repo || !parent.starts_with(&repo) {
-                break;
-            }
-            self.expanded.insert(parent.to_path_buf());
-            dir = parent.parent();
+    fn reveal_in_tree(&mut self, path: &str) {
+        let mut parent = path.rsplit_once('/').map(|(parent, _)| parent);
+        while let Some(dir) = parent {
+            self.expanded.insert(dir.to_string());
+            parent = dir.rsplit_once('/').map(|(parent, _)| parent);
         }
     }
 
@@ -380,7 +378,7 @@ impl FilesView {
 /// state. Empty when git is not there or the directory is not a
 /// repository -- a tree without git knowledge is a tree, not an error
 /// (R8).
-fn git_status(repo: &Path) -> HashMap<PathBuf, String> {
+fn git_status(repo: &Path) -> HashMap<String, String> {
     let output = std::process::Command::new("git")
         .args(["status", "--porcelain"])
         .current_dir(repo)
@@ -405,7 +403,7 @@ fn git_status(repo: &Path) -> HashMap<PathBuf, String> {
             .next()
             .unwrap_or(&line[3..])
             .trim_matches('"');
-        status.insert(repo.join(path), state);
+        status.insert(path.to_string(), state);
     }
     status
 }
@@ -437,13 +435,18 @@ fn render_file_tree(
             if create {
                 let name = view.new_file_name.trim().to_string();
                 if !name.is_empty() && !name.contains('/') {
-                    let target = dir.join(&name);
+                    let target = repo.join(&dir).join(&name);
                     if !target.exists() {
                         std::fs::write(&target, "").ok();
                     }
                     view.new_file_in = None;
                     view.new_file_name.clear();
-                    view.open_file(&target);
+                    let relative = if dir.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{dir}/{name}")
+                    };
+                    view.open_file(&relative);
                 }
             }
             if cancel {
@@ -543,9 +546,9 @@ fn render_file_tree(
                     } else {
                         row.entry
                             .path
-                            .parent()
-                            .map(|p| p.to_path_buf())
-                            .unwrap_or_else(|| row.entry.path.clone())
+                            .rsplit_once('/')
+                            .map(|(parent, _)| parent.to_string())
+                            .unwrap_or_default()
                     };
                     view.new_file_in = Some(dir);
                     view.new_file_name.clear();
@@ -553,7 +556,7 @@ fn render_file_tree(
                 if ui.menu_item(crate::i18n::t("在访达中显示")).clicked() {
                     std::process::Command::new("open")
                         .arg("-R")
-                        .arg(&row.entry.path)
+                        .arg(repo.join(&row.entry.path))
                         .spawn()
                         .ok();
                 }
@@ -564,8 +567,9 @@ fn render_file_tree(
                     {
                         use std::io::Write;
                         if let Some(stdin) = child.stdin.as_mut() {
-                            let _ =
-                                stdin.write_all(row.entry.path.display().to_string().as_bytes());
+                            let _ = stdin.write_all(
+                                repo.join(&row.entry.path).display().to_string().as_bytes(),
+                            );
                         }
                     }
                 }
@@ -653,9 +657,9 @@ fn render_search_panel(
                 response.rect(),
             );
             if response.clicked() {
-                view.open_file(&hit.path);
+                view.open_file(&hit.relative);
                 view.search_file = view.search_query.trim().to_string();
-                view.folded.retain(|(path, _)| path != &hit.path);
+                view.folded.retain(|(path, _)| path != &hit.relative);
                 view.pending_scroll = Some(hit.line.saturating_sub(1));
             }
         });
@@ -2106,20 +2110,19 @@ mod tests {
         let (mut ctx, mut target, mut app) = host(view);
         ctx.frame(&mut target, &mut app);
 
-        let src = dir.path().join("src");
-        assert!(!app.view.expanded.contains(&src), "nothing is open yet");
+        assert!(!app.view.expanded.contains("src"), "nothing is open yet");
 
         // Clicking the directory row opens it.
         let node = find(&ctx, "src");
         click(&mut ctx, &mut target, &mut app, &node);
-        assert!(app.view.expanded.contains(&src), "the directory opened");
+        assert!(app.view.expanded.contains("src"), "the directory opened");
 
         // Its file is in the tree now.
         let node = find(&ctx, "main.rs");
         click(&mut ctx, &mut target, &mut app, &node);
         assert_eq!(
             app.view.active_tab().map(|tab| tab.path.clone()),
-            Some(dir.path().join("src/main.rs")),
+            Some("src/main.rs".to_string()),
             "the file was selected"
         );
         match &app.view.active_tab().expect("the file was read").content {
@@ -2133,7 +2136,7 @@ mod tests {
         // Clicking the directory again closes it.
         let node = find(&ctx, "src");
         click(&mut ctx, &mut target, &mut app, &node);
-        assert!(!app.view.expanded.contains(&src), "the directory closed");
+        assert!(!app.view.expanded.contains("src"), "the directory closed");
     }
 
     /// Escape leaves the tab the same way the back button does.
@@ -2183,6 +2186,25 @@ mod tests {
         ctx.frame(target, app);
     }
 
+    #[test]
+    fn local_file_open_reads_relative_tab_path() {
+        let dir = repo();
+        let mut view = FilesView::new();
+        view.open(dir.path());
+        view.open_file("src/main.rs");
+        let tab = view.active_tab().expect("the file opened");
+        assert_eq!(tab.path, "src/main.rs");
+        assert_eq!(tab.name, "main.rs");
+        match &tab.content {
+            FileContent::Text { lines, truncated } => {
+                assert_eq!(lines, &["fn main() {}".to_string()]);
+                assert!(!truncated);
+            }
+            other => panic!("a text file read as {other:?}"),
+        }
+        assert!(view.expanded.contains("src"));
+    }
+
     /// A repository opens on its README, as GitHub's own page does: the
     /// content is the README's, and the markdown is rendered (the heading
     /// is a heading block, not a line of `#` text).
@@ -2199,8 +2221,8 @@ mod tests {
         assert_eq!(
             app.view
                 .active_tab()
-                .and_then(|tab| tab.path.file_name().map(|n| n.to_string_lossy())),
-            Some("README.md".into()),
+                .and_then(|tab| tab.path.rsplit('/').next().map(str::to_string)),
+            Some("README.md".to_string()),
             "the README must be the preselection"
         );
         // And its markdown is rendered: the heading's text is on screen as
@@ -2352,7 +2374,7 @@ mod tab_tests {
         assert_eq!(view.tabs.len(), 1, "the README is the first tab");
 
         // Open another file: a second tab, active.
-        view.open_file(&dir.path().join("src/main.rs"));
+        view.open_file("src/main.rs");
         assert_eq!(view.tabs.len(), 2, "the second file is a second tab");
         assert_eq!(
             view.active_tab().map(|tab| tab.name.as_str()),
@@ -2361,7 +2383,7 @@ mod tab_tests {
         );
         // Its parent directory was revealed in the tree.
         assert!(
-            view.expanded.contains(&dir.path().join("src")),
+            view.expanded.contains("src"),
             "the tree revealed the file's directory"
         );
 
@@ -2382,7 +2404,7 @@ mod tab_tests {
         );
 
         // Re-opening an already-open file activates its tab, no duplicate.
-        view.open_file(&dir.path().join("src/main.rs"));
+        view.open_file("src/main.rs");
         assert_eq!(view.tabs.len(), 1, "no duplicate tab");
         assert_eq!(view.active, Some(0), "its tab comes forward");
     }
@@ -2458,7 +2480,7 @@ mod ui_regression_tests {
         let dir = repo();
         let mut view = FilesView::new();
         view.open(dir.path());
-        view.open_file(&dir.path().join("src/main.rs"));
+        view.open_file("src/main.rs");
         assert_eq!(view.active, Some(1), "the second opened file is active");
 
         let mut ctx = Context::new(cpui::Theme::light());
@@ -2505,7 +2527,7 @@ mod ui_regression_tests {
         let dir = repo();
         let mut view = FilesView::new();
         view.open(dir.path());
-        view.open_file(&dir.path().join("src/main.rs"));
+        view.open_file("src/main.rs");
         let (mut ctx, mut target, mut app) = host(view);
         ctx.frame(&mut target, &mut app);
         let text = ctx
@@ -2535,7 +2557,7 @@ mod find_and_new_file_tests {
         let dir = repo();
         let mut view = FilesView::new();
         view.open(dir.path());
-        view.new_file_in = Some(dir.path().to_path_buf());
+        view.new_file_in = Some("".to_string());
         let (mut ctx, mut target, mut app) = host(view);
         ctx.frame(&mut target, &mut app);
 
@@ -2573,7 +2595,7 @@ mod no_wrap_tests {
 
         let mut view = FilesView::new();
         view.open(dir.path());
-        view.open_file(&dir.path().join("long.rs"));
+        view.open_file("long.rs");
         let (mut ctx, mut target, mut app) = host(view);
         ctx.frame(&mut target, &mut app);
 
@@ -2650,7 +2672,7 @@ mod header_cleanup_tests {
         std::fs::write(dir.path().join("context.ts"), "export const x = 1;\n").expect("write");
         let mut view = FilesView::new();
         view.open(dir.path());
-        view.open_file(&dir.path().join("context.ts"));
+        view.open_file("context.ts");
         let (mut ctx, mut target, mut app) = host(view);
         ctx.frame(&mut target, &mut app);
 
@@ -2719,7 +2741,7 @@ mod gutter_tests {
         std::fs::write(dir.path().join("a.rs"), "let a = 1;\nlet b = 2;\n").expect("write");
         let mut view = FilesView::new();
         view.open(dir.path());
-        view.open_file(&dir.path().join("a.rs"));
+        view.open_file("a.rs");
         let (mut ctx, mut target, mut app) = host(view);
         ctx.frame(&mut target, &mut app);
         let snapshot = target.snapshot();
@@ -2821,7 +2843,7 @@ mod selection_tests {
         std::fs::write(dir.path().join("a.rs"), body).expect("write");
         let mut view = FilesView::new();
         view.open(dir.path());
-        view.open_file(&dir.path().join("a.rs"));
+        view.open_file("a.rs");
         let (mut ctx, mut target, mut app) = host(view);
         ctx.frame(&mut target, &mut app);
 
@@ -2875,7 +2897,7 @@ mod dark_render_tests {
         std::fs::write(dir.path().join("d.rs"), body).expect("write");
         let mut view = FilesView::new();
         view.open(dir.path());
-        view.open_file(&dir.path().join("d.rs"));
+        view.open_file("d.rs");
         let mut ctx = Context::new(crate::theme::kova_dark());
         let mut target = Offscreen::new(1100.0, 720.0, 1.0).expect("offscreen");
         let mut app = Host {
@@ -3023,7 +3045,7 @@ mod folding_tests {
         let mut view = FilesView::new();
         view.open(dir.path());
         for index in 0..10 {
-            view.open_file_for_test(&dir.path().join(format!("very-long-file-name-{index}.txt")));
+            view.open_file_for_test(&format!("very-long-file-name-{index}.txt"));
         }
         assert_eq!(view.active, Some(9));
         assert_eq!(view.pending_tab_scroll, Some(9));
@@ -3058,7 +3080,7 @@ mod folding_tests {
         .expect("write");
         let mut view = FilesView::new();
         view.open(dir.path());
-        view.open_file(&dir.path().join("main.rs"));
+        view.open_file("main.rs");
         let (mut ctx, mut target, mut app) = host(view);
         ctx.frame(&mut target, &mut app);
         let has = |ctx: &cpui::Context, text: &str| {
@@ -3120,7 +3142,7 @@ mod tab_scroll_tests {
         let mut view = FilesView::new();
         view.open(dir.path());
         for index in 0..10 {
-            view.open_file_for_test(&dir.path().join(format!("very-long-file-name-{index}.txt")));
+            view.open_file_for_test(&format!("very-long-file-name-{index}.txt"));
         }
         (dir, view)
     }

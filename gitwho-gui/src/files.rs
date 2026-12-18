@@ -13,15 +13,16 @@
 //! microseconds each on a warm cache.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// One entry of a directory, as the tree shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     /// The file or directory's name.
     pub name: String,
-    /// Where it is.
-    pub path: PathBuf,
+    /// Where it is: repository-relative, `/`-separated, the root's children
+    /// at depth 0.
+    pub path: String,
     /// Whether it is a directory.
     pub is_dir: bool,
 }
@@ -44,8 +45,13 @@ pub struct Row {
 /// machinery -- the control files of the VCSes themselves -- and a browser
 /// that offered them as directories invites the one click every user
 /// regrets.
-pub fn read_dir(dir: &Path) -> Vec<Entry> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+pub fn read_dir(root: &Path, relative: &str) -> Vec<Entry> {
+    let dir = if relative.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(relative)
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
         return Vec::new();
     };
     let mut out: Vec<Entry> = entries
@@ -56,11 +62,12 @@ pub fn read_dir(dir: &Path) -> Vec<Entry> {
                 return None;
             }
             let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
-            Some(Entry {
-                name,
-                path: entry.path(),
-                is_dir,
-            })
+            let path = if relative.is_empty() {
+                name.clone()
+            } else {
+                format!("{relative}/{name}")
+            };
+            Some(Entry { name, path, is_dir })
         })
         .collect();
     out.sort_by(|a, b| {
@@ -77,9 +84,9 @@ pub fn read_dir(dir: &Path) -> Vec<Entry> {
 /// directory that cannot be read shows its row and, on being opened,
 /// nothing -- which is also what an empty directory shows, and the
 /// difference is not worth a complaint the user cannot act on.
-pub fn flatten(root: &Path, expanded: &HashSet<PathBuf>) -> Vec<Row> {
+pub fn flatten(root: &Path, expanded: &HashSet<String>) -> Vec<Row> {
     let mut rows = Vec::new();
-    walk(root, 0, expanded, &mut rows);
+    walk(root, "", 0, expanded, &mut rows);
     // The rows of deeper directories are appended as their parents are
     // found, so a parent's children follow it even when another directory
     // was opened in between.
@@ -93,7 +100,7 @@ pub fn flatten(root: &Path, expanded: &HashSet<PathBuf>) -> Vec<Row> {
         index += 1;
         if entry.is_dir && is_open {
             let at = rows.len();
-            walk(&entry.path, depth + 1, expanded, &mut rows);
+            walk(root, &entry.path, depth + 1, expanded, &mut rows);
             let children: Vec<Row> = rows.drain(at..).collect();
             // The children go right after their parent: the first row from
             // the parent onwards that is no deeper than the parent is where
@@ -110,8 +117,14 @@ pub fn flatten(root: &Path, expanded: &HashSet<PathBuf>) -> Vec<Row> {
 }
 
 /// One directory's entries as rows, appended to `rows`.
-fn walk(dir: &Path, depth: usize, expanded: &HashSet<PathBuf>, rows: &mut Vec<Row>) {
-    for entry in read_dir(dir) {
+fn walk(
+    root: &Path,
+    relative: &str,
+    depth: usize,
+    expanded: &HashSet<String>,
+    rows: &mut Vec<Row>,
+) {
+    for entry in read_dir(root, relative) {
         let is_expanded = entry.is_dir && expanded.contains(&entry.path);
         rows.push(Row {
             depth,
@@ -150,8 +163,6 @@ pub const MAX_LINES: usize = 2000;
 pub struct SearchHit {
     /// The path relative to the repository root, with `/` separators.
     pub relative: String,
-    /// The absolute path, to open the file.
-    pub path: PathBuf,
     /// The 1-based line number of the match.
     pub line: usize,
     /// The matching line, trimmed and shortened for the result row.
@@ -208,7 +219,6 @@ pub fn search(root: &Path, query: &str, limit: usize) -> Vec<SearchHit> {
             if line.to_lowercase().contains(&needle) {
                 hits.push(SearchHit {
                     relative: relative.to_string(),
-                    path: path.clone(),
                     line: index + 1,
                     text: line.trim().chars().take(160).collect(),
                 });
@@ -218,34 +228,25 @@ pub fn search(root: &Path, query: &str, limit: usize) -> Vec<SearchHit> {
     hits
 }
 
-pub fn find_readme(repo: &Path) -> Option<std::path::PathBuf> {
-    let entries = std::fs::read_dir(repo).ok()?;
-    let mut candidates: Vec<std::path::PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| {
-                    let lower = name.to_lowercase();
-                    lower.starts_with("readme") && (lower == "readme" || lower.contains('.'))
-                })
+pub fn find_readme(repo: &Path) -> Option<String> {
+    let mut candidates: Vec<String> = read_dir(repo, "")
+        .into_iter()
+        .map(|entry| entry.name)
+        .filter(|name| {
+            let lower = name.to_lowercase();
+            lower.starts_with("readme") && (lower == "readme" || lower.contains('.'))
         })
         .collect();
     // README.md over README.txt over plain README: the rendered formats
     // first, and among them the later letters (md > rst > txt) read as
     // richer, so the sort is by name descending within the same stem.
-    candidates.sort_by_key(|path| std::cmp::Reverse(readme_rank(path)));
+    candidates.sort_by_key(|name| std::cmp::Reverse(readme_rank(name)));
     candidates.into_iter().next()
 }
 
 /// A README's preference: markdown first, then rst, then the rest.
-fn readme_rank(path: &Path) -> u8 {
-    let lower = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default()
-        .to_lowercase();
+fn readme_rank(name: &str) -> u8 {
+    let lower = name.to_lowercase();
     if lower.ends_with(".md") || lower.ends_with(".markdown") {
         3
     } else if lower.ends_with(".rst") {
@@ -255,8 +256,13 @@ fn readme_rank(path: &Path) -> u8 {
     }
 }
 
+/// Reads the file at `relative` under `root`, as much as the pane shows.
+pub fn read_file_at(root: &Path, relative: &str) -> FileContent {
+    read_file(&root.join(relative))
+}
+
 /// Reads the file, as much of it as the pane shows.
-pub fn read_file(path: &Path) -> FileContent {
+fn read_file(path: &Path) -> FileContent {
     use std::io::Read;
 
     let Ok(mut file) = std::fs::File::open(path) else {
@@ -311,6 +317,23 @@ pub fn content_from_bytes(bytes: &[u8], truncated: bool) -> FileContent {
     }
 }
 
+/// The 1-based line in `content` that first contains `query`
+/// (case-insensitive), for jumping from a remote search hit into the file
+/// when the provider could not name a line.
+pub fn find_line_in_content(content: &FileContent, query: &str) -> Option<usize> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    match content {
+        FileContent::Binary => None,
+        FileContent::Text { lines, .. } => lines
+            .iter()
+            .position(|line| line.to_lowercase().contains(&needle))
+            .map(|index| index + 1),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,6 +366,82 @@ mod tests {
         );
     }
 
+    #[test]
+    fn read_dir_and_flatten_use_repo_relative_strings() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("src")).expect("mkdir");
+        std::fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").expect("write");
+        std::fs::write(dir.path().join("README.md"), "# hi\n").expect("write");
+
+        let entries = read_dir(dir.path(), "");
+        let paths: Vec<&str> = entries.iter().map(|entry| entry.path.as_str()).collect();
+        assert_eq!(paths, ["src", "README.md"]);
+
+        let mut expanded = HashSet::new();
+        expanded.insert("src".to_string());
+        let rows = flatten(dir.path(), &expanded);
+        let rows: Vec<(usize, &str, bool)> = rows
+            .iter()
+            .map(|row| (row.depth, row.entry.path.as_str(), row.entry.is_dir))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (0, "src", true),
+                (1, "src/main.rs", false),
+                (0, "README.md", false),
+            ],
+            "paths are repo-relative, forward-slash, root is the empty string"
+        );
+    }
+
+    #[test]
+    fn find_readme_is_top_level_and_returns_relative_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("docs")).expect("mkdir");
+        std::fs::write(dir.path().join("docs/README.md"), "# nested\n").expect("write");
+        assert_eq!(find_readme(dir.path()), None, "nested READMEs do not count");
+        std::fs::write(dir.path().join("README.md"), "# top\n").expect("write");
+        assert_eq!(find_readme(dir.path()), Some("README.md".to_string()));
+    }
+
+    #[test]
+    fn search_returns_relative_path_and_finds_line_case_insensitively() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let repo = dir.path();
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["init", "-q"])
+            .status()
+            .expect("git init");
+        std::fs::create_dir(repo.join("src")).expect("mkdir");
+        std::fs::write(
+            repo.join("src/lib.rs"),
+            "pub fn a() {}\n// NeEdLe here\npub fn b() {}\n",
+        )
+        .expect("write");
+
+        let hits = search(repo, "needle", 50);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].relative, "src/lib.rs");
+        assert_eq!(hits[0].line, 2);
+        let content = read_file_at(repo, "src/lib.rs");
+        match &content {
+            FileContent::Text { lines, .. } => assert_eq!(
+                lines,
+                &[
+                    "pub fn a() {}".to_string(),
+                    "// NeEdLe here".to_string(),
+                    "pub fn b() {}".to_string(),
+                ]
+            ),
+            other => panic!("a text file read as {other:?}"),
+        }
+        assert_eq!(find_line_in_content(&content, "needle"), Some(2));
+        assert_eq!(find_line_in_content(&content, "missing"), None);
+    }
+
     /// Directories first, then names in order, and no `.git`.
     #[test]
     fn directories_come_first_and_git_is_hidden() {
@@ -355,7 +454,7 @@ mod tests {
                 std::fs::write(&path, "x").expect("write");
             }
         }
-        let entries = read_dir(dir.path());
+        let entries = read_dir(dir.path(), "");
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["src", "a.txt", "z.txt"]);
         assert!(entries[0].is_dir);
@@ -378,15 +477,14 @@ mod tests {
             "nothing under a closed directory"
         );
 
-        let outer = dir.path().join("outer");
         let mut expanded = HashSet::new();
-        expanded.insert(outer.clone());
+        expanded.insert("outer".to_string());
         let rows = flatten(dir.path(), &expanded);
         let names: Vec<&str> = rows.iter().map(|r| r.entry.name.as_str()).collect();
         assert_eq!(names, ["outer", "inner", "top.txt"]);
         assert_eq!(rows[1].depth, 1, "the child sits one deeper");
 
-        expanded.insert(dir.path().join("outer/inner"));
+        expanded.insert("outer/inner".to_string());
         let rows = flatten(dir.path(), &expanded);
         let names: Vec<&str> = rows.iter().map(|r| r.entry.name.as_str()).collect();
         assert_eq!(names, ["outer", "inner", "deep.txt", "top.txt"]);
@@ -398,10 +496,9 @@ mod tests {
     #[test]
     fn text_files_read_as_lines() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("a.txt");
-        std::fs::write(&path, "one\ntwo\nthree\n").expect("write");
+        std::fs::write(dir.path().join("a.txt"), "one\ntwo\nthree\n").expect("write");
         assert_eq!(
-            read_file(&path),
+            read_file_at(dir.path(), "a.txt"),
             FileContent::Text {
                 lines: vec!["one".to_string(), "two".to_string(), "three".to_string()],
                 truncated: false,
@@ -413,19 +510,17 @@ mod tests {
     #[test]
     fn binary_files_say_so() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("a.bin");
-        std::fs::write(&path, b"ok\x00rest").expect("write");
-        assert_eq!(read_file(&path), FileContent::Binary);
+        std::fs::write(dir.path().join("a.bin"), b"ok\x00rest").expect("write");
+        assert_eq!(read_file_at(dir.path(), "a.bin"), FileContent::Binary);
     }
 
     /// Both limits are said, not silently applied.
     #[test]
     fn long_files_are_cut_and_said_so() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("long.txt");
         let text = "line\n".repeat(MAX_LINES + 500);
-        std::fs::write(&path, text).expect("write");
-        match read_file(&path) {
+        std::fs::write(dir.path().join("long.txt"), text).expect("write");
+        match read_file_at(dir.path(), "long.txt") {
             FileContent::Text { lines, truncated } => {
                 assert_eq!(lines.len(), MAX_LINES);
                 assert!(truncated, "the cut must be said");
