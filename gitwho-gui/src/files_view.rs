@@ -152,8 +152,9 @@ pub enum Panel {
 pub struct FilesView {
     /// Which of the three left-panel views is showing.
     pub panel: Panel,
-    /// The repository whose tree is shown.
-    repo: Option<PathBuf>,
+    /// The repository whose tree is shown: a local working tree, or a
+    /// remote repository browsed through its provider's API.
+    repo_data: Option<RepoData>,
     /// The directories whose children are shown.
     expanded: HashSet<String>,
     /// The open files, in the order they were opened: a row of tabs above
@@ -213,6 +214,59 @@ pub struct FilesView {
     git_status: HashMap<String, String>,
 }
 
+/// Which repository is open: its working tree on this machine, or the
+/// remote repository itself, browsed read-only through the provider.
+enum RepoData {
+    Local(PathBuf),
+    Remote(RemoteRepoState),
+}
+
+/// One remote repository's browsing state: its worker session, its tree,
+/// and the pieces the panels fill in as events land.
+struct RemoteRepoState {
+    full_name: String,
+    session: Option<crate::remote_session::RemoteSession>,
+    generation: u64,
+    tree: TreeState,
+    entries: Vec<crate::remote_repo::RemoteTreeEntry>,
+    branch: Option<String>,
+    truncated: bool,
+}
+
+impl RemoteRepoState {
+    fn open(session: crate::remote_session::RemoteSession, full_name: String) -> Self {
+        let generation = session.generation();
+        Self {
+            full_name,
+            session: Some(session),
+            generation,
+            tree: TreeState::Loading,
+            entries: Vec::new(),
+            branch: None,
+            truncated: false,
+        }
+    }
+
+    fn failed(full_name: String, message: String) -> Self {
+        Self {
+            full_name,
+            session: None,
+            generation: 0,
+            tree: TreeState::Error(message),
+            entries: Vec::new(),
+            branch: None,
+            truncated: false,
+        }
+    }
+}
+
+/// Where the remote tree stands.
+enum TreeState {
+    Loading,
+    Loaded,
+    Error(String),
+}
+
 /// A drag-pan of the file-tab strip: where the pointer started and the
 /// scroll offset then, and whether it moved far enough to be a drag rather
 /// than a click.
@@ -223,12 +277,21 @@ struct TabDrag {
     moved: bool,
 }
 
+/// What a tab holds: the file's content once it has arrived, or the
+/// loading/error state until then.
+#[derive(Clone, Debug, PartialEq)]
+enum TabContent {
+    Loading,
+    Ready(FileContent),
+    Error(String),
+}
+
 /// One open file: its path, its name, and its content as it was read.
 #[derive(Clone)]
 struct OpenTab {
     path: String,
     name: String,
-    content: FileContent,
+    content: TabContent,
 }
 
 impl FilesView {
@@ -237,19 +300,42 @@ impl FilesView {
         FilesView::default()
     }
 
-    /// The repository whose tree is shown, if any.
+    /// The local repository whose tree is shown, if a local one is.
+    ///
+    /// A remote repository is open too -- [`Self::is_open`] answers that --
+    /// but it has no path on this machine, and a caller that needs one is
+    /// a caller that cannot be answered for it.
     pub fn repo(&self) -> Option<&Path> {
-        self.repo.as_deref()
+        match &self.repo_data {
+            Some(RepoData::Local(root)) => Some(root.as_path()),
+            _ => None,
+        }
     }
 
-    /// Opens `repo`'s working tree, starting from its top level.
-    ///
-    /// A repository opens on its README, as GitHub's own page does: the
-    /// first question about a repository is "what is it?", and the README
-    /// is where its author answered it. No README, no preselection -- the
-    /// tree is the answer then.
-    pub fn open(&mut self, repo: &Path) {
-        self.repo = Some(repo.to_path_buf());
+    /// Whether any repository, local or remote, is open.
+    pub fn is_open(&self) -> bool {
+        self.repo_data.is_some()
+    }
+
+    /// Whether the open repository is browsed remotely rather than read
+    /// from disk.
+    pub fn is_remote(&self) -> bool {
+        matches!(self.repo_data, Some(RepoData::Remote(_)))
+    }
+
+    /// Whether the remote repository `full_name` is the one open.
+    pub fn is_repo(&self, full_name: &str) -> bool {
+        matches!(
+            &self.repo_data,
+            Some(RepoData::Remote(state)) if state.full_name == full_name
+        )
+    }
+
+    /// Clears everything the previous repository was showing. Called by
+    /// both opens, so switching from local to remote (or between remotes)
+    /// leaves nothing of the old one behind (R8).
+    fn reset(&mut self) {
+        self.repo_data = None;
         self.expanded.clear();
         self.tabs.clear();
         self.active = None;
@@ -266,13 +352,153 @@ impl FilesView {
         self.history_diff_error = None;
         self.search_file.clear();
         self.folded.clear();
+        self.pending_scroll = None;
+        self.new_file_in = None;
+        self.new_file_name.clear();
         self.pending_tab_scroll = None;
         self.tab_drag = None;
         self.tab_strip_rect = None;
         self.tab_scroll_x = 0.0;
+        self.git_status.clear();
+    }
+
+    /// Opens `repo`'s working tree, starting from its top level.
+    ///
+    /// A repository opens on its README, as GitHub's own page does: the
+    /// first question about a repository is "what is it?", and the README
+    /// is where its author answered it. No README, no preselection -- the
+    /// tree is the answer then.
+    pub fn open(&mut self, repo: &Path) {
+        self.reset();
+        self.repo_data = Some(RepoData::Local(repo.to_path_buf()));
         self.git_status = git_status(repo);
         if let Some(readme) = files::find_readme(repo) {
             self.open_file(&readme);
+        }
+    }
+
+    /// Opens a remote repository: its tree is asked for on the worker, and
+    /// the README is opened when the tree lands. Nothing is cloned and
+    /// nothing is written (R12).
+    pub fn open_remote(
+        &mut self,
+        config_path: PathBuf,
+        account: String,
+        full_name: String,
+        waker: Option<cpui::Waker>,
+    ) {
+        self.reset();
+        let session = crate::remote_session::spawn_remote_session(
+            config_path,
+            account,
+            full_name.clone(),
+            waker,
+        );
+        self.begin_remote(session, full_name);
+    }
+
+    /// The test entry: the same open, over an injected transport and a
+    /// scripted runner, so no network, gh or keychain is touched.
+    #[cfg(test)]
+    pub fn open_remote_with(
+        &mut self,
+        config_path: PathBuf,
+        account: String,
+        full_name: String,
+        waker: Option<cpui::Waker>,
+        transport: std::sync::Arc<dyn crate::remote_http::HttpTransport>,
+    ) {
+        self.reset();
+        let session = crate::remote_session::spawn_test_session(
+            config_path,
+            account,
+            full_name.clone(),
+            waker,
+            transport,
+        );
+        self.begin_remote(session, full_name);
+    }
+
+    /// A remote open with no accounts file to read: the tree is an error
+    /// that says so, not an empty tree that pretends the repository has
+    /// nothing in it (R8).
+    pub fn open_remote_without_config(&mut self, full_name: String) {
+        self.reset();
+        self.repo_data = Some(RepoData::Remote(RemoteRepoState::failed(
+            full_name,
+            crate::i18n::t("没有可用的账号配置文件").to_string(),
+        )));
+    }
+
+    fn begin_remote(&mut self, session: crate::remote_session::RemoteSession, full_name: String) {
+        session.request(crate::remote_session::RemoteRequest::Tree);
+        self.repo_data = Some(RepoData::Remote(RemoteRepoState::open(session, full_name)));
+    }
+
+    /// Applies every event the worker has produced. Returns whether
+    /// anything changed, so the caller knows a frame is worth asking for.
+    pub fn poll_remote(&mut self) -> bool {
+        let events = match &self.repo_data {
+            Some(RepoData::Remote(state)) => state
+                .session
+                .as_ref()
+                .map(|session| session.drain_events())
+                .unwrap_or_default(),
+            _ => return false,
+        };
+        let mut changed = false;
+        for event in events {
+            changed |= self.apply_remote_event(event);
+        }
+        changed
+    }
+
+    /// Applies one worker event. An event from another session (the
+    /// repository was switched before it landed) is discarded rather than
+    /// applied to the new one (R8).
+    fn apply_remote_event(&mut self, event: crate::remote_session::RemoteEvent) -> bool {
+        let generation = event.generation();
+        match event {
+            crate::remote_session::RemoteEvent::Tree { result, .. } => {
+                let mut readme = None;
+                if let Some(RepoData::Remote(state)) = &mut self.repo_data {
+                    if state.generation != generation {
+                        return false;
+                    }
+                    match result {
+                        Ok(tree) => {
+                            state.branch = Some(tree.branch.clone());
+                            state.truncated = tree.truncated;
+                            state.entries = tree.entries.clone();
+                            state.tree = TreeState::Loaded;
+                            readme = crate::remote_repo::find_readme_in_entries(&state.entries);
+                        }
+                        Err(error) => state.tree = TreeState::Error(error.message),
+                    }
+                }
+                if let Some(readme) = readme {
+                    self.open_file(&readme);
+                }
+                true
+            }
+            crate::remote_session::RemoteEvent::File { path, result, .. } => {
+                let Some(index) = self.tabs.iter().position(|tab| tab.path == path) else {
+                    return false;
+                };
+                if let Some(RepoData::Remote(state)) = &self.repo_data {
+                    if state.generation != generation {
+                        return false;
+                    }
+                }
+                match result {
+                    Ok(content) => self.tabs[index].content = TabContent::Ready(content),
+                    Err(error) => self.tabs[index].content = TabContent::Error(error.message),
+                }
+                true
+            }
+            // Search and history land in their own tasks; until then their
+            // events change nothing here.
+            _ => false,
         }
     }
 
@@ -293,7 +519,7 @@ impl FilesView {
             return;
         };
         self.history_file = Some(file_index);
-        let Some(repo) = self.repo.clone() else {
+        let Some(repo) = self.repo().map(Path::to_path_buf) else {
             return;
         };
         match crate::history::file_diff(&repo, &sha, &file.path) {
@@ -302,11 +528,10 @@ impl FilesView {
         }
     }
 
-    /// Opens `path` as a tab: the file's contents read now, the tab made
-    /// active, and the tree's directories on the way to it expanded so
-    /// the file is visible where it lives (as an editor reveals it).
-    /// Opens `path` as a tab. Public for tests that drive the app end to
-    /// end (the snapshot test).
+    /// Opens `path` as a tab: the file's contents read now (local) or
+    /// asked for on the worker (remote), the tab made active, and the
+    /// tree's directories on the way to it expanded so the file is
+    /// visible where it lives (as an editor reveals it).
     #[cfg(test)]
     pub fn open_file_for_test(&mut self, path: &str) {
         self.open_file(path);
@@ -320,17 +545,23 @@ impl FilesView {
             self.pending_tab_scroll = Some(index);
             return;
         }
+        let content = match &self.repo_data {
+            Some(RepoData::Local(root)) => TabContent::Ready(files::read_file_at(root, path)),
+            Some(RepoData::Remote(state)) => {
+                if let Some(session) = &state.session {
+                    session.request(crate::remote_session::RemoteRequest::File(path.to_string()));
+                }
+                TabContent::Loading
+            }
+            None => TabContent::Ready(FileContent::Text {
+                lines: Vec::new(),
+                truncated: false,
+            }),
+        };
         self.tabs.push(OpenTab {
             path: path.to_string(),
             name,
-            content: self
-                .repo
-                .as_deref()
-                .map(|root| files::read_file_at(root, path))
-                .unwrap_or(FileContent::Text {
-                    lines: Vec::new(),
-                    truncated: false,
-                }),
+            content,
         });
         self.active = Some(self.tabs.len() - 1);
         self.pending_tab_scroll = self.active;
@@ -414,15 +645,23 @@ fn git_status(repo: &Path) -> HashMap<String, String> {
 fn render_file_tree(
     ui: &mut Ui<'_>,
     view: &mut FilesView,
-    repo: &Path,
+    root: Option<&Path>,
     inspector: &mut crate::inspector::Inspector,
 ) {
     let theme = ui.theme();
-    let rows = files::flatten(repo, &view.expanded);
+    let rows = match root {
+        Some(root) => files::flatten(root, &view.expanded),
+        None => match &view.repo_data {
+            Some(RepoData::Remote(state)) => {
+                crate::remote_repo::flatten_remote_tree(&state.entries, &view.expanded)
+            }
+            _ => Vec::new(),
+        },
+    };
     // The new-file row, when the tree's context menu asked: the
     // name typed here, and the file made in the directory the
     // menu was on -- inline, where the file will be.
-    if let Some(dir) = view.new_file_in.clone() {
+    if let (Some(repo), Some(dir)) = (root, view.new_file_in.clone()) {
         ui.row().w_fill().gap(4).items_center().children(|ui| {
             let submitted = ui
                 .text_input(&mut view.new_file_name)
@@ -538,42 +777,46 @@ fn render_file_tree(
                 }
             }
             // The row's context menu, as winc's tree has: the
-            // file's own actions, on the file.
-            ui.context_menu(&response).children(|ui| {
-                if ui.menu_item(crate::i18n::t("新建文件")).clicked() {
-                    let dir = if row.entry.is_dir {
-                        row.entry.path.clone()
-                    } else {
-                        row.entry
-                            .path
-                            .rsplit_once('/')
-                            .map(|(parent, _)| parent.to_string())
-                            .unwrap_or_default()
-                    };
-                    view.new_file_in = Some(dir);
-                    view.new_file_name.clear();
-                }
-                if ui.menu_item(crate::i18n::t("在访达中显示")).clicked() {
-                    std::process::Command::new("open")
-                        .arg("-R")
-                        .arg(repo.join(&row.entry.path))
-                        .spawn()
-                        .ok();
-                }
-                if ui.menu_item(crate::i18n::t("复制路径")).clicked() {
-                    if let Ok(mut child) = std::process::Command::new("pbcopy")
-                        .stdin(std::process::Stdio::piped())
-                        .spawn()
-                    {
-                        use std::io::Write;
-                        if let Some(stdin) = child.stdin.as_mut() {
-                            let _ = stdin.write_all(
-                                repo.join(&row.entry.path).display().to_string().as_bytes(),
-                            );
+            // file's own actions, on the file. A remote tree has none of
+            // them -- there is no working tree to make files in or reveal
+            // (R12).
+            if let Some(repo) = root {
+                ui.context_menu(&response).children(|ui| {
+                    if ui.menu_item(crate::i18n::t("新建文件")).clicked() {
+                        let dir = if row.entry.is_dir {
+                            row.entry.path.clone()
+                        } else {
+                            row.entry
+                                .path
+                                .rsplit_once('/')
+                                .map(|(parent, _)| parent.to_string())
+                                .unwrap_or_default()
+                        };
+                        view.new_file_in = Some(dir);
+                        view.new_file_name.clear();
+                    }
+                    if ui.menu_item(crate::i18n::t("在访达中显示")).clicked() {
+                        std::process::Command::new("open")
+                            .arg("-R")
+                            .arg(repo.join(&row.entry.path))
+                            .spawn()
+                            .ok();
+                    }
+                    if ui.menu_item(crate::i18n::t("复制路径")).clicked() {
+                        if let Ok(mut child) = std::process::Command::new("pbcopy")
+                            .stdin(std::process::Stdio::piped())
+                            .spawn()
+                        {
+                            use std::io::Write;
+                            if let Some(stdin) = child.stdin.as_mut() {
+                                let _ = stdin.write_all(
+                                    repo.join(&row.entry.path).display().to_string().as_bytes(),
+                                );
+                            }
                         }
                     }
-                }
-            });
+                });
+            }
         });
 }
 
@@ -584,7 +827,7 @@ fn render_file_tree(
 fn render_search_panel(
     ui: &mut Ui<'_>,
     view: &mut FilesView,
-    repo: &Path,
+    root: Option<&Path>,
     inspector: &mut crate::inspector::Inspector,
 ) {
     let theme = ui.theme();
@@ -592,6 +835,20 @@ fn render_search_panel(
         .placeholder(crate::i18n::t("搜索仓库内容"))
         .small()
         .w_fill();
+    let Some(repo) = root else {
+        // Remote search arrives with its own task; until then the panel
+        // says so rather than running a local search with no root.
+        if view.search_query.trim().is_empty() {
+            ui.text(crate::i18n::t("输入关键词搜索仓库文件内容"))
+                .muted()
+                .text_sm();
+        } else {
+            ui.text(crate::i18n::t("远程搜索尚未支持"))
+                .muted()
+                .text_sm();
+        }
+        return;
+    };
     if view.search_loaded_for != view.search_query {
         view.search_results = files::search(repo, &view.search_query, 200);
         view.search_loaded_for = view.search_query.clone();
@@ -679,10 +936,19 @@ enum HistoryRow {
 fn render_history_panel(
     ui: &mut Ui<'_>,
     view: &mut FilesView,
-    repo: &Path,
+    root: Option<&Path>,
     inspector: &mut crate::inspector::Inspector,
 ) {
     let theme = ui.theme();
+    let Some(repo) = root else {
+        // Remote history arrives with its own task; until then the panel
+        // says so rather than running git against a repository that is
+        // not on this machine.
+        ui.text(crate::i18n::t("远程提交历史尚未支持"))
+            .muted()
+            .text_sm();
+        return;
+    };
     if !view.history_loaded {
         view.history_loaded = true;
         match crate::history::log(repo, 60) {
@@ -1114,6 +1380,61 @@ fn render_history_diff(
     );
 }
 
+/// The remote repository's header: the badge that says this is not on the
+/// disk, the repository's name, its default branch, and where its tree
+/// stands -- loading, partial, or failed. A local repository shows none of
+/// this (there is nothing to say).
+fn render_remote_header(ui: &mut Ui<'_>, view: &FilesView) {
+    let theme = ui.theme();
+    let Some(RepoData::Remote(state)) = &view.repo_data else {
+        return;
+    };
+    ui.row()
+        .w_fill()
+        .gap(8)
+        .items_center()
+        .px(8)
+        .py(6)
+        .bg(theme.muted)
+        .rounded(theme.radius)
+        .children(|ui| {
+            ui.text(crate::i18n::t("远程"))
+                .text_sm()
+                .text_color(theme.foreground);
+            ui.text(state.full_name.clone())
+                .font_semibold()
+                .text_sm()
+                .truncate();
+            if let Some(branch) = &state.branch {
+                ui.text(crate::i18n::fill(
+                    crate::i18n::t("默认分支 {}"),
+                    &[crate::i18n::arg(branch)],
+                ))
+                .muted()
+                .text_sm();
+            }
+            ui.spacer();
+            match &state.tree {
+                TreeState::Loading => {
+                    ui.text(crate::i18n::t("加载中…")).muted().text_sm();
+                }
+                TreeState::Error(message) => {
+                    ui.text(message.clone())
+                        .text_color(theme.danger)
+                        .text_sm()
+                        .truncate();
+                }
+                TreeState::Loaded => {
+                    if state.truncated {
+                        ui.text(crate::i18n::t("文件树仅显示部分内容"))
+                            .text_color(theme.warning)
+                            .text_sm();
+                    }
+                }
+            }
+        });
+}
+
 /// Draws the tab: the header, the tree, and the selected file.
 pub fn render(
     ui: &mut Ui<'_>,
@@ -1124,10 +1445,18 @@ pub fn render(
     let theme = ui.theme();
 
     ui.column().w_fill().h_fill().children(|ui| {
-        let Some(repo) = view.repo.clone() else {
-            ui.text(crate::i18n::t("从仓库面板打开浏览")).muted();
-            return;
+        let local_root = match view.repo_data.as_ref() {
+            None => {
+                ui.text(crate::i18n::t("从仓库面板打开浏览")).muted();
+                return;
+            }
+            Some(RepoData::Local(root)) => Some(root.clone()),
+            Some(RepoData::Remote(_)) => None,
         };
+        if view.is_remote() {
+            render_remote_header(ui, view);
+        }
+        let local_root = local_root.as_deref();
 
         ui.row().w_fill().h_fill().gap(10).children(|ui| {
             // The left panel's three views, switched by the three icon
@@ -1168,9 +1497,9 @@ pub fn render(
                             ui.spacer();
                         });
                     match view.panel {
-                        Panel::Files => render_file_tree(ui, view, &repo, inspector),
-                        Panel::Search => render_search_panel(ui, view, &repo, inspector),
-                        Panel::History => render_history_panel(ui, view, &repo, inspector),
+                        Panel::Files => render_file_tree(ui, view, local_root, inspector),
+                        Panel::Search => render_search_panel(ui, view, local_root, inspector),
+                        Panel::History => render_history_panel(ui, view, local_root, inspector),
                     }
                 });
 
@@ -1403,10 +1732,10 @@ pub fn render(
                             view.tab_scroll_x = scroll_x;
                             if matches!(
                                 view.active_tab().map(|tab| &tab.content),
-                                Some(FileContent::Text {
+                                Some(TabContent::Ready(FileContent::Text {
                                     truncated: true,
                                     ..
-                                })
+                                }))
                             ) {
                                 ui.badge(crate::i18n::t("已截断")).tone(cpui::Tone::Warning);
                                 ui.column().w(8.0);
@@ -1420,7 +1749,23 @@ pub fn render(
                         }
                         Some(OpenTab {
                             name,
-                            content: FileContent::Binary,
+                            content: TabContent::Loading,
+                            ..
+                        }) => {
+                            ui.text(name).font_semibold();
+                            ui.text(crate::i18n::t("加载中…")).muted();
+                        }
+                        Some(OpenTab {
+                            name,
+                            content: TabContent::Error(message),
+                            ..
+                        }) => {
+                            ui.text(name).font_semibold();
+                            ui.text(message).text_color(theme.danger).text_sm();
+                        }
+                        Some(OpenTab {
+                            name,
+                            content: TabContent::Ready(FileContent::Binary),
                             ..
                         }) => {
                             ui.text(name).font_semibold();
@@ -1430,10 +1775,10 @@ pub fn render(
                             path,
                             name,
                             content:
-                                FileContent::Text {
+                                TabContent::Ready(FileContent::Text {
                                     lines,
                                     truncated: _,
-                                },
+                                }),
                             ..
                         }) => {
                             // A README (or any markdown) renders, as GitHub's own
@@ -1445,9 +1790,9 @@ pub fn render(
                             if is_markdown {
                                 // A relative link in the README opens inside
                                 // the app, as GitHub's own READMEs navigate.
-                                let repo = view.repo.clone();
+                                let local_root = view.repo().map(Path::to_path_buf);
                                 if let Some(path) =
-                                    crate::markdown::render(ui, &lines, repo.as_deref())
+                                    crate::markdown::render(ui, &lines, local_root.as_deref())
                                 {
                                     view.open_file(&path);
                                 }
@@ -2126,7 +2471,7 @@ mod tests {
             "the file was selected"
         );
         match &app.view.active_tab().expect("the file was read").content {
-            FileContent::Text { lines, truncated } => {
+            TabContent::Ready(FileContent::Text { lines, truncated }) => {
                 assert_eq!(lines, &["fn main() {}".to_string()]);
                 assert!(!truncated);
             }
@@ -2196,7 +2541,7 @@ mod tests {
         assert_eq!(tab.path, "src/main.rs");
         assert_eq!(tab.name, "main.rs");
         match &tab.content {
-            FileContent::Text { lines, truncated } => {
+            TabContent::Ready(FileContent::Text { lines, truncated }) => {
                 assert_eq!(lines, &["fn main() {}".to_string()]);
                 assert!(!truncated);
             }
@@ -3203,5 +3548,319 @@ mod tab_scroll_tests {
             app.view.active, active_before,
             "a drag must not select another tab"
         );
+    }
+}
+
+#[cfg(test)]
+mod remote_view_tests {
+    use super::tests::{host, repo, Host};
+    use super::{FilesView, TabContent, TREE_WIDTH};
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use crate::files::FileContent;
+    use crate::remote_http::{HttpRequest, HttpResponse};
+    use crate::remote_repo::RemoteTreeEntry;
+    use crate::remote_session::RemoteEvent;
+
+    struct FakeTransport {
+        replies: Mutex<VecDeque<HttpResponse>>,
+        requests: Mutex<Vec<HttpRequest>>,
+        delay: Duration,
+    }
+
+    impl FakeTransport {
+        fn new(replies: Vec<HttpResponse>) -> Arc<Self> {
+            Arc::new(Self {
+                replies: Mutex::new(replies.into()),
+                requests: Mutex::new(Vec::new()),
+                delay: Duration::ZERO,
+            })
+        }
+        fn slow(replies: Vec<HttpResponse>) -> Arc<Self> {
+            Arc::new(Self {
+                replies: Mutex::new(replies.into()),
+                requests: Mutex::new(Vec::new()),
+                delay: Duration::from_millis(80),
+            })
+        }
+    }
+
+    impl crate::remote_http::HttpTransport for FakeTransport {
+        fn send(&self, request: &HttpRequest) -> Result<HttpResponse, String> {
+            if self.delay > Duration::ZERO {
+                std::thread::sleep(self.delay);
+            }
+            self.requests.lock().unwrap().push(request.clone());
+            self.replies
+                .lock()
+                .unwrap()
+                .pop_front()
+                .ok_or_else(|| "no fake reply".to_string())
+        }
+    }
+
+    fn response(status: u16, headers: &[(&str, &str)], body: &str) -> HttpResponse {
+        HttpResponse {
+            status,
+            headers: headers
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
+            body: body.as_bytes().to_vec(),
+            truncated: false,
+        }
+    }
+
+    fn github_config(dir: &std::path::Path) -> std::path::PathBuf {
+        let path = dir.join("accounts.toml");
+        std::fs::write(
+            &path,
+            "[defaults]\naccount = \"Acct\"\n\n[[accounts]]\nname = \"Acct\"\nprovider = \"github\"\nlogin = \"acme\"\nemail = \"acme@example.test\"\n",
+        )
+        .expect("write config");
+        path
+    }
+
+    fn metadata() -> HttpResponse {
+        response(200, &[], r#"{"default_branch":"main"}"#)
+    }
+
+    fn tree(readme: bool, truncated: bool) -> HttpResponse {
+        let entries = if readme {
+            r#"[{"path":"README.md","type":"blob","size":4},{"path":"src","type":"tree"},{"path":"src/lib.rs","type":"blob","size":8}]"#
+        } else {
+            r#"[{"path":"src","type":"tree"},{"path":"src/lib.rs","type":"blob","size":8}]"#
+        };
+        response(
+            200,
+            &[],
+            &format!(r#"{{"truncated":{truncated},"tree":{entries}}}"#),
+        )
+    }
+
+    fn open_remote(
+        dir: &std::path::Path,
+        transport: Arc<dyn crate::remote_http::HttpTransport>,
+    ) -> FilesView {
+        let mut view = FilesView::new();
+        view.open_remote_with(
+            github_config(dir),
+            "Acct".to_string(),
+            "acme/app".to_string(),
+            None,
+            transport,
+        );
+        view
+    }
+
+    fn settle(view: &mut FilesView) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let changed = view.poll_remote();
+            let settled = view
+                .active_tab()
+                .is_some_and(|tab| !matches!(tab.content, TabContent::Loading))
+                || (changed && view.active_tab().is_none());
+            if settled {
+                return;
+            }
+            if Instant::now() > deadline {
+                panic!("the remote repository never finished loading");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn screen_text(ctx: &cpui::Context) -> String {
+        ctx.accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().or_else(|| node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+
+    fn right_click(
+        ctx: &mut cpui::Context,
+        target: &mut cpui::Offscreen,
+        app: &mut Host,
+        label: &str,
+    ) {
+        let node = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.bounds()
+                    .is_some_and(|bounds| bounds.x0 < TREE_WIDTH as f64)
+                    && (node.label() == Some(label) || node.value() == Some(label))
+            })
+            .map(|(_, node)| node.clone())
+            .unwrap_or_else(|| panic!("the {label} tree row is on screen"));
+        let bounds = node.bounds().expect("the row has bounds");
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        ctx.input.secondary = true;
+        ctx.frame(target, app);
+        ctx.input.secondary = false;
+        ctx.frame(target, app);
+    }
+
+    #[test]
+    fn remote_header_shows_remote_badge_and_branch_and_hides_local_actions() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let view = open_remote(
+            dir.path(),
+            FakeTransport::new(vec![
+                metadata(),
+                tree(true, false),
+                response(200, &[], "# hi\n"),
+            ]),
+        );
+        let (mut ctx, mut target, mut app) = host(view);
+        ctx.frame(&mut target, &mut app);
+        settle(&mut app.view);
+        ctx.frame(&mut target, &mut app);
+        let text = screen_text(&ctx);
+        for expected in ["远程", "acme/app", "main"] {
+            assert!(
+                text.contains(expected),
+                "the remote header must show {expected}: {text}"
+            );
+        }
+        right_click(&mut ctx, &mut target, &mut app, "README.md");
+        let text = screen_text(&ctx);
+        assert!(
+            !text.contains(crate::i18n::t("新建文件")),
+            "remote mode must not offer local file creation: {text}"
+        );
+        assert!(
+            !text.contains(crate::i18n::t("在访达中显示")),
+            "remote mode must not offer Finder actions: {text}"
+        );
+    }
+
+    #[test]
+    fn remote_tree_opens_readme_tab_and_file_content_loads_async() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let view = open_remote(
+            dir.path(),
+            FakeTransport::slow(vec![
+                metadata(),
+                tree(true, true),
+                response(200, &[], "# hi\n"),
+            ]),
+        );
+        let (mut ctx, mut target, mut app) = host(view);
+        ctx.frame(&mut target, &mut app);
+        assert!(
+            screen_text(&ctx).contains(crate::i18n::t("加载中…")),
+            "the tree is loading before any event lands"
+        );
+        settle(&mut app.view);
+        ctx.frame(&mut target, &mut app);
+        let text = screen_text(&ctx);
+        assert!(
+            text.contains("hi") && !text.contains("# hi"),
+            "the README's markdown is rendered: {text}"
+        );
+        assert!(
+            text.contains(crate::i18n::t("文件树仅显示部分内容")),
+            "a truncated tree says so: {text}"
+        );
+        let tab = app.view.active_tab().expect("the README opened");
+        assert_eq!(tab.path, "README.md");
+        assert_eq!(tab.name, "README.md");
+        assert_eq!(
+            tab.content,
+            TabContent::Ready(FileContent::Text {
+                lines: vec!["# hi".to_string()],
+                truncated: false
+            })
+        );
+
+        // A failed tree is an error on screen, not an empty tree.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let view = open_remote(
+            dir.path(),
+            FakeTransport::new(vec![metadata(), response(500, &[], "boom")]),
+        );
+        let (mut ctx, mut target, mut app) = host(view);
+        settle(&mut app.view);
+        ctx.frame(&mut target, &mut app);
+        let text = screen_text(&ctx);
+        assert!(
+            text.contains("HTTP 500") && text.contains("boom"),
+            "a failed tree shows its reason: {text}"
+        );
+    }
+
+    #[test]
+    fn remote_file_error_and_switch_discards_stale_events() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let view = open_remote(
+            dir.path(),
+            FakeTransport::new(vec![
+                metadata(),
+                tree(true, false),
+                response(404, &[], "missing"),
+            ]),
+        );
+        let (mut ctx, mut target, mut app) = host(view);
+        settle(&mut app.view);
+        ctx.frame(&mut target, &mut app);
+        match &app.view.active_tab().expect("the README tab").content {
+            TabContent::Error(message) => {
+                assert!(
+                    message.contains("HTTP 404"),
+                    "the error names it: {message}"
+                );
+            }
+            other => panic!("a failed file read is an error, got {other:?}"),
+        }
+
+        // Open a second remote repository; a late event from the first one
+        // must not land in the new one's state.
+        let dir2 = tempfile::tempdir().expect("tempdir");
+        app.view.open_remote_with(
+            github_config(dir2.path()),
+            "Acct".to_string(),
+            "other/repo".to_string(),
+            None,
+            FakeTransport::new(vec![metadata(), tree(false, false)]),
+        );
+        app.view.apply_remote_event(RemoteEvent::File {
+            generation: 0,
+            path: "README.md".to_string(),
+            result: Ok(FileContent::Text {
+                lines: vec!["stale".to_string()],
+                truncated: false,
+            }),
+        });
+        let tab = app.view.active_tab();
+        assert!(
+            tab.is_none_or(|tab| !matches!(tab.content, TabContent::Ready(_))),
+            "a stale event from the old repository is discarded"
+        );
+    }
+
+    #[test]
+    fn local_open_still_sets_local_ready_content() {
+        let dir = repo();
+        let mut view = FilesView::new();
+        view.open(dir.path());
+        let tab = view.active_tab().expect("the README opened");
+        assert!(matches!(tab.content, TabContent::Ready(_)));
+        assert!(!view.is_remote());
+        let _ = RemoteTreeEntry {
+            path: String::new(),
+            is_dir: false,
+            size: None,
+        };
     }
 }

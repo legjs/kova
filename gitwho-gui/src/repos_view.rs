@@ -36,6 +36,19 @@ pub enum CloneEvent {
     Done(Result<std::path::PathBuf, String>),
 }
 
+/// What a repository card asked the app to open: a local working tree, or a
+/// remote repository to browse read-only through its provider's API.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenRepo {
+    Local(std::path::PathBuf),
+    Remote { account: String, full_name: String },
+}
+
+/// Whether `provider` can be browsed without cloning it.
+fn remote_browsable(provider: &str) -> bool {
+    provider == "github" || provider == "gitlab"
+}
+
 /// The clone running now.
 ///
 /// One at a time: two clones writing the disk at once make two progress
@@ -240,17 +253,17 @@ impl ReposView {
     }
 }
 
-/// Draw the panel, reporting the local repository whose history to open.
+/// Draw the panel, reporting the repository a card asked to open.
 ///
-/// A local card carries a 「历史」 button; clicking it hands the app the
-/// path to open, and the app swaps to the history view. `None` means
-/// nothing was clicked and the panel stays.
+/// A cloned card opens its working tree; an uncloned GitHub/GitLab card
+/// opens the remote browser; an uncloned Gitea card asks about cloning.
+/// `None` means nothing was clicked and the panel stays.
 pub fn render(
     ui: &mut Ui<'_>,
     view: &mut ReposView,
     config_file: Option<&Path>,
     waker: Option<&cpui::Waker>,
-) -> Option<std::path::PathBuf> {
+) -> Option<OpenRepo> {
     let theme = ui.theme();
     let mut opened = None;
 
@@ -686,14 +699,14 @@ fn counts(state: &ReposState) -> (usize, usize, usize) {
 
 /// The repository column: the selected account's repositories, by owner.
 ///
-/// Returns the local repository whose 「历史」 button was clicked, if any.
+/// Returns the repository a card asked to open, if any.
 fn render_repositories(
     ui: &mut Ui<'_>,
     view: &mut ReposView,
     theme: &Theme,
     config_file: Option<&Path>,
     waker: Option<&cpui::Waker>,
-) -> Option<std::path::PathBuf> {
+) -> Option<OpenRepo> {
     let Some(group) = view.shown(&view.state.groups).cloned() else {
         let theme = ui.theme();
         ui.column()
@@ -821,7 +834,7 @@ fn render_repositories(
 /// and a card with two full-width lines of path would leave the right half
 /// of the panel empty.
 ///
-/// Returns the repository's local path when its 「历史」 button was clicked.
+/// Returns the repository the card asked to open.
 #[allow(clippy::too_many_arguments)]
 fn render_repo(
     ui: &mut Ui<'_>,
@@ -832,7 +845,7 @@ fn render_repo(
     view: &mut ReposView,
     config_file: Option<&Path>,
     waker: Option<&cpui::Waker>,
-) -> Option<std::path::PathBuf> {
+) -> Option<OpenRepo> {
     let local = repo.local_path.is_some();
     let mut opened = None;
 
@@ -898,7 +911,7 @@ fn render_repo(
                         .tooltip(crate::i18n::t("浏览"))
                         .clicked()
                     {
-                        opened = Some(path.clone());
+                        opened = Some(OpenRepo::Local(path.clone()));
                     }
                 } else if view
                     .clone
@@ -926,21 +939,12 @@ fn render_repo(
                     .tooltip(crate::i18n::t("克隆"))
                     .clicked()
                 {
-                    // The destination is picked before anything is written:
-                    // a clone that landed somewhere unasked for is a
-                    // surprise nobody wants, and the folder picker is the
-                    // question the tool cannot answer for the user.
-                    let key = ("clone", repo.full_name.clone());
-                    ui.show_file_dialog(key.clone(), cpui::FileDialog::open_folder());
-                } else {
-                    let key = ("clone", repo.full_name.clone());
-                    if let Some(cpui::FileDialogOutcome::Chosen(paths)) =
-                        ui.file_dialog_outcome(key)
-                    {
-                        if let Some(dir) = paths.first() {
-                            spawn_clone(view, config_file, waker, account, repo, dir.clone());
-                        }
-                    }
+                    // The question, before any folder is picked: the dialog
+                    // names the repository, and confirming opens the folder
+                    // picker -- the same flow the sidebar's clone button
+                    // uses, so one card cannot have two answers to "what
+                    // does clone mean?" (R8).
+                    view.confirm_clone = Some((repo.full_name.clone(), repo.clone_url.clone()));
                 }
 
                 // Open with: a labelled button with a menu of the tools a
@@ -1065,7 +1069,12 @@ fn render_repo(
     // by it and never reaches here.
     if card_clicked.1.clicked() {
         if let Some(path) = &repo.local_path {
-            opened = Some(path.clone());
+            opened = Some(OpenRepo::Local(path.clone()));
+        } else if remote_browsable(provider) {
+            opened = Some(OpenRepo::Remote {
+                account: account.to_string(),
+                full_name: repo.full_name.clone(),
+            });
         } else if view.clone.is_none() {
             // The question, before any folder is picked: the dialog names
             // the repository, and confirming opens the folder picker.
@@ -1346,15 +1355,19 @@ mod tests {
     use cpui::{App, Context, Offscreen, Theme};
 
     /// A host that draws only the panel, the way the app's own offscreen
-    /// tests do.
+    /// tests do. The repository a card click opened is kept for the test
+    /// to read, as the app would.
     struct Host {
         view: ReposView,
         config: Option<std::path::PathBuf>,
+        opened: Option<OpenRepo>,
     }
 
     impl App for Host {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            let _ = render(ui, &mut self.view, self.config.as_deref(), None);
+            if let Some(opened) = render(ui, &mut self.view, self.config.as_deref(), None) {
+                self.opened = Some(opened);
+            }
         }
     }
 
@@ -1470,6 +1483,7 @@ mod tests {
         let mut app = Host {
             view: many_repos(1),
             config: None,
+            opened: None,
         };
         ctx.frame(&mut target, &mut app);
         let tree = ctx.accessibility();
@@ -1528,6 +1542,7 @@ mod tests {
         let mut app = Host {
             view: many_repos(40),
             config: None,
+            opened: None,
         };
         ctx.frame(&mut target, &mut app);
 
@@ -1563,7 +1578,11 @@ mod tests {
 
         let mut ctx = Context::new(theme);
         let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
-        let mut app = Host { view, config: None };
+        let mut app = Host {
+            view,
+            config: None,
+            opened: None,
+        };
         ctx.frame(&mut target, &mut app);
 
         let tree = ctx.accessibility();
@@ -1602,7 +1621,11 @@ mod tests {
         let view = many_repos(3);
         let mut ctx = Context::new(Theme::light());
         let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
-        let mut app = Host { view, config: None };
+        let mut app = Host {
+            view,
+            config: None,
+            opened: None,
+        };
         ctx.frame(&mut target, &mut app);
 
         let tree = ctx.accessibility();
@@ -1666,6 +1689,7 @@ mod tests {
         let mut app = Host {
             view,
             config: Some(config),
+            opened: None,
         };
         ctx.frame(&mut target, &mut app);
         assert!(
@@ -1753,6 +1777,7 @@ mod tests {
         let mut app = Host {
             view,
             config: Some(config),
+            opened: None,
         };
         ctx.frame(&mut target, &mut app);
 
@@ -1803,7 +1828,11 @@ mod tests {
         view.search = "repo-1".to_string();
         let mut ctx = Context::new(Theme::light());
         let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
-        let mut app = Host { view, config: None };
+        let mut app = Host {
+            view,
+            config: None,
+            opened: None,
+        };
         ctx.frame(&mut target, &mut app);
 
         let text = ctx
@@ -1823,10 +1852,16 @@ mod tests {
     #[test]
     fn clicking_a_card_asks_or_opens() {
         let mut view = many_repos(2);
+        // Gitea: the provider whose uncloned cards still ask about cloning.
+        view.state.groups[0].provider = "gitea".to_string();
         view.state.groups[0].repos[0].local_path = Some(std::path::PathBuf::from("/tmp/a"));
         let mut ctx = Context::new(Theme::light());
         let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
-        let mut app = Host { view, config: None };
+        let mut app = Host {
+            view,
+            config: None,
+            opened: None,
+        };
         ctx.frame(&mut target, &mut app);
 
         // Click the cloned card (repo-0, at the top of the list): the panel
@@ -1886,6 +1921,164 @@ mod tests {
                 .map(|(name, _)| name.as_str()),
             Some("zulezhe/repo-1"),
             "an un-cloned card must ask about cloning"
+        );
+    }
+
+    /// A one-repository listing under one account, for the card-click tests.
+    fn one_repo(provider: &str, local: Option<&str>) -> ReposView {
+        let mut view = ReposView::new();
+        view.state = model::ReposState {
+            listed: true,
+            failures: Vec::new(),
+            groups: vec![model::RepoGroup {
+                account: "Acct".to_string(),
+                provider: provider.to_string(),
+                repos: vec![model::RepoRow {
+                    full_name: "acme/app".to_string(),
+                    private: false,
+                    clone_url: "https://example.test/acme/app.git".to_string(),
+                    ssh_url: String::new(),
+                    html_url: String::new(),
+                    updated_at: "2026-12-11T10:00:00Z".to_string(),
+                    description: String::new(),
+                    fork: false,
+                    archived: false,
+                    local_path: local.map(std::path::PathBuf::from),
+                }],
+            }],
+        };
+        view
+    }
+
+    fn click_card(
+        ctx: &mut Context,
+        target: &mut Offscreen,
+        app: &mut Host,
+        name: &str,
+    ) -> Option<OpenRepo> {
+        let node = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.value().is_some_and(|value| value.contains(name))
+                    || node.label().is_some_and(|label| label.contains(name))
+            })
+            .map(|(_, node)| node.clone())
+            .unwrap_or_else(|| panic!("the {name} card is on screen"));
+        let bounds = node.bounds().expect("the card has bounds");
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(target, app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(target, app);
+        app.opened.clone()
+    }
+
+    #[test]
+    fn uncloned_github_and_gitlab_cards_return_remote_open() {
+        for provider in ["github", "gitlab"] {
+            let view = one_repo(provider, None);
+            let mut ctx = Context::new(Theme::light());
+            let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+            let mut app = Host {
+                view,
+                config: None,
+                opened: None,
+            };
+            ctx.frame(&mut target, &mut app);
+            let opened = click_card(&mut ctx, &mut target, &mut app, "acme/app");
+            assert_eq!(
+                opened,
+                Some(OpenRepo::Remote {
+                    account: "Acct".to_string(),
+                    full_name: "acme/app".to_string()
+                }),
+                "an uncloned {provider} card opens the remote browser"
+            );
+            assert!(
+                app.view.confirm_clone.is_none(),
+                "browsing remotely is not a clone question"
+            );
+        }
+    }
+
+    #[test]
+    fn local_cards_still_open_locally_and_gitea_keeps_the_clone_flow() {
+        let view = one_repo("github", Some("/tmp/a"));
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = Host {
+            view,
+            config: None,
+            opened: None,
+        };
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(
+            click_card(&mut ctx, &mut target, &mut app, "acme/app"),
+            Some(OpenRepo::Local(std::path::PathBuf::from("/tmp/a")))
+        );
+
+        let view = one_repo("gitea", None);
+        let mut app = Host {
+            view,
+            config: None,
+            opened: None,
+        };
+        ctx.frame(&mut target, &mut app);
+        let opened = click_card(&mut ctx, &mut target, &mut app, "acme/app");
+        assert_eq!(opened, None, "Gitea has no remote browsing yet");
+        assert_eq!(
+            app.view
+                .confirm_clone
+                .as_ref()
+                .map(|(name, _)| name.as_str()),
+            Some("acme/app"),
+            "an uncloned Gitea card still asks about cloning"
+        );
+    }
+
+    #[test]
+    fn the_clone_button_still_opens_the_clone_question_on_supported_cards() {
+        let view = one_repo("github", None);
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = Host {
+            view,
+            config: None,
+            opened: None,
+        };
+        ctx.frame(&mut target, &mut app);
+        let node = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == Role::Button && node.label() == Some(crate::i18n::t("克隆"))
+            })
+            .map(|(_, node)| node.clone())
+            .expect("the clone button is on the card");
+        let bounds = node.bounds().expect("the button has bounds");
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(
+            app.view
+                .confirm_clone
+                .as_ref()
+                .map(|(name, _)| name.as_str()),
+            Some("acme/app"),
+            "the clone button still asks where to clone"
         );
     }
 

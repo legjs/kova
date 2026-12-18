@@ -34,6 +34,7 @@ pub mod model;
 pub mod remote_auth;
 pub mod remote_http;
 pub mod remote_repo;
+pub mod remote_session;
 pub mod repos_cache;
 pub mod repos_view;
 pub mod settings;

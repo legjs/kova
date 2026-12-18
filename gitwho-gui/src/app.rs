@@ -529,6 +529,10 @@ impl App for GitwhoApp {
             self.files.open(&repo);
             self.repos.remember(&repo_full_name(&repo));
         }
+        // A remote repository's worker answers asynchronously; its events
+        // are applied here, off the frame loop, and the worker's waker
+        // asks for the frame that shows them (R15).
+        self.files.poll_remote();
         if repos_view::poll_refresh(&mut self.repos) {
             // No repositories under the selected account: there is nothing
             // to preview, so the old file tree and history go too.
@@ -1145,7 +1149,8 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                             let local = repo.local_path.is_some();
                             let selected = app.files.repo().is_some_and(|open| {
                                 repo.local_path.as_ref().is_some_and(|path| open == path)
-                            });
+                            }) || (app.files.is_remote()
+                                && app.files.is_repo(&repo.full_name));
                             // The row is a column so the description sits
                             // under the name, and the whole of it -- both
                             // lines -- is the hover's and the selection's
@@ -1244,9 +1249,45 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                                 if let Some(path) = repo.local_path.clone() {
                                     app.files.open(&path);
                                     app.repos.remember(&repo.full_name);
-                                } else if app.repos.clone.is_none() {
-                                    app.repos.confirm_clone =
-                                        Some((repo.full_name.clone(), repo.clone_url.clone()));
+                                } else {
+                                    // The repository's own account decides
+                                    // whose token browses it; the sidebar's
+                                    // listing knows both (R9).
+                                    let owner = app.repos.state.groups.iter().find_map(|group| {
+                                        group
+                                            .repos
+                                            .iter()
+                                            .any(|row| row.full_name == repo.full_name)
+                                            .then_some((
+                                                group.account.clone(),
+                                                group.provider.clone(),
+                                            ))
+                                    });
+                                    match owner {
+                                        Some((account, provider))
+                                            if provider == "github" || provider == "gitlab" =>
+                                        {
+                                            match app.path.clone() {
+                                                Some(config) => app.files.open_remote(
+                                                    config,
+                                                    account,
+                                                    repo.full_name.clone(),
+                                                    app.waker.clone(),
+                                                ),
+                                                None => app.files.open_remote_without_config(
+                                                    repo.full_name.clone(),
+                                                ),
+                                            }
+                                            app.repos.remember(&repo.full_name);
+                                        }
+                                        _ if app.repos.clone.is_none() => {
+                                            app.repos.confirm_clone = Some((
+                                                repo.full_name.clone(),
+                                                repo.clone_url.clone(),
+                                            ));
+                                        }
+                                        _ => {}
+                                    }
                                 }
                             }
                         }
@@ -1372,7 +1413,7 @@ fn render_main(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
         .h_fill()
         .bg(theme.background)
         .children(|ui| {
-            if app.files.repo().is_none() {
+            if !app.files.is_open() {
                 // Nothing is open: the recent repositories, clickable, so
                 // the right side is an answer -- "here is where you were"
                 // -- rather than an invitation to go somewhere else first
@@ -2057,6 +2098,9 @@ mod tests {
         let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
         let mut app = listed_app(path);
+        // Gitea keeps the clone flow, so this offscreen test asks about
+        // cloning rather than spawning a real remote-browsing worker.
+        app.repos.state.groups[0].provider = "gitea".to_string();
         ctx.frame(&mut target, &mut app);
 
         let click_row =

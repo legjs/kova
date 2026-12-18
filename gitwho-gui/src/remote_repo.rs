@@ -791,6 +791,132 @@ impl RemoteBackend for GitlabBackend {
     }
 }
 
+/// The rows the remote tree shows: every open directory's direct children,
+/// in tree order, directories before files then names in order -- the same
+/// shape the local tree's rows have, so one renderer draws both.
+pub fn flatten_remote_tree(
+    entries: &[RemoteTreeEntry],
+    expanded: &std::collections::HashSet<String>,
+) -> Vec<crate::files::Row> {
+    let mut rows = Vec::new();
+    walk_remote(entries, "", 0, expanded, &mut rows);
+    // The rows of deeper directories are appended as their parents are
+    // found, so a parent's children follow it even when another directory
+    // was opened in between -- the same fix the local flatten applies.
+    let mut index = 0;
+    while index < rows.len() {
+        let (depth, path, is_open) = {
+            let row = &rows[index];
+            (
+                row.depth,
+                row.entry.path.clone(),
+                row.expanded && row.entry.is_dir,
+            )
+        };
+        index += 1;
+        if is_open {
+            let at = rows.len();
+            walk_remote(entries, &path, depth + 1, expanded, &mut rows);
+            let children: Vec<crate::files::Row> = rows.drain(at..).collect();
+            let insert = rows[index..]
+                .iter()
+                .position(|row| row.depth <= depth)
+                .map(|offset| index + offset)
+                .unwrap_or(rows.len());
+            rows.splice(insert..insert, children);
+        }
+    }
+    rows
+}
+
+fn walk_remote(
+    entries: &[RemoteTreeEntry],
+    parent: &str,
+    depth: usize,
+    expanded: &std::collections::HashSet<String>,
+    rows: &mut Vec<crate::files::Row>,
+) {
+    for entry in direct_children(entries, parent) {
+        let name = entry
+            .path
+            .rsplit('/')
+            .next()
+            .unwrap_or(&entry.path)
+            .to_string();
+        let is_open = entry.is_dir && expanded.contains(&entry.path);
+        rows.push(crate::files::Row {
+            depth,
+            expanded: is_open,
+            entry: crate::files::Entry {
+                name,
+                path: entry.path.clone(),
+                is_dir: entry.is_dir,
+            },
+        });
+    }
+}
+
+/// The entries whose direct parent is `parent` (the root's are `""`).
+fn direct_children(entries: &[RemoteTreeEntry], parent: &str) -> Vec<RemoteTreeEntry> {
+    let mut children: Vec<RemoteTreeEntry> = entries
+        .iter()
+        .filter(|entry| parent_of(&entry.path) == parent)
+        .cloned()
+        .collect();
+    children.sort_by(|a, b| {
+        b.is_dir.cmp(&a.is_dir).then_with(|| {
+            let name = |entry: &RemoteTreeEntry| {
+                entry
+                    .path
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&entry.path)
+                    .to_lowercase()
+            };
+            name(a).cmp(&name(b))
+        })
+    });
+    children
+}
+
+fn parent_of(path: &str) -> &str {
+    path.rsplit_once('/')
+        .map(|(parent, _)| parent)
+        .unwrap_or("")
+}
+
+/// The repository's README among remote tree entries: top-level only, as
+/// GitHub's own page opens -- the remote twin of `files::find_readme`.
+pub fn find_readme_in_entries(entries: &[RemoteTreeEntry]) -> Option<String> {
+    let mut candidates: Vec<&RemoteTreeEntry> = entries
+        .iter()
+        .filter(|entry| !entry.is_dir && parent_of(&entry.path).is_empty())
+        .filter(|entry| {
+            let lower = entry
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap_or(&entry.path)
+                .to_lowercase();
+            lower.starts_with("readme") && (lower == "readme" || lower.contains('.'))
+        })
+        .collect();
+    candidates.sort_by_key(|entry| {
+        let lower = entry.path.to_lowercase();
+        if lower.ends_with(".md") || lower.ends_with(".markdown") {
+            3
+        } else if lower.ends_with(".rst") {
+            2
+        } else {
+            1
+        }
+    });
+    candidates
+        .into_iter()
+        .next()
+        .map(|entry| entry.path.clone())
+}
+
 pub fn github_backend(
     account: &gitwho::config::Account,
     full_name: &str,
@@ -952,6 +1078,72 @@ mod tests {
             default_branch: "main".to_string(),
             project_id: Some("42".to_string()),
         }
+    }
+
+    #[test]
+    fn flatten_remote_tree_expands_directories_sorted_dirs_first() {
+        let entries = vec![
+            RemoteTreeEntry {
+                path: "z.txt".to_string(),
+                is_dir: false,
+                size: None,
+            },
+            RemoteTreeEntry {
+                path: "src".to_string(),
+                is_dir: true,
+                size: None,
+            },
+            RemoteTreeEntry {
+                path: "Readme.md".to_string(),
+                is_dir: false,
+                size: None,
+            },
+            RemoteTreeEntry {
+                path: "src/zz.rs".to_string(),
+                is_dir: false,
+                size: None,
+            },
+            RemoteTreeEntry {
+                path: "src/aa.rs".to_string(),
+                is_dir: false,
+                size: None,
+            },
+            RemoteTreeEntry {
+                path: "src/sub".to_string(),
+                is_dir: true,
+                size: None,
+            },
+            RemoteTreeEntry {
+                path: "src/sub/x.rs".to_string(),
+                is_dir: false,
+                size: None,
+            },
+        ];
+        let mut expanded = std::collections::HashSet::new();
+        expanded.insert("src".to_string());
+        let rows = flatten_remote_tree(&entries, &expanded);
+        let rows: Vec<(usize, &str, bool)> = rows
+            .iter()
+            .map(|row| (row.depth, row.entry.path.as_str(), row.entry.is_dir))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (0, "src", true),
+                (1, "src/sub", true),
+                (1, "src/aa.rs", false),
+                (1, "src/zz.rs", false),
+                (0, "Readme.md", false),
+                (0, "z.txt", false),
+            ],
+            "directories come first, then names; a closed directory hides its children"
+        );
+        expanded.insert("src/sub".to_string());
+        let rows = flatten_remote_tree(&entries, &expanded);
+        assert!(
+            rows.iter().any(|row| row.entry.path == "src/sub/x.rs"),
+            "opening the directory shows its child"
+        );
     }
 
     #[test]
