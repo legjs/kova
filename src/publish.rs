@@ -14,11 +14,11 @@ use crate::resolve::{self, Reason};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PublishError {
-    #[error("no account named {0:?}; `gitwho accounts` lists them")]
+    #[error("no account named {0:?}; `kova accounts` lists them")]
     UnknownAccount(String),
     #[error(
         "no account claims this directory through `paths`, and publishing as the default \
-         would be a guess; name the account with --account <name> (`gitwho accounts` lists them)"
+         would be a guess; name the account with --account <name> (`kova accounts` lists them)"
     )]
     NoAccount,
     #[error(transparent)]
@@ -101,8 +101,8 @@ pub fn author_fix(git_name: Option<&str>, email: &str, foreign: &[String]) -> St
         .map(|old| crate::shim::shell_quote(&format!("{proper} <{old}>")))
         .collect();
     format!(
-        "printf '%s\\n' {} > .git/gitwho.mailmap\n\
-         git filter-repo --force --mailmap .git/gitwho.mailmap",
+        "printf '%s\\n' {} > .git/kova.mailmap\n\
+         git filter-repo --force --mailmap .git/kova.mailmap",
         lines.join(" ")
     )
 }

@@ -55,7 +55,7 @@ fn setup(config_dir: &Path) {
 }
 
 fn whoami(config_dir: &Path, cwd: &Path, args: &[&str]) -> std::process::Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_gitwho"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_kova"));
     cmd.arg("whoami")
         .args(args)
         .current_dir(cwd)
@@ -200,7 +200,7 @@ fn two_remotes_owned_by_two_accounts_name_the_one_that_actually_decides() {
         "did not say which account decides identity:\n{stdout}"
     );
     assert!(
-        stdout.contains("[[accounts]]") && stdout.contains("gitwho sync --write"),
+        stdout.contains("[[accounts]]") && stdout.contains("kova sync --write"),
         "did not say how to change which account decides:\n{stdout}"
     );
 }

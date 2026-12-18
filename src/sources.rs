@@ -489,7 +489,7 @@ pub enum TokenError {
     NoTeaLogin { account: String, url: String },
     #[error(
         "{account}: tea has {count} logins on host {host} ({names}), and its helper picks one by \
-         host alone, so gitwho will not guess; keep one with `tea login delete`"
+         host alone, so kova will not guess; keep one with `tea login delete`"
     )]
     AmbiguousTeaLogin {
         account: String,

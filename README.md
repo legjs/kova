@@ -1,7 +1,7 @@
 # Kova
 
 **Multi-account git identity and credential manager**, with a native macOS
-desktop GUI and the original `gitwho` CLI under the hood.
+desktop GUI and a `kova` CLI (the upstream `gitwho` engine, renamed).
 
 Kova 是一个多账号 git 身份与凭据管理工具：按仓库的 remote URL 自动切换 git
 身份（姓名/邮箱/SSH 密钥）与 CLI 凭据（`gh` / `tea` / 本地 GitLab 系统钥匙串），
@@ -15,7 +15,7 @@ provider/credential design (GitHub / Gitea / GitLab), and the R1–R15 design
 principles come from the upstream project; Kova keeps that engine and adds the
 desktop experience:
 
-- **CLI core**: `gitwho` (Rust) — repo-scoped identity via
+- **CLI core**: `kova` (Rust; the upstream `gitwho` engine, with `gitwho` kept as a compatibility alias) — repo-scoped identity via
   `includeIf "hasconfig:remote.*.url:"`, per-invocation credential injection
   through `gh` / `tea` shims, never storing tokens in config.
 - **GUI**: `gitwho-gui` (crate name kept for compatibility, shipped as **kova**)
@@ -95,19 +95,21 @@ Kova repository: <https://github.com/legjs/kova>
   (never an in-app modal); a newer version includes its changelog and can
   open the release page.
 - **Changelog**: bilingual Chinese/English release notes in `CHANGELOG.md`,
-  embedded in the app and viewable from Settings › About or the menu bar's
-  “Changelog…”.
+  embedded in the app and viewable from Settings › About › “View changelog”.
 
-### CLI (from upstream gitwho)
+### CLI (the upstream gitwho engine, command name `kova`)
 
 ```sh
-gitwho init             # dry run: lists every step, writes nothing
-gitwho init --write     # creates ~/.config/gitwho, scaffolds accounts.toml
-gitwho doctor           # read-only wiring check
-gitwho sync             # write gitconfig rules and credential helpers
-gitwho exec -- <cmd>    # run with this repository's credential injected
-gitwho publish ...      # create the repo on the account's server and push
+kova init               # dry run: lists every step, writes nothing
+kova init --write       # creates ~/.config/gitwho, scaffolds accounts.toml
+kova doctor             # read-only wiring check
+kova sync               # write gitconfig rules and credential helpers
+kova exec -- <cmd>      # run with this repository's credential injected
+kova publish ...        # create the repo on the account's server and push
 ```
+
+The legacy `gitwho` command remains as a compatibility alias. Config files
+still live in `~/.config/gitwho/` so existing setups keep working.
 
 The CLI output stays English; see the upstream docs and `docs/` in this repo
 for the full `accounts.toml` format, installation and release workflow notes.
@@ -133,7 +135,7 @@ open "$APP"
 ```
 
 Prebuilt beta artifacts (`kova-<version>-macos-arm64.zip` with `kova.app`,
-plus the `gitwho` CLI binary) are attached to
+plus the `kova-<version>-macos-arm64` CLI binary) are attached to
 [GitHub Releases](https://github.com/legjs/kova/releases).
 
 The GUI's own settings live in `~/.config/gitwho/gui.toml`; the CLI uses

@@ -13,7 +13,7 @@ use std::path::{Component, Path, PathBuf};
 #[derive(Debug, thiserror::Error)]
 pub enum PathError {
     #[error(
-        "none of {} is set, so there is no home directory to put gitwho's files \
+        "none of {} is set, so there is no home directory to put kova's files \
          under; set one, or point GITWHO_CONFIG at an explicit path",
         .consulted.join(", ")
     )]
@@ -139,6 +139,35 @@ pub fn expand_tilde(path: &Path, env: &Lookup<'_>) -> Option<PathBuf> {
     } else {
         Some(home.join(rest))
     }
+}
+
+/// The executable path generated wiring should bake in.
+///
+/// `kova` is the canonical command. When invoked through the legacy `gitwho`
+/// compatibility binary, a sibling `kova` binary is preferred so regenerated
+/// gitconfig, shims and MCP wrappers point at `kova` instead of keeping the
+/// old name alive by accident. If no sibling exists (an old install that only
+/// has `gitwho`), the invoked path is kept so the wiring still works.
+pub fn preferred_executable(exe: &Path) -> PathBuf {
+    let Some(name) = exe.file_name().and_then(|name| name.to_str()) else {
+        return exe.to_path_buf();
+    };
+    let sibling_name = match name {
+        "gitwho" => "kova",
+        "gitwho.exe" => "kova.exe",
+        _ => return exe.to_path_buf(),
+    };
+    let sibling = exe.with_file_name(sibling_name);
+    if sibling.exists() {
+        sibling
+    } else {
+        exe.to_path_buf()
+    }
+}
+
+/// The current executable resolved through [`preferred_executable`].
+pub fn current_executable() -> std::io::Result<PathBuf> {
+    Ok(preferred_executable(&std::env::current_exe()?))
 }
 
 /// Set *and* non-empty. `HOME=` is how a shell clears a variable, and treating

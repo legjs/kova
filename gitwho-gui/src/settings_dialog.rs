@@ -378,7 +378,7 @@ fn general_page(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) -> bool {
         row(
             ui,
             crate::i18n::t("账号配置"),
-            crate::i18n::t("由 gitwho 读写 accounts.toml"),
+            crate::i18n::t("由 kova 读写 accounts.toml"),
             |ui| {
                 ui.text("accounts.toml").muted().text_sm();
             },

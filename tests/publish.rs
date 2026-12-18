@@ -116,7 +116,7 @@ fn the_fix_maps_every_wrong_author_to_the_account_with_git_filter_repo() {
         "{fix}"
     );
     assert!(
-        fix.contains("git filter-repo --force --mailmap .git/gitwho.mailmap"),
+        fix.contains("git filter-repo --force --mailmap .git/kova.mailmap"),
         "{fix}"
     );
 }
@@ -296,7 +296,7 @@ impl Fixture {
     }
 
     fn publish(&self, args: &[&str]) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_gitwho"))
+        Command::new(env!("CARGO_BIN_EXE_kova"))
             .arg("publish")
             .args(args)
             .current_dir(self.repo.path())

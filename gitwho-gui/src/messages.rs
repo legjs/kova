@@ -39,7 +39,7 @@ pub fn config_error(message: &str) -> String {
     if message.contains("accounts.toml is not valid") {
         return crate::i18n::t("账号配置文件不是合法的 TOML").to_string();
     }
-    if message.contains("which gitwho no longer reads") {
+    if message.contains("no longer reads") {
         // The message names the field that was removed and what to do about
         // it. The advice is the actionable part, so it is translated too --
         // an English tail in the middle of a Chinese sentence is a sentence
@@ -52,14 +52,16 @@ pub fn config_error(message: &str) -> String {
             None => return message.to_string(),
         };
         let advice = if field == "secretBackend" {
-            crate::i18n::t("gitwho 已经不再保存密钥：请删掉这个字段，并清理钥匙串里 service 为 `gitwho` 的条目")
+            crate::i18n::t(
+                "kova 已经不再保存密钥：请删掉这个字段，并清理钥匙串里 service 为 `gitwho` 的条目",
+            )
         } else if field == "env" {
             crate::i18n::t("现在由 provider 决定使用哪些环境变量：请删掉这个字段，并写明 `login`（gitea 还要写 `url`）")
         } else {
             crate::i18n::t("请删掉这个字段")
         };
         return crate::i18n::fill(
-            crate::i18n::t("{} 里的 `{}` 已经不再被 gitwho 读取：{}"),
+            crate::i18n::t("{} 里的 `{}` 已经不再被 kova 读取：{}"),
             &[
                 crate::i18n::arg(&place),
                 crate::i18n::arg(&field),
@@ -189,7 +191,7 @@ pub fn repos_error(message: &str) -> String {
             );
         }
         if let Some(rest) =
-            rest.strip_prefix(&format!("{program} returned a list gitwho cannot read: "))
+            rest.strip_prefix(&format!("{program} returned a list kova cannot read: "))
         {
             let _ = rest;
             return crate::i18n::fill(
@@ -230,7 +232,7 @@ pub fn read_reason(reason: &str) -> String {
     } else if reason.contains("accounts.toml is not valid") {
         crate::i18n::t("文件不是合法的 TOML").to_string()
     } else if reason.contains("no longer reads") {
-        crate::i18n::t("文件里有 gitwho 不再读取的字段").to_string()
+        crate::i18n::t("文件里有 kova 不再读取的字段").to_string()
     } else if reason.contains("uses `") {
         crate::i18n::t("文件里有不被接受的账号设置").to_string()
     } else {
@@ -336,7 +338,7 @@ mod tests {
             "Personal: gh is not installed, and it holds this account's token; install gh",
             "SelfHosted: tea is not installed, and it holds this account's token; install tea",
             "Personal: gh could not list repositories: could not authenticate",
-            "Personal: gh returned a list gitwho cannot read: not json",
+            "Personal: gh returned a list kova cannot read: not json",
             "SelfHosted: a gitea account needs `url`, the server's https address",
         ];
 

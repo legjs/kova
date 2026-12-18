@@ -53,7 +53,7 @@ impl Snippet {
         };
         Snippet {
             text: format!(
-                "\n# Added by `gitwho init`. Identity and credential rules,\n\
+                "\n# Added by `kova init`. Identity and credential rules,\n\
                  # generated from ~/.config/gitwho/accounts.toml.\n\
                  [include]\n\tpath = {path}\n"
             ),
@@ -88,7 +88,7 @@ impl Snippet {
         };
         Snippet {
             text: format!(
-                "\n# Added by `gitwho init`. Must stay ahead of the real gh/tea,\n\
+                "\n# Added by `kova init`. Must stay ahead of the real gh/tea,\n\
                  # so keep it at the end of this file.\n\
                  export PATH=\"{path}:$PATH\"\n"
             ),

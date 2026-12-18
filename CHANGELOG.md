@@ -2,6 +2,18 @@
 
 Kova 每个版本的中文与 English 更新记录。 / Release notes for every Kova version in Chinese and English.
 
+## v0.5.0-beta.5
+
+### 中文
+- CLI 命令统一为 `kova`：直接运行 `kova init`、`kova sync`、`kova exec`、`kova whoami` 等；`gitwho` 保留为兼容别名。
+- 新生成的 gitconfig、credential helper、shim 与 MCP 包装全部指向 `kova`；帮助、示例和错误提示同步更新。
+- 配置文件与缓存仍沿用 `~/.config/gitwho/` 以兼容已有设置。
+
+### English
+- Unified the CLI command as `kova`: run `kova init`, `kova sync`, `kova exec`, `kova whoami`, and so on; `gitwho` remains as a compatibility alias.
+- Newly generated gitconfig, credential helpers, shims, and MCP wrappers now point at `kova`; help text, examples, and error messages were updated accordingly.
+- Config files and caches stay under `~/.config/gitwho/` for compatibility with existing setups.
+
 ## v0.5.0-beta.4
 
 ### 中文

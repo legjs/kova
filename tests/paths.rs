@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use gitwho::paths::{config_dir, Layout, PathError};
+use gitwho::paths::{config_dir, preferred_executable, Layout, PathError};
 
 /// The environment as a lookup, which is the shape `config_dir` takes: a map of
 /// everything would mean decoding variables it has no business reading.
@@ -163,4 +163,20 @@ fn the_resolved_directory_is_absolute() {
     let dir = dir_for(&[("HOME", "/Users/someone")], Layout::Unix).unwrap();
 
     assert!(dir.is_absolute(), "got a relative path: {}", dir.display());
+}
+
+/// The canonical command is `kova`; invoking the legacy `gitwho` binary
+/// should still generate wiring that points at a sibling `kova` when one is
+/// installed, and fall back to itself when no sibling exists.
+#[test]
+fn legacy_command_prefers_a_sibling_kova_binary_when_present() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("gitwho");
+    let new = dir.path().join("kova");
+    std::fs::write(&old, "old").unwrap();
+    std::fs::write(&new, "new").unwrap();
+    assert_eq!(preferred_executable(&old), new);
+    assert_eq!(preferred_executable(&new), new);
+    std::fs::remove_file(&new).unwrap();
+    assert_eq!(preferred_executable(&old), old);
 }

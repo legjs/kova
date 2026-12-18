@@ -1,6 +1,6 @@
 fn main() {
     if let Err(error) = gitwho_gui::app::run() {
-        eprintln!("gitwho: {error}");
+        eprintln!("kova: {error}");
         std::process::exit(1);
     }
 }

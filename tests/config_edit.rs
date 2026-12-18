@@ -65,7 +65,7 @@ impl Fixture {
     /// `gitwho` with git's config isolated, so the developer's own
     /// `core.editor` can never be what a test observes.
     fn gitwho(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_gitwho"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_kova"));
         cmd.args(args)
             .current_dir(self.dir.path())
             .env("GITWHO_CONFIG", self.config())
@@ -127,7 +127,7 @@ fn reports_an_invalid_config_as_soon_as_the_editor_closes() {
 
     assert!(!out.status.success());
     assert!(stderr.contains("`login`"), "{stderr}");
-    assert!(stderr.contains("gitwho config edit"), "{stderr}");
+    assert!(stderr.contains("kova config edit"), "{stderr}");
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn says_to_run_sync_when_the_generated_rules_no_longer_match() {
     let (out, stdout, stderr) = f.edit(&f.editor(), |_| {});
 
     assert!(out.status.success(), "{stderr}");
-    assert!(stdout.contains("gitwho sync --write"), "{stdout}");
+    assert!(stdout.contains("kova sync --write"), "{stdout}");
 }
 
 #[test]
@@ -193,7 +193,7 @@ fn points_at_init_instead_of_editing_a_config_that_does_not_exist() {
     let (out, _, stderr) = f.edit(&f.editor(), |_| {});
 
     assert!(!out.status.success());
-    assert!(stderr.contains("gitwho init"), "{stderr}");
+    assert!(stderr.contains("kova init"), "{stderr}");
     assert_eq!(f.editor_args(), None, "the editor should not have run");
     assert!(!f.config().exists());
 }

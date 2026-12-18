@@ -1,6 +1,6 @@
-# Installing gitwho
+# Installing kova
 
-Setting up gitwho on a machine that has never run it.
+Setting up kova on a machine that has never run it.
 
 If you are migrating off an existing path-based setup rather than starting from
 nothing, do it in this order: get gitwho working alongside what you have (its
@@ -37,11 +37,11 @@ cd gitwho
 cargo install --path . --locked
 ```
 
-That puts `gitwho` in `~/.cargo/bin`. If you would rather choose the location:
+That puts `kova` (and a legacy `gitwho` alias) in `~/.cargo/bin`. If you would rather choose the location:
 
 ```sh
 cargo build --release
-cp target/release/gitwho ~/.local/bin/gitwho
+cp target/release/kova ~/.local/bin/kova
 ```
 
 **Pick the path deliberately, then leave it alone.** `init`, `shim install`,
@@ -49,23 +49,23 @@ cp target/release/gitwho ~/.local/bin/gitwho
 them into their output. Installing to `target/debug`, or to a directory you
 later tidy up, produces config that breaks silently the moment the binary
 moves. If both `~/.cargo/bin` and `~/.local/bin` are on your `PATH`, decide
-which one owns `gitwho` now — two copies means `which gitwho` and the path
+which one owns `kova` now — two copies means `which kova` and the path
 inside your generated config can disagree.
 
 **Verify.**
 
 ```sh
-which gitwho      # the path you chose
-gitwho --version
+which kova        # the path you chose
+kova --version
 ```
 
-## Step 1 — `gitwho init`
+## Step 1 — `kova init`
 
 One command, run twice, with your accounts written in between.
 
 ```sh
-gitwho init             # dry run: lists every step, writes nothing
-gitwho init --write
+kova init             # dry run: lists every step, writes nothing
+kova init --write
 ```
 
 The first `--write` creates `~/.config/gitwho` (owner-only), scaffolds
@@ -80,7 +80,7 @@ Now the part only you can do:
   1. edit ~/.config/gitwho/accounts.toml
      replace the example accounts with yours
   2. log gh (or tea) in as each account's `login`
-  3. gitwho init --write                  re-run to finish
+  3. kova init --write                  re-run to finish
 ```
 
 That stop is deliberate. Generating rules from a template of placeholders would
@@ -94,13 +94,13 @@ time. Now it finishes, and ends by running `doctor`.
 
 ### Step 1 from what is already on disk
 
-`gitwho init --discover <roots>` walks the given directories, reads every
+`kova init --discover <roots>` walks the given directories, reads every
 `remote.origin.url`, groups by `host/org`, and prints a proposed `accounts.toml`
 to stdout. It writes nothing, so the output can be reviewed, edited and piped:
 
 ```sh
-gitwho init --discover ~/src                          # look at it first
-gitwho init --discover ~/src > ~/.config/gitwho/accounts.toml
+kova init --discover ~/src                          # look at it first
+kova init --discover ~/src > ~/.config/gitwho/accounts.toml
 ```
 
 What it can and cannot do, because the difference decides how much to trust it:
@@ -146,20 +146,20 @@ manage renewal from there:
 message names the exact command to fix it: `gh auth login --hostname
 github.com`, or `tea login add --url <url>`.
 
-`gitwho whoami` answers the resolution question without touching anything, and
-`gitwho whoami --quiet` prints just the account name for use in another
+`kova whoami` answers the resolution question without touching anything, and
+`kova whoami --quiet` prints just the account name for use in another
 command — failing rather than answering when nothing identified it, since a
 plausible wrong name is worse than no name.
 
-`gitwho accounts` lists every account in `accounts.toml` with its provider,
+`kova accounts` lists every account in `accounts.toml` with its provider,
 login, server and email, marking the default. Those names are what
-`--account` takes; `gitwho accounts --quiet` prints only the names.
+`--account` takes; `kova accounts --quiet` prints only the names.
 
-`gitwho config edit` opens `accounts.toml` in the editor git would use for a
+`kova config edit` opens `accounts.toml` in the editor git would use for a
 commit message (`GIT_EDITOR`, `core.editor`, `VISUAL`, `EDITOR`, then `vi`).
 When the editor closes it validates the file, warns if the save left it
 anything but `0600`, and says when the generated git rules need a
-`gitwho sync --write`.
+`kova sync --write`.
 
 The credential helper refuses to write against a repository no account
 claims. The declared default would accept the write and look healthy in
@@ -217,11 +217,11 @@ Not part of `init`, because `.mcp.json` files live in project repositories
 rather than in your home directory, and they are usually committed.
 
 ```sh
-gitwho mcp sync path/to/.mcp.json            # dry run
-gitwho mcp sync --write path/to/.mcp.json
+kova mcp sync path/to/.mcp.json            # dry run
+kova mcp sync --write path/to/.mcp.json
 ```
 
-This rewrites provider servers to launch through `gitwho exec`, so each one
+This rewrites provider servers to launch through `kova exec`, so each one
 gets exactly its own account's credentials instead of whatever happened to be
 ambient when the editor started. Re-run it after adding a provider MCP
 anywhere; the dry run is the check.
@@ -236,7 +236,7 @@ is not behaving and you need to know which piece to look at.
 
 ### The config directory, at `0700`
 
-`gitwho init --write` creates `~/.config/gitwho` at `0700` directly, rather
+`kova init --write` creates `~/.config/gitwho` at `0700` directly, rather
 than `mkdir -p` followed by a `chmod` — the usual `022` umask leaves a plain
 `mkdir` at `0755`, group- and world-traversable, and creating it at the right
 mode from the start means there is no window where the directory is complete
@@ -258,8 +258,8 @@ that directory to protect.
 ### The generated rules
 
 ```sh
-gitwho sync            # dry run: prints what it would write
-gitwho sync --write
+kova sync            # dry run: prints what it would write
+kova sync --write
 ```
 
 `sync` only ever writes inside `~/.config/gitwho/git/`. It does not touch
@@ -305,7 +305,7 @@ Hosts gitwho does not claim keep whatever helper you already had.
 ### The shims, and where the `PATH` line goes
 
 ```sh
-gitwho shim install --dir ~/.local/share/gitwho/shims gh tea
+kova shim install --dir ~/.local/share/gitwho/shims gh tea
 ```
 
 Then that directory has to come early on `PATH`. On zsh this belongs at the
@@ -356,7 +356,7 @@ The three checks worth running, in order of how much they prove.
 **1. Is the wiring coherent?**
 
 ```sh
-gitwho doctor
+kova doctor
 env | grep -E 'GH_TOKEN|GITEA_TOKEN'    # expect nothing
 ```
 
@@ -402,7 +402,7 @@ If your dotfiles are in version control, they carry everything gitwho needs —
 
 ```sh
 cargo install --path . --locked      # the binary is not in your dotfiles either
-gitwho init --write                  # regenerates everything; paths differ per machine
+kova init --write                  # regenerates everything; paths differ per machine
 ```
 
 `init --write` still stops if `accounts.toml` is missing, but a dotfiles
@@ -427,7 +427,7 @@ Per account, in `accounts.toml`:
    other value.
 3. Add `login`: the `gh` login, or the user your `tea` login for that server
    holds, that this account's token already lives under.
-   `gitwho init --discover <root>` prints a proposed config that shows,
+   `kova init --discover <root>` prints a proposed config that shows,
    beside each proposed account, the logins gh or tea hold for its host,
    which helps if you are unsure of the names.
 4. For a `gitea` account, add `url`: the server's https address. Required for
@@ -438,7 +438,7 @@ Then log the CLIs in as each account's `login`, and confirm:
 ```sh
 gh auth login --hostname github.com     # once per GitHub login, if not already
 tea login add --url <url>               # once per Gitea/Forgejo server
-gitwho doctor                           # confirms every account's token answers
+kova doctor                           # confirms every account's token answers
 ```
 
 Only once `doctor` is clean, delete the leftover store by hand — `doctor`
@@ -469,7 +469,7 @@ Secret Service or Credential Manager.
 ## Things that will bite you
 
 - **The binary path is baked in.** Generated config records the path of the
-  binary that produced it. Re-run `gitwho init --write` after moving or
+  binary that produced it. Re-run `kova init --write` after moving or
   reinstalling gitwho — it regenerates everything that carries a path.
 - **A url-scoped credential section beats the global one.** If `doctor` says a
   host is served by something else while your global helper looks correct,
@@ -483,13 +483,13 @@ Secret Service or Credential Manager.
   account served quietly is the failure this tool was built to prevent.
 - **A brand-new repository is unmatched until it has a remote**, so a
   shimmed `gh repo create` run inside it acts as the default account. Use
-  `gitwho publish --account <name>` instead: it creates the repository as
+  `kova publish --account <name>` instead: it creates the repository as
   that account, sets `origin` and pushes, and refuses if a commit carries
   another author. See the README's
   [Starting a new repository](../README.md#starting-a-new-repository).
 - **A repository whose remotes belong to two of your accounts** takes the
   identity of the account declared later in `accounts.toml`; credentials are
-  unaffected. Reorder the `[[accounts]]` blocks and run `gitwho sync --write`
+  unaffected. Reorder the `[[accounts]]` blocks and run `kova sync --write`
   to change it. See the README's
   [Remotes from two of your accounts](../README.md#remotes-from-two-of-your-accounts).
 - **Two tea logins on one host are refused.** tea's helper is asked by host

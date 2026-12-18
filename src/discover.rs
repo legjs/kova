@@ -405,7 +405,7 @@ const LIKELY_OWN_MIN_REPOS: usize = 2;
 pub fn render(scan: &Scan, roots: &[PathBuf], logins: &Logins, tea: &[(String, String)]) -> String {
     let mut out = String::new();
 
-    out.push_str("# Proposed by `gitwho init --discover`. Nothing has been written.\n#\n");
+    out.push_str("# Proposed by `kova init --discover`. Nothing has been written.\n#\n");
 
     for root in roots {
         out.push_str(&format!("# Scanned: {}\n", root.display()));
@@ -459,7 +459,7 @@ pub fn render(scan: &Scan, roots: &[PathBuf], logins: &Logins, tea: &[(String, S
     for org in &likely_own {
         let Some(provider) = provider_for(&org.host) else {
             out.push_str(&format!(
-                "# gitwho does not support {}; {}/{} is left out.\n\n",
+                "# kova does not support {}; {}/{} is left out.\n\n",
                 org.host, org.host, org.org
             ));
             continue;
@@ -498,7 +498,7 @@ pub fn render(scan: &Scan, roots: &[PathBuf], logins: &Logins, tea: &[(String, S
         };
         if held.len() > 1 && provider == "gitea" {
             out.push_str(&format!(
-                "# tea holds: {}. gitwho supports one tea login per server, because tea\n\
+                "# tea holds: {}. kova supports one tea login per server, because tea\n\
                  # cannot be told which to use; keep one with `tea login delete`.\n",
                 held.join(", ")
             ));

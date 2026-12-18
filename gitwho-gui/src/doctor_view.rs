@@ -142,7 +142,7 @@ pub fn render(ui: &mut Ui<'_>, view: &mut DoctorView, _config_file: Option<&Path
         // fixes are. The prototype's last line of the doctor page.
         widgets::note(
             ui,
-            crate::i18n::t("本面板只报告问题，不提供修改接线入口 · 修复请在 CLI 执行 gitwho init / gitwho sync · 全流程非零退出，可进 CI"),
+            crate::i18n::t("本面板只报告问题，不提供修改接线入口 · 修复请在 CLI 执行 kova init / kova sync · 全流程非零退出，可进 CI"),
         );
     });
 }

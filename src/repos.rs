@@ -85,7 +85,7 @@ pub enum ReposError {
         program: String,
         detail: String,
     },
-    #[error("{account}: {program} returned a list gitwho cannot read: {detail}")]
+    #[error("{account}: {program} returned a list kova cannot read: {detail}")]
     Unreadable {
         account: String,
         program: String,

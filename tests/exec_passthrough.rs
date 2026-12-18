@@ -45,7 +45,7 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str], inherited_token: Option<&str>) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_gitwho"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_kova"));
         cmd.args(args)
             .current_dir(self.dir.path())
             .env("GITWHO_CONFIG", self.dir.path().join("accounts.toml"))

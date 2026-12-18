@@ -42,7 +42,7 @@ fn git_credential_fill(dir: &Path, url: &str, path: &str) -> std::process::Outpu
 }
 
 fn git_credential_fill_in(dir: &Path, url: &str, cwd: &Path, path: &str) -> std::process::Output {
-    let helper = format!("{} credential", env!("CARGO_BIN_EXE_gitwho"));
+    let helper = format!("{} credential", env!("CARGO_BIN_EXE_kova"));
 
     let mut child = Command::new("git")
         .args([
@@ -206,7 +206,7 @@ fn a_non_unicode_variable_elsewhere_in_the_environment_is_ignored() {
     std::fs::create_dir_all(&store).unwrap();
     let fakes = fixture(&store);
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_gitwho"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kova"));
     command
         .args(["credential", "get"])
         .env("HOME", home.path())
@@ -306,7 +306,7 @@ fn exec_scrubs_a_hostile_token_inherited_from_the_parent_shell() {
         "gitea@ssh.git.example.net:someone/site.git",
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_gitwho"))
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
         .args(["exec", "--", "/usr/bin/env"])
         .current_dir(&repo)
         .env("GITWHO_CONFIG", dir.path().join("accounts.toml"))
@@ -341,7 +341,7 @@ fn a_generated_shim_routes_a_cli_through_exec() {
     );
     let shim_dir = dir.path().join("shims");
 
-    let install = Command::new(env!("CARGO_BIN_EXE_gitwho"))
+    let install = Command::new(env!("CARGO_BIN_EXE_kova"))
         .args(["shim", "install", "--dir"])
         .arg(&shim_dir)
         .arg("env")
@@ -388,7 +388,7 @@ fn exec_works_in_a_third_party_clone_but_says_so() {
         "https://github.com/microsoft/vscode.git",
     );
 
-    let output = Command::new(env!("CARGO_BIN_EXE_gitwho"))
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
         .args(["exec", "--", "/usr/bin/env"])
         .current_dir(&repo)
         .env("GITWHO_CONFIG", dir.path().join("accounts.toml"))
@@ -440,7 +440,7 @@ fn a_missing_home_does_not_read_config_from_the_working_directory() {
     // `sync --dir` is the cheapest subcommand that reads accounts.toml and
     // nothing else, so a config that was read is visible in the output as a
     // generated `<Account>.gitconfig`.
-    let mut command = Command::new(env!("CARGO_BIN_EXE_gitwho"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kova"));
     command
         .args(["sync", "--dir"])
         .arg(dir.path().join("out"))
@@ -493,7 +493,7 @@ fn doctor_reports_a_world_readable_config_file() {
     )
     .unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_gitwho"))
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
         .arg("doctor")
         // Without an emptied git config the assertion would depend on the
         // developer's own machine. Doctor then FAILs for unrelated and correct

@@ -532,7 +532,7 @@ fn an_unsupported_provider_is_proposed_commented_out() {
     let scan = scan_of("gitlab.com", "acme", 3);
     let text = gitwho::discover::render(&scan, &[], &Default::default(), &[]);
     assert!(
-        text.contains("# gitwho does not support gitlab.com"),
+        text.contains("# kova does not support gitlab.com"),
         "{text}"
     );
     assert!(!text.contains("\n[[accounts]]\nname = \"acme\""), "{text}");

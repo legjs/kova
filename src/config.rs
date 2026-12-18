@@ -19,7 +19,7 @@ pub enum ConfigError {
         source: std::io::Error,
     },
     #[error(
-        "{place} uses `{field}`, which gitwho no longer reads: {instead}. See \
+        "{place} uses `{field}`, which kova no longer reads: {instead}. See \
          https://github.com/DanielCarmingham/gitwho/blob/main/docs/INSTALL.md#upgrading-from-02"
     )]
     Removed {
@@ -93,8 +93,8 @@ const REMOVED_FROM_ACCOUNTS: &[(&str, &str)] = &[
 
 const REMOVED_FROM_DEFAULTS: &[(&str, &str)] = &[(
     "secretBackend",
-    "gitwho stores no secrets any more; delete it, and remove any entries gitwho left in your \
-     keychain under service `gitwho`",
+    "kova stores no secrets any more; delete it, and remove any entries it left in your \
+     keychain under the legacy service `gitwho`",
 )];
 
 impl Account {

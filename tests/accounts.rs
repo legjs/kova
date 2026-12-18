@@ -35,7 +35,7 @@ fn accounts(config: &str, args: &[&str]) -> (std::process::Output, String) {
 }
 
 fn run(config: &Path, cwd: &Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_gitwho"))
+    Command::new(env!("CARGO_BIN_EXE_kova"))
         .arg("accounts")
         .args(args)
         .current_dir(cwd)

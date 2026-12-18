@@ -233,7 +233,7 @@ fn check_leftovers(store: &Store, findings: &mut Vec<Finding>) {
                 Level::Warn,
                 "leftovers",
                 format!(
-                    "{} is no longer used by gitwho and still holds any token it once stored; delete it",
+                    "{} is no longer used by kova and still holds any token it once stored; delete it",
                     path.display()
                 ),
             ));
@@ -393,27 +393,31 @@ fn check_ambient(env: &BTreeMap<String, String>, findings: &mut Vec<Finding>) {
     }
 }
 
+/// Whether a credential helper line points at this tool. The legacy
+/// `gitwho` name is accepted so an old install keeps passing doctor, while
+/// newly generated wiring uses `kova`.
+fn mentions_helper(helper: &str) -> bool {
+    helper.contains("kova") || helper.contains("gitwho")
+}
+
 fn check_git_wiring(git: &GitWiring, findings: &mut Vec<Finding>) {
     // What github.com resolves to is the question that decides whether
     // gitwho is reached at all, because a URL-scoped section wins outright.
     match &git.github_helper {
-        Some(helper) if helper.contains("gitwho") => {}
+        Some(helper) if mentions_helper(helper) => {}
         Some(helper) => findings.push(Finding::new(
             Level::Problem,
             "git",
-            format!("github.com is served by {helper}, not gitwho"),
+            format!("github.com is served by {helper}, not kova"),
         )),
         None => {
-            let wired = git
-                .credential_helpers
-                .iter()
-                .any(|helper| helper.contains("gitwho"));
+            let wired = git.credential_helpers.iter().any(|h| mentions_helper(h));
             if !wired {
                 findings.push(Finding::new(
                     Level::Problem,
                     "git",
                     format!(
-                        "credential.helper does not mention gitwho (in effect: {})",
+                        "credential.helper does not mention kova (in effect: {})",
                         if git.credential_helpers.is_empty() {
                             "nothing".to_string()
                         } else {
@@ -484,7 +488,7 @@ fn check_repo_identity(config: &Config, git: &GitWiring, findings: &mut Vec<Find
             "this repo's remotes belong to {} accounts ({}); every matching account's \
              identity rule applies and {} decides because it is declared last in \
              accounts.toml -- not because it is origin. To have another account decide, \
-             move its [[accounts]] block below {}'s and run `gitwho sync --write`; the \
+             move its [[accounts]] block below {}'s and run `kova sync --write`; the \
              order applies to every repo these accounts share. Credentials are \
              unaffected: each remote authenticates as its own account.",
             accounts.len(),

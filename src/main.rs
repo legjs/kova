@@ -1,4 +1,4 @@
-//! CLI entry point.
+// CLI entry point (shared by `kova` and the legacy `gitwho` compatibility binary).
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -18,41 +18,41 @@ use gitwho::sources::ProcessRunner;
 const EXEC_EXAMPLES: &str = "\
 Examples:
   Run a command as whichever account this repository resolves to:
-    gitwho exec -- gh pr list
+    kova exec -- gh pr list
 
   Run it as a named account, where the directory says nothing -- a repository
   with no remote yet, or no repository at all:
-    gitwho exec --account Work -- gh repo list example-corp
+    kova exec --account Work -- gh repo list example-corp
 
   To create a new repository on the server, set origin and push, use
-  `gitwho publish` instead; see `gitwho publish --help`.";
+  `kova publish` instead; see `kova publish --help`.";
 
 const PUBLISH_EXAMPLES: &str = "\
 Examples:
   See which account names --account accepts:
-    gitwho accounts
+    kova accounts
 
   Publish the repository in this directory as a GitHub account, privately:
-    gitwho publish --account Work
+    kova publish --account Work
 
   As a Gitea/Forgejo account, into an organisation, publicly:
-    gitwho publish --account SelfHosted --owner acme --public
+    kova publish --account SelfHosted --owner acme --public
 
   Inside a directory an account claims with `paths`, no flag is needed:
-    cd ~/src/selfhosted/widget && gitwho publish
+    cd ~/src/selfhosted/widget && kova publish
 
   If it stops because a commit has the wrong author, it prints the
   git-filter-repo command that fixes it; nothing has been created at that
   point. To publish those commits as they are instead:
-    gitwho publish --account Work --keep-authors
+    kova publish --account Work --keep-authors
 
   Publish a copy of a repository that already has origin to another account,
   as a second remote (the branch keeps tracking origin):
-    gitwho publish --account SelfHosted --remote mirror";
+    kova publish --account SelfHosted --remote mirror";
 
 #[derive(Parser)]
 #[command(
-    name = "gitwho",
+    name = "kova",
     version = env!("GITWHO_VERSION"),
     about = "Per-repository git identity and credentials"
 )]
@@ -66,7 +66,7 @@ enum Command {
     /// Speak the git credential helper protocol on stdin/stdout.
     ///
     /// Configure with:
-    ///     git config --global credential.helper "gitwho credential"
+    ///     git config --global credential.helper "kova credential"
     ///     git config --global credential.useHttpPath true
     Credential {
         /// `get`, `store`, or `erase` -- supplied by git.
@@ -80,7 +80,7 @@ enum Command {
     #[command(after_long_help = EXEC_EXAMPLES)]
     Exec {
         /// Use this account instead of resolving one from the current repo.
-        /// `gitwho accounts` lists the names.
+        /// `kova accounts` lists the names.
         #[arg(long)]
         account: Option<String>,
         /// The command to run, after `--`.
@@ -96,7 +96,7 @@ enum Command {
     /// authored by anyone but that account, unless --keep-authors is given.
     #[command(after_long_help = PUBLISH_EXAMPLES)]
     Publish {
-        /// The account to publish as. `gitwho accounts` lists the names.
+        /// The account to publish as. `kova accounts` lists the names.
         #[arg(long)]
         account: Option<String>,
         /// The repository's name on the server. Defaults to this directory's.
@@ -126,7 +126,7 @@ enum Command {
         keep_authors: bool,
     },
 
-    /// Set up everything on a machine that has never run gitwho.
+    /// Set up everything on a machine that has never run kova.
     ///
     /// Reports what it would do and stops, unless `--write` is given. Safe to
     /// re-run: every step is idempotent, so this is also how you apply a newly
@@ -173,7 +173,7 @@ enum Command {
     /// Each account is asked with its own token, one process at a time, so
     /// nothing global is changed and no token outlives its own listing.
     Repos {
-        /// List only this account's repositories. `gitwho accounts` lists the
+        /// List only this account's repositories. `kova accounts` lists the
         /// names.
         #[arg(long)]
         account: Option<String>,
@@ -196,7 +196,7 @@ enum Command {
 
     /// Generate the git config that selects an identity per repository.
     ///
-    /// Writes only into gitwho's own directory. Include it once from your
+    /// Writes only into kova's own directory. Include it once from your
     /// main gitconfig; nothing hand-written is ever rewritten.
     Sync {
         /// Directory to generate into.
@@ -226,7 +226,7 @@ enum ConfigAction {
     ///
     /// The editor is git's: GIT_EDITOR, core.editor, VISUAL, EDITOR, then vi.
     /// Once it closes, the file is validated, and if the git rules generated
-    /// from it are now out of date you are told to run `gitwho sync --write`.
+    /// from it are now out of date you are told to run `kova sync --write`.
     Edit,
 }
 
@@ -268,7 +268,7 @@ fn main() -> ExitCode {
         Command::Doctor => match doctor_report() {
             Ok(code) => code,
             Err(message) => {
-                eprintln!("gitwho: {message}");
+                eprintln!("kova: {message}");
                 ExitCode::FAILURE
             }
         },
@@ -290,7 +290,7 @@ fn main() -> ExitCode {
             match result {
                 Ok(code) => code,
                 Err(message) => {
-                    eprintln!("gitwho: {message}");
+                    eprintln!("kova: {message}");
                     ExitCode::FAILURE
                 }
             }
@@ -298,14 +298,14 @@ fn main() -> ExitCode {
         Command::Whoami { quiet } => match whoami(quiet) {
             Ok(code) => code,
             Err(message) => {
-                eprintln!("gitwho: {message}");
+                eprintln!("kova: {message}");
                 ExitCode::FAILURE
             }
         },
         Command::Accounts { quiet } => match accounts(quiet) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
-                eprintln!("gitwho: {message}");
+                eprintln!("kova: {message}");
                 ExitCode::FAILURE
             }
         },
@@ -316,7 +316,7 @@ fn main() -> ExitCode {
         } => match repos(account.as_deref(), json, local) {
             Ok(code) => code,
             Err(message) => {
-                eprintln!("gitwho: {message}");
+                eprintln!("kova: {message}");
                 ExitCode::FAILURE
             }
         },
@@ -325,35 +325,35 @@ fn main() -> ExitCode {
         } => match config_edit() {
             Ok(code) => code,
             Err(message) => {
-                eprintln!("gitwho: {message}");
+                eprintln!("kova: {message}");
                 ExitCode::FAILURE
             }
         },
         Command::Sync { dir, write } => match sync_config(dir, write) {
             Ok(code) => code,
             Err(message) => {
-                eprintln!("gitwho: {message}");
+                eprintln!("kova: {message}");
                 ExitCode::FAILURE
             }
         },
         Command::Mcp { action } => match mcp(action) {
             Ok(code) => code,
             Err(message) => {
-                eprintln!("gitwho: {message}");
+                eprintln!("kova: {message}");
                 ExitCode::FAILURE
             }
         },
         Command::Shim { action } => match shim(action) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
-                eprintln!("gitwho: {message}");
+                eprintln!("kova: {message}");
                 ExitCode::FAILURE
             }
         },
         Command::Exec { account, command } => match exec(account.as_deref(), &command) {
             Ok(code) => code,
             Err(message) => {
-                eprintln!("gitwho: {message}");
+                eprintln!("kova: {message}");
                 ExitCode::FAILURE
             }
         },
@@ -383,7 +383,7 @@ fn main() -> ExitCode {
             ) {
                 Ok(code) => code,
                 Err(message) => {
-                    eprintln!("gitwho: {message}");
+                    eprintln!("kova: {message}");
                     ExitCode::FAILURE
                 }
             }
@@ -441,7 +441,7 @@ fn doctor_report() -> Result<ExitCode, String> {
 
 /// Everything the manual install did, in one idempotent command.
 ///
-/// The order matters and is the order of the guide: gitwho's directory must
+/// The order matters and is the order of the guide: kova's directory must
 /// exist before the config can go in it, the config must be right before
 /// rules are generated from it, and the rules must exist before anything is
 /// told to include them.
@@ -460,7 +460,7 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
         None => default_shim_dir()?,
     };
 
-    // --- 1. gitwho's own directory -------------------------------------------
+    // --- 1. kova's own directory -------------------------------------------
     if store.exists() {
         match gitwho::init::ensure_owner_only(&store, write)
             .map_err(|e| format!("cannot check {}: {e}", store.display()))?
@@ -503,7 +503,7 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
         println!("  1. edit {}", config_path.display());
         println!("     replace the example accounts with yours");
         println!("  2. log gh (or tea) in as each account's `login`");
-        println!("  3. gitwho init --write                  re-run to finish");
+        println!("  3. kova init --write                  re-run to finish");
         println!();
         println!("Stopping here on purpose: generating rules from the template");
         println!("would give you a machine that looks configured and resolves");
@@ -589,7 +589,7 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
 }
 
 /// Only the leaf gets 0700; creating `~/.config` with that mode would be
-/// gitwho reaching past its own directory.
+/// kova reaching past its own directory.
 fn create_owner_only_dir(dir: &Path) -> Result<(), String> {
     if let Some(parent) = dir.parent() {
         std::fs::create_dir_all(parent)
@@ -613,7 +613,7 @@ fn step(state: &str, detail: String) {
     println!("{state:<13} {detail}");
 }
 
-/// Handle one of the two files gitwho does not own.
+/// Handle one of the two files kova does not own.
 fn report_snippet(path: &Path, snippet: &gitwho::init::Snippet, write: bool) -> Result<(), String> {
     use gitwho::init::Applied;
 
@@ -644,7 +644,7 @@ fn report_snippet(path: &Path, snippet: &gitwho::init::Snippet, write: bool) -> 
 }
 
 fn current_exe_path() -> Result<String, String> {
-    Ok(std::env::current_exe()
+    Ok(gitwho::paths::current_executable()
         .map_err(|e| format!("cannot find my own path: {e}"))?
         .to_string_lossy()
         .into_owned())
@@ -714,12 +714,9 @@ fn sync_config(dir: Option<PathBuf>, write: bool) -> Result<ExitCode, String> {
         None => path_from_env("GITWHO_GIT_DIR", "git")?,
     };
 
-    let gitwho_path = std::env::current_exe()
-        .map_err(|e| format!("cannot find my own path: {e}"))?
-        .to_string_lossy()
-        .into_owned();
+    let kova_path = current_exe_path()?;
 
-    let plan = gitwho::sync::plan(&config, &dir, &gitwho_path);
+    let plan = gitwho::sync::plan(&config, &dir, &kova_path);
 
     if !write {
         for file in &plan.files {
@@ -756,10 +753,7 @@ fn sync_config(dir: Option<PathBuf>, write: bool) -> Result<ExitCode, String> {
 fn mcp(action: McpAction) -> Result<ExitCode, String> {
     let McpAction::Sync { paths, write } = action;
 
-    let gitwho = std::env::current_exe()
-        .map_err(|e| format!("cannot find my own path: {e}"))?
-        .to_string_lossy()
-        .into_owned();
+    let kova = current_exe_path()?;
 
     let mut any_changes = false;
 
@@ -767,8 +761,8 @@ fn mcp(action: McpAction) -> Result<ExitCode, String> {
         let original = std::fs::read_to_string(path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
 
-        let (rewritten, changed) = gitwho::mcp::wrap(&original, &gitwho)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let (rewritten, changed) =
+            gitwho::mcp::wrap(&original, &kova).map_err(|e| format!("{}: {e}", path.display()))?;
 
         if changed.is_empty() {
             println!("{}: nothing to change", path.display());
@@ -811,7 +805,7 @@ fn accounts(quiet: bool) -> Result<(), String> {
     let config = Config::load(&path).map_err(|e| e.to_string())?;
 
     if config.accounts.is_empty() {
-        eprintln!("gitwho: no accounts in {}", path.display());
+        eprintln!("kova: no accounts in {}", path.display());
         return Ok(());
     }
     if quiet {
@@ -871,12 +865,12 @@ fn repos(account_name: Option<&str>, json: bool, local: bool) -> Result<ExitCode
     let wanted: Vec<&gitwho::config::Account> = match account_name {
         Some(name) => vec![config
             .account(name)
-            .ok_or_else(|| format!("no account named {name:?}; `gitwho accounts` lists them"))?],
+            .ok_or_else(|| format!("no account named {name:?}; `kova accounts` lists them"))?],
         None => config.accounts.iter().collect(),
     };
 
     if wanted.is_empty() {
-        eprintln!("gitwho: no accounts in {}", path.display());
+        eprintln!("kova: no accounts in {}", path.display());
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -916,7 +910,7 @@ fn repos(account_name: Option<&str>, json: bool, local: bool) -> Result<ExitCode
     // listed are still shown. The exit code says one account could not be
     // reached, which a script needs to know.
     for failure in &failures {
-        eprintln!("gitwho: {failure}");
+        eprintln!("kova: {failure}");
     }
 
     Ok(if failures.is_empty() {
@@ -1096,7 +1090,7 @@ fn config_edit() -> Result<ExitCode, String> {
     let path = config_path()?;
     if !path.exists() {
         return Err(format!(
-            "{} does not exist; `gitwho init --write` creates it",
+            "{} does not exist; `kova init --write` creates it",
             path.display()
         ));
     }
@@ -1125,7 +1119,7 @@ fn config_edit() -> Result<ExitCode, String> {
     warn_unless_owner_only(&path);
 
     let config = Config::load(&path).map_err(|e| {
-        format!("{e}\nthe file was saved as written; fix it with `gitwho config edit`")
+        format!("{e}\nthe file was saved as written; fix it with `kova config edit`")
     })?;
     println!("{} is valid", path.display());
 
@@ -1139,9 +1133,7 @@ fn config_edit() -> Result<ExitCode, String> {
         .iter()
         .any(|file| std::fs::read_to_string(&file.path).ok().as_deref() != Some(&file.contents));
     if stale {
-        println!(
-            "the generated git rules no longer match it; apply them with `gitwho sync --write`"
-        );
+        println!("the generated git rules no longer match it; apply them with `kova sync --write`");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -1158,7 +1150,7 @@ fn warn_unless_owner_only(path: &Path) {
     let mode = meta.permissions().mode() & 0o777;
     if mode != 0o600 {
         eprintln!(
-            "gitwho: warning: {} is now {mode:04o}, not 0600: whoever can write it can be \
+            "kova: warning: {} is now {mode:04o}, not 0600: whoever can write it can be \
              handed a token; fix with chmod 600 {}",
             path.display(),
             path.display()
@@ -1230,7 +1222,7 @@ fn whoami(quiet: bool) -> Result<ExitCode, String> {
                 "{} decides the identity: every claiming account's rule applies, and it is\n\
                  declared last in accounts.toml -- not because it owns origin. Credentials\n\
                  are unaffected, as the table above shows. To have another account decide,\n\
-                 move its [[accounts]] block below {}'s and run `gitwho sync --write`;\n\
+                 move its [[accounts]] block below {}'s and run `kova sync --write`;\n\
                  the order applies to every repository these accounts share.",
                 winner.name, winner.name
             );
@@ -1262,7 +1254,7 @@ fn exec(account_name: Option<&str>, command: &[String]) -> Result<ExitCode, Stri
     if std::env::var_os(gitwho::sources::FETCHING_TOKEN).is_some() {
         if !gitwho::shim::fetches_token(program, args) {
             return Err(format!(
-                "{} is set, but `{}` is not a command gitwho runs to read a token; unset it",
+                "{} is set, but `{}` is not a command kova runs to read a token; unset it",
                 gitwho::sources::FETCHING_TOKEN,
                 command.join(" ")
             ));
@@ -1276,7 +1268,7 @@ fn exec(account_name: Option<&str>, command: &[String]) -> Result<ExitCode, Stri
     // close the only door out of that state.
     if gitwho::shim::establishes_credentials(program, args) {
         eprintln!(
-            "gitwho: {} establishes credentials, so no token was injected",
+            "kova: {} establishes credentials, so no token was injected",
             std::path::Path::new(program)
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -1296,7 +1288,7 @@ fn exec(account_name: Option<&str>, command: &[String]) -> Result<ExitCode, Stri
     let account = match account_name {
         Some(name) => config
             .account(name)
-            .ok_or_else(|| format!("no account named {name:?}; `gitwho accounts` lists them"))?,
+            .ok_or_else(|| format!("no account named {name:?}; `kova accounts` lists them"))?,
         // Unlike the credential path, a low-confidence resolution is allowed
         // here: running `gh` outside any repo, or inside a third-party clone,
         // should use the declared default. Refusing would be hostile rather
@@ -1306,7 +1298,7 @@ fn exec(account_name: Option<&str>, command: &[String]) -> Result<ExitCode, Stri
             let resolved = resolve_repo(&config, &cwd).map_err(|e| e.to_string())?;
             if resolved.reason == Reason::Unmatched {
                 eprintln!(
-                    "gitwho: no account claims this repository's remote; using {}",
+                    "kova: no account claims this repository's remote; using {}",
                     resolved.account.name
                 );
             }
@@ -1363,7 +1355,7 @@ fn publish(
         )?;
         config
             .account(named)
-            .ok_or_else(|| format!("no account named {named:?}; `gitwho accounts` lists them"))?
+            .ok_or_else(|| format!("no account named {named:?}; `kova accounts` lists them"))?
     } else {
         choose_account(&config, account_name, &cwd).map_err(|e| e.to_string())?
     };
@@ -1489,7 +1481,7 @@ fn publish(
         println!(
             "identity  {} decides in this repository: it is declared later in accounts.toml.\n          \
              To change that, move the other account's [[accounts]] block below it and\n          \
-             run `gitwho sync --write`.",
+             run `kova sync --write`.",
             winner.name
         );
     }
@@ -1546,8 +1538,8 @@ fn refresh_note(account_name: Option<&str>, args: &[String]) -> Option<String> {
 
     let refresh: Vec<String> = args.iter().map(|arg| shell_quote(arg)).collect();
     Some(format!(
-        "gitwho: gh will refresh its active login, {active}, but {source} {} (gh login {}).\n\
-         gitwho: to refresh that one instead:\n    \
+        "kova: gh will refresh its active login, {active}, but {source} {} (gh login {}).\n\
+         kova: to refresh that one instead:\n    \
          gh auth switch --user {} && gh {} && gh auth switch --user {active}",
         account.name,
         account.login,
@@ -1606,7 +1598,7 @@ fn credential(operation: &str) -> ExitCode {
             Err(message) => {
                 // Loud, and stdout stays empty so git cannot mistake a failure
                 // for a credential (R8).
-                eprintln!("gitwho: {message}");
+                eprintln!("kova: {message}");
                 ExitCode::FAILURE
             }
         },
@@ -1615,7 +1607,7 @@ fn credential(operation: &str) -> ExitCode {
         // second place with different access rules (R11).
         "store" | "erase" => ExitCode::SUCCESS,
         other => {
-            eprintln!("gitwho: unknown credential operation {other:?}");
+            eprintln!("kova: unknown credential operation {other:?}");
             ExitCode::FAILURE
         }
     }
@@ -1654,7 +1646,7 @@ fn path_from_env(var: &str, default_file: &str) -> Result<PathBuf, String> {
     Ok(store_dir()?.join(default_file))
 }
 
-/// gitwho's own directory, resolved once per process.
+/// kova's own directory, resolved once per process.
 ///
 /// Once, because three files are asked for on every invocation and the answer
 /// cannot change inside one -- and because this sits on the credential hot path
@@ -1673,9 +1665,9 @@ fn store_dir() -> Result<&'static PathBuf, String> {
 /// The environment as UTF-8 pairs, skipping anything that is not.
 ///
 /// `std::env::vars` panics on a single non-Unicode entry *anywhere* in the
-/// environment, and gitwho inherits whatever git or a shell happened to have
+/// environment, and kova inherits whatever git or a shell happened to have
 /// -- so one stray variable would take out the credential helper before it read
-/// a byte of the request. Nothing gitwho looks for here, a managed variable
+/// a byte of the request. Nothing kova looks for here, a managed variable
 /// name or a token value, can be non-Unicode and still be usable, so skipping
 /// loses nothing that was ever going to be found.
 fn unicode_env() -> impl Iterator<Item = (String, String)> {
@@ -1687,13 +1679,13 @@ fn config_path() -> Result<PathBuf, String> {
     path_from_env("GITWHO_CONFIG", "accounts.toml")
 }
 
-/// A command runner that will not find gitwho's own shims.
+/// A command runner that will not find kova's own shims.
 ///
 /// The shim directory sits at the front of `PATH` and its `gh` runs
-/// `gitwho exec -- /real/gh`, so resolving `gh` normally from inside the
-/// credential helper re-enters gitwho and loops. Skipping the directory is what
+/// `kova exec -- /real/gh`, so resolving `gh` normally from inside the
+/// credential helper re-enters kova and loops. Skipping the directory is what
 /// makes reading a token from `gh` safe on a machine where shims are installed
-/// -- which is every machine gitwho has finished setting up. A shim anywhere
+/// -- which is every machine kova has finished setting up. A shim anywhere
 /// else is caught by [`gitwho::sources::FETCHING_TOKEN`] instead.
 fn runner() -> ProcessRunner {
     match default_shim_dir() {
@@ -1722,7 +1714,7 @@ fn discover_config(roots: &[PathBuf], max_depth: usize) -> Result<ExitCode, Stri
     // Progress goes to stderr so stdout stays a clean config. Scanning a large
     // tree takes long enough that silence reads as a hang.
     eprintln!(
-        "gitwho: scanned {} root(s), found {} repositories in {} organisation(s)",
+        "kova: scanned {} root(s), found {} repositories in {} organisation(s)",
         roots.len(),
         scan.repo_count(),
         scan.orgs.len()

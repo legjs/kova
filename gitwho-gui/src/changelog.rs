@@ -201,7 +201,7 @@ mod tests {
             "the embedded changelog lists the released versions"
         );
         assert!(
-            entries.iter().any(|entry| entry.version == "v0.5.0-beta.4"),
+            entries.iter().any(|entry| entry.version == "v0.5.0-beta.5"),
             "the current release has an entry"
         );
         for entry in &entries {
@@ -220,6 +220,8 @@ mod tests {
         let en = full_text(Lang::En);
         assert!(zh.contains("新增更新日志"));
         assert!(en.contains("bilingual"));
+        assert!(zh.contains("CLI 命令统一为 kova"));
+        assert!(en.contains("Unified the CLI command as kova"));
         assert!(notes("0.5.0-beta.4", Lang::En)
             .is_some_and(|text| text.contains("standalone system dialog")));
     }

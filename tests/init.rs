@@ -260,7 +260,7 @@ fn fresh_home() -> tempfile::TempDir {
 }
 
 fn gitwho(home: &Path, args: &[&str], path: &str) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_gitwho"))
+    Command::new(env!("CARGO_BIN_EXE_kova"))
         .args(args)
         .env("HOME", home)
         .env("SHELL", "/bin/zsh")

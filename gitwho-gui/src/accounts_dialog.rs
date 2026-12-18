@@ -678,7 +678,7 @@ impl AccountsDialog {
         let _ = self.view.reload(Some(path));
         self.editing = None;
         self.adding = false;
-        self.status = Some(crate::i18n::t("已删除，运行 gitwho sync 生效").to_string());
+        self.status = Some(crate::i18n::t("已删除，运行 kova sync 生效").to_string());
         self.accounts_changed = true;
         Ok(())
     }

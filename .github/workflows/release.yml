@@ -52,8 +52,8 @@ jobs:
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${GITHUB_RUN_NUMBER}" "$APP/Contents/Info.plist"
           codesign --force --deep --sign - "$APP"
           ditto -c -k --keepParent "$APP" "dist/kova-${VERSION}-macos-arm64.zip"
-          cp target/release/gitwho "dist/gitwho-${VERSION}-macos-arm64"
-          (cd dist && shasum -a 256 ./*.zip ./gitwho-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          cp target/release/kova "dist/kova-${VERSION}-macos-arm64"
+          (cd dist && shasum -a 256 ./*.zip ./kova-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -63,5 +63,5 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             dist/kova-*-macos-arm64.zip
-            dist/gitwho-*-macos-arm64
+            dist/kova-*-macos-arm64
             dist/SHA256SUMS.txt
