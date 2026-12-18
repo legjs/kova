@@ -218,7 +218,7 @@ pub struct FilesView {
 /// remote repository itself, browsed read-only through the provider.
 enum RepoData {
     Local(PathBuf),
-    Remote(RemoteRepoState),
+    Remote(Box<RemoteRepoState>),
 }
 
 /// One remote repository's browsing state: its worker session, its tree,
@@ -231,6 +231,19 @@ struct RemoteRepoState {
     entries: Vec<crate::remote_repo::RemoteTreeEntry>,
     branch: Option<String>,
     truncated: bool,
+    /// The query the running/last remote search was submitted with.
+    search_submitted: String,
+    /// Whether a remote search is waiting for its event.
+    search_loading: bool,
+    /// The last remote search's hits.
+    search_results: Vec<crate::remote_repo::RemoteSearchHit>,
+    /// Why the last remote search failed, if it did.
+    search_error: Option<String>,
+    /// Whether the provider said there were more results than shown.
+    search_truncated: bool,
+    /// A search hit waiting for its file to load: (path, query, the line
+    /// the provider named, if it named one).
+    search_jump: Option<(String, String, Option<usize>)>,
 }
 
 impl RemoteRepoState {
@@ -244,6 +257,12 @@ impl RemoteRepoState {
             entries: Vec::new(),
             branch: None,
             truncated: false,
+            search_submitted: String::new(),
+            search_loading: false,
+            search_results: Vec::new(),
+            search_error: None,
+            search_truncated: false,
+            search_jump: None,
         }
     }
 
@@ -256,6 +275,12 @@ impl RemoteRepoState {
             entries: Vec::new(),
             branch: None,
             truncated: false,
+            search_submitted: String::new(),
+            search_loading: false,
+            search_results: Vec::new(),
+            search_error: None,
+            search_truncated: false,
+            search_jump: None,
         }
     }
 }
@@ -424,15 +449,51 @@ impl FilesView {
     /// nothing in it (R8).
     pub fn open_remote_without_config(&mut self, full_name: String) {
         self.reset();
-        self.repo_data = Some(RepoData::Remote(RemoteRepoState::failed(
+        self.repo_data = Some(RepoData::Remote(Box::new(RemoteRepoState::failed(
             full_name,
             crate::i18n::t("没有可用的账号配置文件").to_string(),
-        )));
+        ))));
     }
 
     fn begin_remote(&mut self, session: crate::remote_session::RemoteSession, full_name: String) {
         session.request(crate::remote_session::RemoteRequest::Tree);
-        self.repo_data = Some(RepoData::Remote(RemoteRepoState::open(session, full_name)));
+        self.repo_data = Some(RepoData::Remote(Box::new(RemoteRepoState::open(
+            session, full_name,
+        ))));
+    }
+
+    /// Submits the search panel's query to the remote worker. One request
+    /// per submit, never one per keystroke: the search APIs are rate-limited
+    /// endpoints of their own.
+    fn submit_remote_search(&mut self) {
+        let query = self.search_query.trim().to_string();
+        if query.is_empty() {
+            self.clear_remote_search();
+            return;
+        }
+        if let Some(RepoData::Remote(state)) = &mut self.repo_data {
+            state.search_submitted = query.clone();
+            state.search_loading = true;
+            state.search_error = None;
+            state.search_results.clear();
+            state.search_truncated = false;
+            state.search_jump = None;
+            if let Some(session) = &state.session {
+                session.request(crate::remote_session::RemoteRequest::Search(query));
+            }
+        }
+    }
+
+    /// Clears the remote search state (an empty query, or a new repository).
+    fn clear_remote_search(&mut self) {
+        if let Some(RepoData::Remote(state)) = &mut self.repo_data {
+            state.search_submitted.clear();
+            state.search_loading = false;
+            state.search_results.clear();
+            state.search_error = None;
+            state.search_truncated = false;
+            state.search_jump = None;
+        }
     }
 
     /// Applies every event the worker has produced. Returns whether
@@ -482,22 +543,60 @@ impl FilesView {
                 true
             }
             crate::remote_session::RemoteEvent::File { path, result, .. } => {
-                let Some(index) = self.tabs.iter().position(|tab| tab.path == path) else {
-                    return false;
-                };
-                if let Some(RepoData::Remote(state)) = &self.repo_data {
+                let jump = if let Some(RepoData::Remote(state)) = &mut self.repo_data {
                     if state.generation != generation {
                         return false;
                     }
-                }
+                    state
+                        .search_jump
+                        .take()
+                        .filter(|(jump_path, _, _)| *jump_path == path)
+                } else {
+                    return false;
+                };
+                let Some(index) = self.tabs.iter().position(|tab| tab.path == path) else {
+                    return false;
+                };
                 match result {
-                    Ok(content) => self.tabs[index].content = TabContent::Ready(content),
+                    Ok(content) => {
+                        let target_line = jump.as_ref().and_then(|(_, query, line)| match line {
+                            Some(line) => Some(line.saturating_sub(1)),
+                            None => files::find_line_in_content(&content, query.as_str())
+                                .map(|line| line.saturating_sub(1)),
+                        });
+                        self.tabs[index].content = TabContent::Ready(content);
+                        if let Some((_, query, _)) = jump {
+                            self.search_file = query;
+                            self.pending_scroll = target_line;
+                        }
+                    }
                     Err(error) => self.tabs[index].content = TabContent::Error(error.message),
                 }
                 true
             }
-            // Search and history land in their own tasks; until then their
-            // events change nothing here.
+            crate::remote_session::RemoteEvent::Search { query, result, .. } => {
+                if let Some(RepoData::Remote(state)) = &mut self.repo_data {
+                    if state.generation != generation || query != state.search_submitted {
+                        return false;
+                    }
+                    state.search_loading = false;
+                    match result {
+                        Ok(result) => {
+                            state.search_results = result.hits;
+                            state.search_truncated = result.truncated;
+                            state.search_error = None;
+                        }
+                        Err(error) => {
+                            state.search_results.clear();
+                            state.search_truncated = false;
+                            state.search_error = Some(remote_search_error_message(&error));
+                        }
+                    }
+                }
+                true
+            }
+            // History lands in its own task; until then its events change
+            // nothing here.
             _ => false,
         }
     }
@@ -820,6 +919,108 @@ fn render_file_tree(
         });
 }
 
+/// The search panel over a remote repository: submit on Enter or the
+/// button, one request at a time, with the provider's answer, cap and
+/// failures each said in its own words (R8).
+fn render_remote_search(ui: &mut Ui<'_>, view: &mut FilesView, submitted: bool) {
+    let theme = ui.theme();
+    if submitted {
+        view.submit_remote_search();
+    }
+    let query = view.search_query.trim().to_string();
+    if query.is_empty() {
+        view.clear_remote_search();
+        ui.text(crate::i18n::t("输入关键词搜索仓库文件内容"))
+            .muted()
+            .text_sm();
+        return;
+    }
+    let state = match &mut view.repo_data {
+        Some(RepoData::Remote(state)) => state,
+        _ => return,
+    };
+    if state.search_loading {
+        ui.text(crate::i18n::t("搜索中…")).muted().text_sm();
+        return;
+    }
+    if let Some(error) = state.search_error.clone() {
+        ui.text(error).text_color(theme.danger).text_sm();
+        return;
+    }
+    if state.search_submitted != query {
+        ui.text(crate::i18n::t("输入关键词搜索仓库文件内容"))
+            .muted()
+            .text_sm();
+        return;
+    }
+    if state.search_results.is_empty() {
+        ui.text(crate::i18n::t("没有匹配的行")).muted().text_sm();
+        return;
+    }
+    if state.search_truncated {
+        ui.text(crate::i18n::fill(
+            crate::i18n::t("仅显示前 {} 条结果"),
+            &[crate::i18n::arg(&100)],
+        ))
+        .text_color(theme.warning)
+        .text_size(11.0);
+    }
+    let hits = state.search_results.clone();
+    ui.list(hits.len())
+        .row_height(40.0)
+        .w(TREE_WIDTH)
+        .h_fill()
+        .show(|ui, index| {
+            let hit = &hits[index];
+            let (_, response) = ui
+                .row()
+                .w_fill()
+                .h_fill()
+                .gap(6)
+                .items_center()
+                .px(4)
+                .hover(|s| s.bg(crate::theme::hover_row(theme.is_dark())))
+                .children_with_response(|ui| {
+                    let name = hit.path.rsplit('/').next().unwrap_or(&hit.path).to_string();
+                    crate::material_icons::paint_icon(
+                        ui,
+                        crate::file_icons::material_for(&name),
+                        14.0,
+                        crate::file_icons::color_for(&name),
+                    );
+                    ui.column().w_fill().gap(1).children(|ui| {
+                        ui.row().w_fill().gap(4).items_center().children(|ui| {
+                            ui.text(name).text_sm().truncate();
+                            let line = hit
+                                .line
+                                .map(|line| line.to_string())
+                                .unwrap_or_else(|| "-".to_string());
+                            ui.text(format!("{}:{}", hit.path, line))
+                                .muted()
+                                .text_size(10.0)
+                                .truncate();
+                        });
+                        ui.text(hit.snippet.clone())
+                            .muted()
+                            .text_size(11.0)
+                            .truncate();
+                    });
+                });
+            if response.clicked() {
+                let path = hit.path.clone();
+                let line = hit.line;
+                let query = view.search_query.trim().to_string();
+                if let Some(RepoData::Remote(state)) = &mut view.repo_data {
+                    state.search_jump = Some((path.clone(), query.clone(), line));
+                }
+                view.search_file = query;
+                view.folded.retain(|(folded, _)| folded != &path);
+                view.pending_scroll = line.map(|line| line.saturating_sub(1));
+                view.open_file(&path);
+            }
+        });
+}
+
 /// The search panel: a query box over the repository's tracked and
 /// untracked-but-not-ignored text files, listing matching lines; clicking
 /// a hit opens the file at that line in the preview (the match is marked
@@ -831,22 +1032,20 @@ fn render_search_panel(
     inspector: &mut crate::inspector::Inspector,
 ) {
     let theme = ui.theme();
-    ui.text_input(&mut view.search_query)
-        .placeholder(crate::i18n::t("搜索仓库内容"))
-        .small()
-        .w_fill();
-    let Some(repo) = root else {
-        // Remote search arrives with its own task; until then the panel
-        // says so rather than running a local search with no root.
-        if view.search_query.trim().is_empty() {
-            ui.text(crate::i18n::t("输入关键词搜索仓库文件内容"))
-                .muted()
-                .text_sm();
-        } else {
-            ui.text(crate::i18n::t("远程搜索尚未支持"))
-                .muted()
-                .text_sm();
+    let mut submitted = false;
+    ui.row().w_fill().gap(4).items_center().children(|ui| {
+        submitted = ui
+            .text_input(&mut view.search_query)
+            .placeholder(crate::i18n::t("搜索仓库内容"))
+            .small()
+            .w_fill()
+            .submitted();
+        if ui.button(crate::i18n::t("搜索")).small().clicked() {
+            submitted = true;
         }
+    });
+    let Some(repo) = root else {
+        render_remote_search(ui, view, submitted);
         return;
     };
     if view.search_loaded_for != view.search_query {
@@ -1378,6 +1577,24 @@ fn render_history_diff(
         file.map(|f| f.path.clone()).unwrap_or(commit.short),
         response.rect(),
     );
+}
+
+/// The message a failed remote search shows, by why it failed: an
+/// unsupported server and a rate limit are actionable on their own, and
+/// neither may be reported as "no matches" (R8).
+fn remote_search_error_message(error: &crate::remote_http::RemoteError) -> String {
+    match error.kind {
+        crate::remote_http::RemoteErrorKind::Unsupported => {
+            crate::i18n::t("此服务器不支持内容搜索").to_string()
+        }
+        crate::remote_http::RemoteErrorKind::RateLimit => {
+            crate::i18n::t("API 限流，请稍后重试").to_string()
+        }
+        _ => crate::i18n::fill(
+            crate::i18n::t("远程搜索失败：{}"),
+            &[crate::i18n::arg(&error.message)],
+        ),
+    }
 }
 
 /// The remote repository's header: the badge that says this is not on the
@@ -3554,14 +3771,14 @@ mod tab_scroll_tests {
 #[cfg(test)]
 mod remote_view_tests {
     use super::tests::{host, repo, Host};
-    use super::{FilesView, TabContent, TREE_WIDTH};
+    use super::{FilesView, Panel, RepoData, TabContent, TREE_WIDTH};
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     use crate::files::FileContent;
     use crate::remote_http::{HttpRequest, HttpResponse};
-    use crate::remote_repo::RemoteTreeEntry;
+    use crate::remote_repo::{RemoteSearchHit, RemoteTreeEntry};
     use crate::remote_session::RemoteEvent;
 
     struct FakeTransport {
@@ -3571,6 +3788,10 @@ mod remote_view_tests {
     }
 
     impl FakeTransport {
+        fn requests(&self) -> Vec<HttpRequest> {
+            self.requests.lock().unwrap().clone()
+        }
+
         fn new(replies: Vec<HttpResponse>) -> Arc<Self> {
             Arc::new(Self {
                 replies: Mutex::new(replies.into()),
@@ -3862,5 +4083,303 @@ mod remote_view_tests {
             is_dir: false,
             size: None,
         };
+    }
+
+    fn provider_config(dir: &std::path::Path, provider: &str) -> std::path::PathBuf {
+        let path = dir.join("accounts.toml");
+        let url = match provider {
+            "gitlab" => "\nurl = \"https://gitlab.example.test\"\n",
+            _ => "\n",
+        };
+        std::fs::write(
+            &path,
+            format!(
+                "[defaults]\naccount = \"Acct\"\n\n[[accounts]]\nname = \"Acct\"\nprovider = \"{provider}\"\nlogin = \"acme\"\nemail = \"acme@example.test\"\n{url}"
+            ),
+        )
+        .expect("write config");
+        path
+    }
+
+    fn open_remote_provider(
+        dir: &std::path::Path,
+        provider: &str,
+        transport: Arc<dyn crate::remote_http::HttpTransport>,
+    ) -> FilesView {
+        let mut view = FilesView::new();
+        view.open_remote_with(
+            provider_config(dir, provider),
+            "Acct".to_string(),
+            "acme/app".to_string(),
+            None,
+            transport,
+        );
+        view
+    }
+
+    fn remote_generation(view: &FilesView) -> u64 {
+        match &view.repo_data {
+            Some(RepoData::Remote(state)) => state.generation,
+            _ => panic!("a remote repository is open"),
+        }
+    }
+
+    fn search_state(view: &FilesView) -> (&Vec<RemoteSearchHit>, bool, Option<&String>) {
+        match &view.repo_data {
+            Some(RepoData::Remote(state)) => (
+                &state.search_results,
+                state.search_truncated,
+                state.search_error.as_ref(),
+            ),
+            _ => panic!("a remote repository is open"),
+        }
+    }
+
+    fn click_text(
+        ctx: &mut cpui::Context,
+        target: &mut cpui::Offscreen,
+        app: &mut Host,
+        text: &str,
+    ) {
+        let node = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.label().is_some_and(|label| label.contains(text))
+                    || node.value().is_some_and(|value| value.contains(text))
+            })
+            .map(|(_, node)| node.clone())
+            .unwrap_or_else(|| panic!("a node holding {text} is on screen"));
+        let bounds = node.bounds().expect("the node has bounds");
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(target, app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(target, app);
+    }
+
+    #[test]
+    fn remote_search_waits_for_submit_and_shows_results() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let items: Vec<String> = (0..100)
+            .map(|index| {
+                if index == 0 {
+                    r#"{"path":"src/lib.rs","startline":12,"data":"needle line"}"#.to_string()
+                } else {
+                    format!(
+                        r#"{{"path":"src/other{index}.rs","startline":{},"data":"other {index}"}}"#,
+                        index + 1
+                    )
+                }
+            })
+            .collect();
+        let search_body = format!("[{}]", items.join(","));
+        let transport = FakeTransport::new(vec![
+            response(200, &[], r#"{"id":42,"default_branch":"main"}"#),
+            tree(false, false),
+            response(200, &[], &search_body),
+        ]);
+        let view = open_remote_provider(dir.path(), "gitlab", transport.clone());
+        let (mut ctx, mut target, mut app) = host(view);
+        settle(&mut app.view);
+        app.view.panel = Panel::Search;
+
+        // Typing alone asks nothing: the search API is not a per-keystroke
+        // endpoint (and GitHub's search is rate-limited on its own).
+        app.view.search_query = "needle".to_string();
+        ctx.frame(&mut target, &mut app);
+        assert!(
+            !transport
+                .requests()
+                .iter()
+                .any(|request| request.url.contains("/search")),
+            "no search request before submit"
+        );
+
+        app.view.submit_remote_search();
+        ctx.frame(&mut target, &mut app);
+        assert!(
+            screen_text(&ctx).contains(crate::i18n::t("搜索中…")),
+            "the search says it is running"
+        );
+        settle(&mut app.view);
+        ctx.frame(&mut target, &mut app);
+        let text = screen_text(&ctx);
+        assert!(text.contains("src/lib.rs"), "the hit's path: {text}");
+        assert!(text.contains("needle line"), "the snippet: {text}");
+        assert!(
+            text.contains(&crate::i18n::fill(
+                crate::i18n::t("仅显示前 {} 条结果"),
+                &[crate::i18n::arg(&100)],
+            )),
+            "the cap is said, not silent: {text}"
+        );
+
+        click_text(&mut ctx, &mut target, &mut app, "src/lib.rs");
+        let tab = app.view.active_tab().expect("the hit opened the file");
+        assert_eq!(tab.path, "src/lib.rs");
+        assert_eq!(app.view.pending_scroll, Some(11), "line 12 is 0-based 11");
+    }
+
+    #[test]
+    fn github_search_without_line_number_jumps_after_file_loads() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let transport = FakeTransport::new(vec![
+            metadata(),
+            tree(false, false),
+            response(
+                200,
+                &[],
+                r#"{"total_count":1,"incomplete_results":false,"items":[{"path":"src/lib.rs","text_matches":[{"fragment":"needle line"}]}]}"#,
+            ),
+            response(200, &[], "one\ntwo\nneedle here\nfour\n"),
+        ]);
+        let view = open_remote_provider(dir.path(), "github", transport);
+        let (mut ctx, mut target, mut app) = host(view);
+        settle(&mut app.view);
+        app.view.panel = Panel::Search;
+        app.view.search_query = "needle".to_string();
+        app.view.submit_remote_search();
+        settle(&mut app.view);
+        ctx.frame(&mut target, &mut app);
+        click_text(&mut ctx, &mut target, &mut app, "src/lib.rs");
+        settle(&mut app.view);
+        assert_eq!(
+            app.view.active_tab().map(|tab| tab.path.as_str()),
+            Some("src/lib.rs")
+        );
+        assert_eq!(app.view.search_file, "needle");
+        assert_eq!(app.view.pending_scroll, Some(2), "needle is line 3");
+
+        // No line in the file: the tab still opens, at the top rather than
+        // at a guessed position.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let transport = FakeTransport::new(vec![
+            metadata(),
+            tree(false, false),
+            response(
+                200,
+                &[],
+                r#"{"total_count":1,"incomplete_results":false,"items":[{"path":"src/lib.rs","text_matches":[{"fragment":"needle line"}]}]}"#,
+            ),
+            response(200, &[], "one\ntwo\nthree\n"),
+        ]);
+        let view = open_remote_provider(dir.path(), "github", transport);
+        let (mut ctx, mut target, mut app) = host(view);
+        settle(&mut app.view);
+        app.view.panel = Panel::Search;
+        app.view.search_query = "needle".to_string();
+        app.view.submit_remote_search();
+        settle(&mut app.view);
+        ctx.frame(&mut target, &mut app);
+        click_text(&mut ctx, &mut target, &mut app, "src/lib.rs");
+        settle(&mut app.view);
+        assert_eq!(
+            app.view.active_tab().map(|tab| tab.path.as_str()),
+            Some("src/lib.rs")
+        );
+        assert_eq!(app.view.pending_scroll, None, "nothing to jump to");
+    }
+
+    #[test]
+    fn remote_search_unsupported_and_rate_limit_show_messages_not_empty() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let transport = FakeTransport::new(vec![metadata(), tree(false, false)]);
+        let view = open_remote_provider(dir.path(), "github", transport);
+        let (mut ctx, mut target, mut app) = host(view);
+        settle(&mut app.view);
+        app.view.panel = Panel::Search;
+        app.view.search_query = "needle".to_string();
+        app.view.submit_remote_search();
+        let generation = remote_generation(&app.view);
+
+        app.view.apply_remote_event(RemoteEvent::Search {
+            generation,
+            query: "needle".to_string(),
+            result: Err(crate::remote_http::RemoteError::new(
+                crate::remote_http::RemoteErrorKind::Unsupported,
+                "unsupported",
+            )),
+        });
+        ctx.frame(&mut target, &mut app);
+        let text = screen_text(&ctx);
+        assert!(
+            text.contains(crate::i18n::t("此服务器不支持内容搜索")),
+            "the unsupported case names itself: {text}"
+        );
+        assert!(!text.contains(crate::i18n::t("没有匹配的行")));
+
+        app.view.apply_remote_event(RemoteEvent::Search {
+            generation,
+            query: "needle".to_string(),
+            result: Err(crate::remote_http::RemoteError::new(
+                crate::remote_http::RemoteErrorKind::RateLimit,
+                "rate limited",
+            )),
+        });
+        ctx.frame(&mut target, &mut app);
+        let text = screen_text(&ctx);
+        assert!(
+            text.contains(crate::i18n::t("API 限流，请稍后重试")),
+            "the rate-limit case names itself: {text}"
+        );
+        assert!(!text.contains(crate::i18n::t("没有匹配的行")));
+    }
+
+    #[test]
+    fn stale_remote_search_result_is_ignored_after_query_change() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let transport = FakeTransport::new(vec![metadata(), tree(false, false)]);
+        let view = open_remote_provider(dir.path(), "github", transport);
+        let (mut _ctx, mut _target, mut app) = host(view);
+        settle(&mut app.view);
+        let generation = remote_generation(&app.view);
+
+        app.view.search_query = "a".to_string();
+        app.view.submit_remote_search();
+        app.view.search_query = "b".to_string();
+        app.view.submit_remote_search();
+
+        let stale = crate::remote_repo::RemoteSearchResult {
+            hits: vec![RemoteSearchHit {
+                path: "a.rs".to_string(),
+                line: Some(1),
+                snippet: "stale".to_string(),
+            }],
+            truncated: false,
+        };
+        app.view.apply_remote_event(RemoteEvent::Search {
+            generation,
+            query: "a".to_string(),
+            result: Ok(stale),
+        });
+        let (results, _, _) = search_state(&app.view);
+        assert!(
+            results.is_empty(),
+            "a result for the old query is discarded"
+        );
+
+        let fresh = crate::remote_repo::RemoteSearchResult {
+            hits: vec![RemoteSearchHit {
+                path: "b.rs".to_string(),
+                line: Some(2),
+                snippet: "fresh".to_string(),
+            }],
+            truncated: false,
+        };
+        app.view.apply_remote_event(RemoteEvent::Search {
+            generation,
+            query: "b".to_string(),
+            result: Ok(fresh),
+        });
+        let (results, _, error) = search_state(&app.view);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].path, "b.rs");
+        assert!(error.is_none());
     }
 }
