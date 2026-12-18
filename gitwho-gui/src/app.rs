@@ -1275,7 +1275,29 @@ fn main_options() -> Options {
 /// Opens the app and runs it in the background: the menu bar item keeps
 /// the app alive after its window closes, and its "show window" item asks
 /// for the window back.
+/// A GUI app's PATH is the bare system one: Homebrew's gh/tea (and the
+/// cargo bin) are not on it. Add them once at startup so repository
+/// listing, avatars and `gitwho doctor` see the same tools a shell does.
+fn ensure_tool_path() {
+    let mut path = std::env::var("PATH").unwrap_or_default();
+    let mut additions = vec![
+        std::path::PathBuf::from("/usr/local/bin"),
+        std::path::PathBuf::from("/opt/homebrew/bin"),
+    ];
+    if let Some(home) = std::env::var_os("HOME") {
+        additions.push(std::path::PathBuf::from(home).join(".cargo/bin"));
+    }
+    for addition in additions {
+        let entry = addition.display().to_string();
+        if !path.split(':').any(|part| part == entry) {
+            path = format!("{entry}:{path}");
+        }
+    }
+    std::env::set_var("PATH", path);
+}
+
 pub fn run() -> Result<(), cpui::Error> {
+    ensure_tool_path();
     let app = GitwhoApp::with_accounts_path(accounts_path());
     // The saved language, or the system locale when none is saved: the
     // interface follows the OS language at startup (Chinese locales get

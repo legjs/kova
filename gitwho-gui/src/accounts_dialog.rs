@@ -779,6 +779,13 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                                     ))
                                     .muted()
                                     .text_size(11.0);
+                                    if provider == "gitlab" {
+                                        ui.text(crate::i18n::t(
+                                            "GitLab 的密码请填 Personal Access Token（scope api），用于 HTTPS 和仓库列表",
+                                        ))
+                                        .muted()
+                                        .text_size(11.0);
+                                    }
                                     ui.row().w_fill().gap(8).items_center().children(|ui| {
                                         ui.text(crate::i18n::t("用户名"))
                                             .muted()

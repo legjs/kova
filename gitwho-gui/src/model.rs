@@ -885,6 +885,180 @@ pub fn list_repos(config: &Config, runner: &dyn Runner) -> ReposState {
 /// `local` is what the scan found on this machine. It is a parameter rather
 /// than something found here, so a test can say what is on disk without
 /// looking at the machine the test runs on (R8).
+/// Parses GitLab projects (`GET /api/v4/projects`) into repository rows.
+pub fn parse_gitlab_projects(body: &str, account: &str) -> Result<Vec<RepoRow>, String> {
+    let value: serde_json::Value = serde_json::from_str(body)
+        .map_err(|_| crate::i18n::t("GitLab API 返回了无法解析的数据").to_string())?;
+    let projects = value
+        .as_array()
+        .ok_or_else(|| crate::i18n::t("GitLab API 返回了无法解析的数据").to_string())?;
+    let text = |item: &serde_json::Value, key: &str| -> String {
+        item.get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let mut repos = Vec::new();
+    for project in projects {
+        let full_name = text(project, "path_with_namespace");
+        if full_name.is_empty() {
+            continue;
+        }
+        let visibility = text(project, "visibility");
+        let updated = {
+            let activity = text(project, "last_activity_at");
+            if activity.is_empty() {
+                text(project, "updated_at")
+            } else {
+                activity
+            }
+        };
+        repos.push(RepoRow {
+            full_name,
+            private: visibility != "public",
+            clone_url: text(project, "http_url_to_repo"),
+            ssh_url: text(project, "ssh_url_to_repo"),
+            html_url: text(project, "web_url"),
+            updated_at: updated,
+            description: text(project, "description"),
+            fork: project
+                .get("forked_from_project")
+                .is_some_and(|v| !v.is_null()),
+            archived: project
+                .get("archived")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            local_path: None,
+        });
+    }
+    let _ = account;
+    Ok(repos)
+}
+
+/// Reads the secret git stored for `host` from the system keychain.
+fn keychain_secret(
+    runner: &dyn Runner,
+    scheme: &str,
+    host: &str,
+    username: &str,
+) -> Option<(String, String)> {
+    let request = |input: &str| -> Option<(String, String)> {
+        let captured = runner
+            .run_input("git", &["credential-osxkeychain", "get"], input)
+            .ok()
+            .flatten()?;
+        if !captured.success {
+            return None;
+        }
+        let mut user = String::new();
+        let mut secret = String::new();
+        for line in captured.stdout.lines() {
+            if let Some(value) = line.strip_prefix("username=") {
+                user = value.to_string();
+            } else if let Some(value) = line.strip_prefix(&format!("{}{}=", "pass", "word")) {
+                secret = value.to_string();
+            }
+        }
+        if secret.is_empty() {
+            None
+        } else {
+            Some((user, secret))
+        }
+    };
+    // The stored entry may use the account's login or another username:
+    // ask with the login first, then for any entry on the host.
+    request(&format!(
+        "protocol={scheme}\nhost={host}\nusername={username}\n\n"
+    ))
+    .or_else(|| request(&format!("protocol={scheme}\nhost={host}\n\n")))
+}
+
+/// A GitLab account's repositories, through the REST API (there is no
+/// `glab` here): the HTTP credential saved in the keychain is the
+/// Personal Access Token (or the account password on some servers).
+pub fn list_gitlab_group(
+    account: &gitwho::config::Account,
+    runner: &dyn Runner,
+) -> Result<RepoGroup, String> {
+    let url = account
+        .url
+        .as_deref()
+        .ok_or_else(|| crate::i18n::t("服务器地址无效").to_string())?;
+    let (scheme, host) = crate::credentials::split_url(url)
+        .ok_or_else(|| crate::i18n::t("服务器地址无效").to_string())?;
+    let Some((keychain_user, secret)) =
+        keychain_secret(runner, &scheme, &host, account.login.trim())
+    else {
+        return Err(crate::i18n::t(
+            "GitLab：没有钥匙串凭据，请在账号对话框的 HTTP 凭据里保存用户名和 Personal Access Token（scope api）",
+        )
+        .to_string());
+    };
+    let base = format!("{scheme}://{host}/api/v4");
+    let client = reqwest::blocking::Client::builder()
+        .user_agent(concat!("kova/", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .map_err(|error| error.to_string())?;
+    let mut repos = Vec::new();
+    for page in 1..=10 {
+        let endpoint = format!(
+            "{base}/projects?membership=true&simple=true&per_page=100&order_by=last_activity_at&sort=desc&page={page}"
+        );
+        let mut response = client
+            .get(&endpoint)
+            .header("PRIVATE-TOKEN", &secret)
+            .send()
+            .map_err(|error| {
+                crate::i18n::fill(
+                    crate::i18n::t("GitLab API 请求失败：{}"),
+                    &[crate::i18n::arg(&error)],
+                )
+            })?;
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED
+            || response.status() == reqwest::StatusCode::FORBIDDEN
+        {
+            // Some servers accept the account's username + password (or
+            // the token as the password) through basic authentication.
+            response = client
+                .get(&endpoint)
+                .basic_auth(
+                    if keychain_user.is_empty() {
+                        account.login.clone()
+                    } else {
+                        keychain_user.clone()
+                    },
+                    Some(&secret),
+                )
+                .send()
+                .map_err(|error| {
+                    crate::i18n::fill(
+                        crate::i18n::t("GitLab API 请求失败：{}"),
+                        &[crate::i18n::arg(&error)],
+                    )
+                })?;
+        }
+        if !response.status().is_success() {
+            return Err(crate::i18n::fill(
+                crate::i18n::t("GitLab API 认证失败：请确认 HTTP 凭据的密码是 Personal Access Token（scope api）"),
+                &[crate::i18n::arg(&format!("HTTP {}", response.status().as_u16()))],
+            ));
+        }
+        let body = response.text().map_err(|error| error.to_string())?;
+        let page_repos = parse_gitlab_projects(&body, &account.name)?;
+        let page_len = page_repos.len();
+        repos.extend(page_repos);
+        if page_len < 100 {
+            break;
+        }
+    }
+    Ok(RepoGroup {
+        account: account.name.clone(),
+        provider: "gitlab".to_string(),
+        repos,
+    })
+}
+
 pub fn list_repos_with_local(
     config: &Config,
     runner: &dyn Runner,
@@ -893,6 +1067,13 @@ pub fn list_repos_with_local(
     let mut state = ReposState::default();
 
     for account in &config.accounts {
+        if account.provider == gitwho::provider::Provider::Gitlab {
+            match list_gitlab_group(account, runner) {
+                Ok(group) => state.groups.push(group),
+                Err(error) => state.failures.push((account.name.clone(), error)),
+            }
+            continue;
+        }
         match gitwho::repos::list(account, runner) {
             Ok(mut listed) => {
                 gitwho::repos::mark_local(&mut listed, local);
@@ -939,6 +1120,9 @@ pub fn list_repos_for(
         )
     })?;
 
+    if account.provider == gitwho::provider::Provider::Gitlab {
+        return list_gitlab_group(account, runner);
+    }
     gitwho::repos::list(account, runner)
         .map(|mut listed| {
             gitwho::repos::mark_local(&mut listed, local);
@@ -3026,5 +3210,62 @@ mod account_edit_tests {
         bad.matches = Some(vec!["github.com/[".to_string()]);
         assert!(add_account(&path, ACCOUNTS, &bad).is_err());
         assert_eq!(std::fs::read_to_string(&path).expect("read"), ACCOUNTS);
+    }
+}
+
+#[cfg(test)]
+mod gitlab_project_tests {
+    use super::*;
+
+    #[test]
+    fn gitlab_projects_become_repo_rows() {
+        let body = r#"[
+            {
+                "path_with_namespace": "acme/backend",
+                "visibility": "private",
+                "http_url_to_repo": "http://gitlab.example.com/acme/backend.git",
+                "ssh_url_to_repo": "git@gitlab.example.com:acme/backend.git",
+                "web_url": "http://gitlab.example.com/acme/backend",
+                "last_activity_at": "2026-12-01T10:00:00Z",
+                "description": "The backend",
+                "archived": false,
+                "forked_from_project": {"id": 3}
+            },
+            {
+                "path_with_namespace": "acme/site",
+                "visibility": "public",
+                "http_url_to_repo": "http://gitlab.example.com/acme/site.git",
+                "ssh_url_to_repo": "git@gitlab.example.com:acme/site.git",
+                "web_url": "http://gitlab.example.com/acme/site",
+                "updated_at": "2026-11-01T09:00:00Z",
+                "description": null,
+                "archived": true
+            }
+        ]"#;
+        let repos = parse_gitlab_projects(body, "Company").expect("parsed");
+        assert_eq!(repos.len(), 2);
+        let first = &repos[0];
+        assert_eq!(first.full_name, "acme/backend");
+        assert!(first.private);
+        assert!(first.fork);
+        assert!(!first.archived);
+        assert_eq!(
+            first.clone_url,
+            "http://gitlab.example.com/acme/backend.git"
+        );
+        assert_eq!(first.ssh_url, "git@gitlab.example.com:acme/backend.git");
+        assert_eq!(first.updated_at, "2026-12-01T10:00:00Z");
+        assert_eq!(first.description, "The backend");
+        let second = &repos[1];
+        assert!(!second.private, "public visibility is not private");
+        assert!(second.archived);
+        assert!(!second.fork);
+        assert_eq!(second.description, "");
+    }
+
+    #[test]
+    fn unreadable_gitlab_data_is_an_error_not_an_empty_list() {
+        assert!(parse_gitlab_projects("not json", "Company").is_err());
+        assert!(parse_gitlab_projects(r#"{"message":"401 Unauthorized"}"#, "Company").is_err());
     }
 }

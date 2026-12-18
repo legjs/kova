@@ -54,7 +54,12 @@ Kova repository: <https://github.com/legjs/kova>
     `tea login add` with an interactive input line;
   - **HTTP credentials** for http(s) GitLab/Gitea accounts: username and
     password saved to the macOS keychain through `git credential-osxkeychain`
-    (stdin, never argv, never accounts.toml) and removable again.
+    (stdin, never argv, never accounts.toml) and removable again. For
+    GitLab, use a Personal Access Token (scope `api`) as the password: it
+    serves both HTTPS and the repository list.
+- **GitLab repositories** are listed through the GitLab REST API
+  (`/api/v4/projects?membership=true`, paginated) using that keychain
+  credential — there is no `glab` dependency.
 - **Repositories sidebar**: all repositories of every account, grouped by
   account, with clone, filter, recent history and a per-repo mark.
 - **Browser panels**: three icon tabs — **Files / Search / History**
