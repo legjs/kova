@@ -282,7 +282,6 @@ pub(crate) fn translated(lang: Lang, zh: &'static str) -> &'static str {
         "前往下载" => ("Open release page", "前往下載"),
         "稍后" => ("Later", "稍後"),
         "更新日志" => ("Changelog", "更新日誌"),
-        "更新日志…" => ("Changelog…", "更新日誌…"),
         "查看更新日志" => ("View changelog", "查看更新日誌"),
         "查看每个版本的更新内容（中英文）" => ("See what changed in each version (Chinese & English)", "查看每個版本的更新內容（中英文）"),
         "检查更新" => ("Check for updates", "檢查更新"),

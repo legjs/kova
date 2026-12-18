@@ -211,10 +211,6 @@ impl GitwhoApp {
                 self.update_check_requested = true;
                 None
             }
-            StatusAction::Changelog => {
-                self.changelog_requested = true;
-                None
-            }
             StatusAction::Settings => Some(AppRequest::OpenSettings),
             StatusAction::Quit => Some(AppRequest::Quit),
         }
@@ -1632,8 +1628,6 @@ mod tests {
         assert_eq!(app.handle_status_action(StatusAction::CheckUpdate), None);
         assert!(app.update_check_requested);
         assert!(!app.changelog_requested);
-        assert_eq!(app.handle_status_action(StatusAction::Changelog), None);
-        assert!(app.changelog_requested);
     }
 
     /// Update results and progress are not drawn inside the app window:
