@@ -1183,125 +1183,132 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
             // list and the cards show, so they cannot disagree (R8).
             let repos = repos_view::ordered_filtered(&app.repos, app.path.as_deref());
             let listed = app.repos.state.listed;
-            ui.scroll().w_fill().h_fill().px(8).gap(2).children(|ui| {
-                if !listed {
-                    ui.text(crate::i18n::t("点右上「刷新仓库列表」列出仓库"))
-                        .muted()
-                        .text_sm();
-                } else if repos.is_empty() && !app.repos.refreshing {
-                    ui.text(crate::i18n::t("这些账号下没有仓库"))
-                        .muted()
-                        .text_sm();
-                }
-                {
-                    for repo in &repos {
-                        let local = repo.local_path.is_some();
-                        let selected = app.files.repo().is_some_and(|open| {
-                            repo.local_path.as_ref().is_some_and(|path| open == path)
-                        });
-                        // The row is a column so the description sits
-                        // under the name, and the whole of it -- both
-                        // lines -- is the hover's and the selection's
-                        // ground, not one line of it: a hover that lit
-                        // two half-rows is two rows pretending to be one
-                        // (R8, the bug this replaces).
-                        let ground = if selected {
-                            theme.selection
-                        } else {
-                            theme.muted
-                        };
-                        // The hover: a grey clearly darker than the
-                        // sidebar's own ground. The framework's default
-                        // (secondary, 6% off white) was invisible beside
-                        // the rows' white cards, and its cross-fade made
-                        // every row the pointer crossed glow together --
-                        // a hover that cannot be seen, or that covers its
-                        // neighbours, is not a hover (R8).
-                        let row = ui
-                            .column()
-                            .w_fill()
-                            .gap(1)
-                            .px(6)
-                            .py(6)
-                            .rounded(theme.radius)
-                            .bg(ground)
-                            .hover(|s| s.bg(theme::hover_row(theme.is_dark())))
-                            .children_with_response(|ui| {
-                                ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                    ui.icon(IconName::FileGit)
-                                        .text_color(theme.muted_foreground);
-                                    ui.text(repo.full_name.clone()).text_sm().truncate();
-                                    ui.spacer();
-                                    // The local mark: a check in the
-                                    // green, the same mark the cards used.
-                                    if local {
-                                        ui.icon(IconName::Check).text_color(theme.success);
-                                    } else if let Some(job) = app.repos.clone.as_ref() {
-                                        // A clone is running: show its
-                                        // progress on its row (or that this
-                                        // row waits for the current one).
-                                        let text = if job.repo == repo.full_name {
-                                            crate::i18n::fill(
-                                                crate::i18n::t("克隆中 · {}"),
-                                                &[crate::i18n::arg(&job.progress)],
-                                            )
+            let list_pane = ui
+                .scroll()
+                .w_fill()
+                .h_fill()
+                .px(8)
+                .gap(2)
+                .children_with_response(|ui| {
+                    if !listed {
+                        ui.text(crate::i18n::t("点右上「刷新仓库列表」列出仓库"))
+                            .muted()
+                            .text_sm();
+                    } else if repos.is_empty() && !app.repos.refreshing {
+                        ui.text(crate::i18n::t("这些账号下没有仓库"))
+                            .muted()
+                            .text_sm();
+                    }
+                    {
+                        for repo in &repos {
+                            let local = repo.local_path.is_some();
+                            let selected = app.files.repo().is_some_and(|open| {
+                                repo.local_path.as_ref().is_some_and(|path| open == path)
+                            });
+                            // The row is a column so the description sits
+                            // under the name, and the whole of it -- both
+                            // lines -- is the hover's and the selection's
+                            // ground, not one line of it: a hover that lit
+                            // two half-rows is two rows pretending to be one
+                            // (R8, the bug this replaces).
+                            let ground = if selected {
+                                theme.selection
+                            } else {
+                                theme.muted
+                            };
+                            // The hover: a grey clearly darker than the
+                            // sidebar's own ground. The framework's default
+                            // (secondary, 6% off white) was invisible beside
+                            // the rows' white cards, and its cross-fade made
+                            // every row the pointer crossed glow together --
+                            // a hover that cannot be seen, or that covers its
+                            // neighbours, is not a hover (R8).
+                            let row = ui
+                                .column()
+                                .w_fill()
+                                .gap(1)
+                                .px(6)
+                                .py(6)
+                                .rounded(theme.radius)
+                                .bg(ground)
+                                .hover(|s| s.bg(theme::hover_row(theme.is_dark())))
+                                .children_with_response(|ui| {
+                                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                        ui.icon(IconName::FileGit)
+                                            .text_color(theme.muted_foreground);
+                                        ui.text(repo.full_name.clone()).text_sm().truncate();
+                                        ui.spacer();
+                                        // The local mark: a check in the
+                                        // green, the same mark the cards used.
+                                        if local {
+                                            ui.icon(IconName::Check).text_color(theme.success);
+                                        } else if let Some(job) = app.repos.clone.as_ref() {
+                                            // A clone is running: show its
+                                            // progress on its row (or that this
+                                            // row waits for the current one).
+                                            let text = if job.repo == repo.full_name {
+                                                crate::i18n::fill(
+                                                    crate::i18n::t("克隆中 · {}"),
+                                                    &[crate::i18n::arg(&job.progress)],
+                                                )
+                                            } else {
+                                                crate::i18n::t("等待克隆").to_string()
+                                            };
+                                            ui.text(text).muted().text_size(11.0).truncate();
                                         } else {
-                                            crate::i18n::t("等待克隆").to_string()
-                                        };
-                                        ui.text(text).muted().text_size(11.0).truncate();
-                                    } else {
-                                        // The clone button, always there --
-                                        // not on hover only, because a
-                                        // hover-only affordance is one a
-                                        // user has to hunt for, and the
-                                        // whole row already answers
-                                        // "open" with a click: this answers
-                                        // "bring it here" (R8).
-                                        if ui
-                                            .button(crate::i18n::t("克隆"))
-                                            .icon(IconName::Download)
-                                            .icon_only()
-                                            .ghost()
-                                            .small()
-                                            .tooltip(crate::i18n::t("克隆"))
-                                            .clicked()
-                                            && app.repos.clone.is_none()
-                                        {
-                                            app.repos.confirm_clone = Some((
-                                                repo.full_name.clone(),
-                                                repo.clone_url.clone(),
-                                            ));
+                                            // The clone button, always there --
+                                            // not on hover only, because a
+                                            // hover-only affordance is one a
+                                            // user has to hunt for, and the
+                                            // whole row already answers
+                                            // "open" with a click: this answers
+                                            // "bring it here" (R8).
+                                            if ui
+                                                .button(crate::i18n::t("克隆"))
+                                                .icon(IconName::Download)
+                                                .icon_only()
+                                                .ghost()
+                                                .small()
+                                                .tooltip(crate::i18n::t("克隆"))
+                                                .clicked()
+                                                && app.repos.clone.is_none()
+                                            {
+                                                app.repos.confirm_clone = Some((
+                                                    repo.full_name.clone(),
+                                                    repo.clone_url.clone(),
+                                                ));
+                                            }
                                         }
+                                    });
+                                    // The description, weakened: small, muted,
+                                    // one line -- the second question a
+                                    // browsing list answers, after "which
+                                    // one?".
+                                    if !repo.description.is_empty() {
+                                        ui.text(repo.description.clone())
+                                            .muted()
+                                            .text_size(11.0)
+                                            .truncate();
                                     }
                                 });
-                                // The description, weakened: small, muted,
-                                // one line -- the second question a
-                                // browsing list answers, after "which
-                                // one?".
-                                if !repo.description.is_empty() {
-                                    ui.text(repo.description.clone())
-                                        .muted()
-                                        .text_size(11.0)
-                                        .truncate();
+                            app.inspector.add(
+                                crate::i18n::t("仓库行"),
+                                format!("{}（{}）", repo.full_name, repo.description),
+                                row.1.rect(),
+                            );
+                            if row.1.clicked() {
+                                if let Some(path) = repo.local_path.clone() {
+                                    app.files.open(&path);
+                                    app.repos.remember(&repo.full_name);
+                                } else if app.repos.clone.is_none() {
+                                    app.repos.confirm_clone =
+                                        Some((repo.full_name.clone(), repo.clone_url.clone()));
                                 }
-                            });
-                        app.inspector.add(
-                            crate::i18n::t("仓库行"),
-                            format!("{}（{}）", repo.full_name, repo.description),
-                            row.1.rect(),
-                        );
-                        if row.1.clicked() {
-                            if let Some(path) = repo.local_path.clone() {
-                                app.files.open(&path);
-                                app.repos.remember(&repo.full_name);
-                            } else if app.repos.clone.is_none() {
-                                app.repos.confirm_clone =
-                                    Some((repo.full_name.clone(), repo.clone_url.clone()));
                             }
                         }
                     }
-                }
-            });
+                });
+            crate::widgets::boost_wheel_scroll(ui, &list_pane.1, 3.0);
 
             // The account, at the foot: the switchable identity this tool
             // exists for, where the reference design puts the user. The
@@ -1387,10 +1394,12 @@ fn render_account(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                 }
                 if item.clicked() {
                     app.repos.selected = Some(account.name.clone());
-                    if let Some(waker) = app.waker.clone() {
-                        repos_view::begin_refresh(&mut app.repos, app.path.as_deref(), waker);
-                    } else {
-                        repos_view::refresh(&mut app.repos, app.path.as_deref());
+                    if !app.repos.is_fresh(&account.name) {
+                        if let Some(waker) = app.waker.clone() {
+                            repos_view::begin_refresh(&mut app.repos, app.path.as_deref(), waker);
+                        } else {
+                            repos_view::refresh(&mut app.repos, app.path.as_deref());
+                        }
                     }
                 }
             }

@@ -96,14 +96,21 @@ pub struct ReposView {
     pub refreshing: bool,
     /// The running refresh's outcome arrives here; the waker wakes `update`.
     refresh_rx: Option<std::sync::mpsc::Receiver<RefreshOutcome>>,
+    /// Which account the running refresh was for (`None` = all accounts).
+    refresh_for: Option<Option<String>>,
+    /// Where the merged listing is saved when the refresh lands.
+    refresh_cache: Option<std::path::PathBuf>,
+    /// When each account's listing last came from the provider (in-memory
+    /// freshness: switching back within a couple of minutes reuses it
+    /// without another round of network requests).
+    refreshed_at: std::collections::HashMap<String, std::time::Instant>,
 }
 
-/// What a background refresh produced: fresh avatars, the listing (or its
-/// failure) and a cache-save error if any.
+/// What a background refresh produced: fresh avatars and the listing (or
+/// its failure).
 struct RefreshOutcome {
     avatars: Vec<(String, cpui::Bitmap)>,
     state: Result<ReposState, String>,
-    cache_error: Option<String>,
 }
 
 /// The visibility filter of the cards.
@@ -119,6 +126,15 @@ impl ReposView {
     /// A panel that has not listed anything yet.
     pub fn new() -> ReposView {
         ReposView::default()
+    }
+
+    /// Whether `account`'s listing was refreshed recently enough to reuse
+    /// without asking the provider again (switching accounts back and forth
+    /// should not wait on the network every time).
+    pub fn is_fresh(&self, account: &str) -> bool {
+        self.refreshed_at
+            .get(account)
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(120))
     }
 
     /// Remembers `repo` as recently opened: newest first, no duplicates,
@@ -499,6 +515,11 @@ pub fn begin_refresh(view: &mut ReposView, config_file: Option<&Path>, waker: cp
     let have_avatars: Vec<String> = view.avatars.keys().cloned().collect();
     let (sender, receiver) = std::sync::mpsc::channel();
     view.refresh_rx = Some(receiver);
+    view.refresh_for = Some(selected.clone());
+    view.refresh_cache = config_path
+        .as_deref()
+        .and_then(Path::parent)
+        .map(|dir| dir.join("repos.cache"));
     std::thread::spawn(move || {
         let runner = gitwho::sources::ProcessRunner::unshimmed();
         let mut avatars = Vec::new();
@@ -514,18 +535,7 @@ pub fn begin_refresh(view: &mut ReposView, config_file: Option<&Path>, waker: cp
             }
         }
         let state = run_listing(config_path.as_deref(), selected.as_deref(), local);
-        let cache_error = match (&state, &config_path) {
-            (Ok(state), Some(path)) => path
-                .parent()
-                .map(|dir| dir.join("repos.cache"))
-                .and_then(|cache| crate::repos_cache::save(&cache, state).err()),
-            _ => None,
-        };
-        let _ = sender.send(RefreshOutcome {
-            avatars,
-            state,
-            cache_error,
-        });
+        let _ = sender.send(RefreshOutcome { avatars, state });
         waker.wake();
     });
 }
@@ -543,24 +553,62 @@ pub fn poll_refresh(view: &mut ReposView) -> bool {
     };
     view.refresh_rx = None;
     view.refreshing = false;
+    let scope = view.refresh_for.take();
     for (name, avatar) in outcome.avatars {
         view.avatars.insert(name, avatar);
     }
     match outcome.state {
-        Ok(state) => {
-            if view
-                .selected
-                .as_ref()
-                .is_some_and(|name| !state.groups.iter().any(|g| &g.account == name))
-            {
-                view.selected = None;
+        Ok(fresh) => {
+            let full = matches!(scope, None | Some(None));
+            if full {
+                if view
+                    .selected
+                    .as_ref()
+                    .is_some_and(|name| !fresh.groups.iter().any(|g| &g.account == name))
+                {
+                    view.selected = None;
+                }
+                view.state = fresh;
+            } else if let Some(account) = scope.as_ref().and_then(|inner| inner.clone()) {
+                // Merge one account's fresh result into the cached listing:
+                // the other accounts' cached repositories stay (switching
+                // accounts previously overwrote the cache with one group).
+                if let Some(group) = fresh
+                    .groups
+                    .into_iter()
+                    .find(|group| group.account == account)
+                {
+                    view.state.failures.retain(|(name, _)| name != &account);
+                    match view
+                        .state
+                        .groups
+                        .iter_mut()
+                        .find(|group| group.account == account)
+                    {
+                        Some(existing) => *existing = group,
+                        None => view.state.groups.push(group),
+                    }
+                    view.state.listed = true;
+                }
+                for (name, message) in fresh.failures {
+                    view.state.failures.retain(|(seen, _)| seen != &name);
+                    view.state.failures.push((name, message));
+                }
             }
-            view.state = state;
-            if let Some(message) = outcome.cache_error {
-                view.error = Some(message);
+            if let Some(cache) = view.refresh_cache.take() {
+                if let Err(message) = crate::repos_cache::save(&cache, &view.state) {
+                    view.error = Some(message);
+                }
+            }
+            if let Some(Some(account)) = &scope {
+                view.refreshed_at
+                    .insert(account.clone(), std::time::Instant::now());
             }
         }
-        Err(message) => view.error = Some(message),
+        Err(message) => {
+            view.refresh_cache = None;
+            view.error = Some(message);
+        }
     }
     true
 }
@@ -1849,6 +1897,78 @@ mod async_refresh_tests {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             let _ = render(ui, &mut self.view, None, None);
         }
+    }
+
+    /// One account's refresh merges into the cached listing (the other
+    /// accounts' repositories stay) and marks the account fresh.
+    #[test]
+    fn a_selected_account_refresh_merges_into_the_cache() {
+        let mut view = ReposView::default();
+        let row = |name: &str| model::RepoRow {
+            full_name: name.to_string(),
+            private: false,
+            clone_url: String::new(),
+            ssh_url: String::new(),
+            html_url: String::new(),
+            updated_at: String::new(),
+            description: String::new(),
+            fork: false,
+            archived: false,
+            local_path: None,
+        };
+        view.state.groups = vec![
+            model::RepoGroup {
+                account: "One".to_string(),
+                provider: "github".to_string(),
+                repos: vec![row("one/cached")],
+            },
+            model::RepoGroup {
+                account: "Two".to_string(),
+                provider: "gitlab".to_string(),
+                repos: vec![row("two/old")],
+            },
+        ];
+        view.refreshing = true;
+        view.refresh_for = Some(Some("Two".to_string()));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        view.refresh_rx = Some(receiver);
+        sender
+            .send(RefreshOutcome {
+                avatars: Vec::new(),
+                state: Ok(ReposState {
+                    groups: vec![model::RepoGroup {
+                        account: "Two".to_string(),
+                        provider: "gitlab".to_string(),
+                        repos: vec![row("two/new")],
+                    }],
+                    failures: Vec::new(),
+                    listed: true,
+                }),
+            })
+            .expect("send");
+        assert!(poll_refresh(&mut view));
+        assert!(!view.refreshing);
+        assert_eq!(
+            view.state.groups.len(),
+            2,
+            "the other account's cache stays"
+        );
+        let one = view
+            .state
+            .groups
+            .iter()
+            .find(|group| group.account == "One")
+            .unwrap();
+        assert_eq!(one.repos[0].full_name, "one/cached");
+        let two = view
+            .state
+            .groups
+            .iter()
+            .find(|group| group.account == "Two")
+            .unwrap();
+        assert_eq!(two.repos[0].full_name, "two/new");
+        assert!(view.is_fresh("Two"), "the refreshed account is fresh");
+        assert!(!view.is_fresh("One"));
     }
 
     /// A refresh starts on a thread, the view is marked refreshing at once

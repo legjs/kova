@@ -24,7 +24,7 @@ const GUTTER_WIDTH: f32 = 44.0;
 /// The minimap column's width, in logical pixels.
 const MINIMAP_WIDTH: f32 = 72.0;
 /// The fold gutter's width (chevron column), in logical pixels.
-const FOLD_WIDTH: f32 = 16.0;
+const FOLD_WIDTH: f32 = 22.0;
 
 /// The gutter column's width for a font size: five monospaced digits
 /// (Menlo's advance is ~0.6em) plus 8px padding on each side.
@@ -1076,6 +1076,7 @@ fn render_history_diff(
                 }
             });
         });
+    crate::widgets::boost_wheel_scroll(ui, &response, 3.0);
     inspector.add(
         crate::i18n::t("历史差异区"),
         file.map(|f| f.path.clone()).unwrap_or(commit.short),
@@ -1433,17 +1434,18 @@ pub fn render(
                                                                         } else {
                                                                             IconName::ChevronDown
                                                                         };
+                                                                        let size = 14.0;
                                                                         let y = (line_height
-                                                                            - 10.0)
+                                                                            - size)
                                                                             / 2.0;
                                                                         p.icon(
                                                                             icon,
                                                                             cpui::Rect::new(
-                                                                                (FOLD_WIDTH - 10.0)
+                                                                                (FOLD_WIDTH - size)
                                                                                     / 2.0,
                                                                                 y,
-                                                                                10.0,
-                                                                                10.0,
+                                                                                size,
+                                                                                size,
                                                                             ),
                                                                             dark_ink,
                                                                         );
@@ -1519,6 +1521,7 @@ pub fn render(
                                     file_name.clone(),
                                     pane.1.rect(),
                                 );
+                                crate::widgets::boost_wheel_scroll(ui, &pane.1, 3.0);
                                 if let Some(row) = pending_scroll {
                                     let position = display_indices
                                         .iter()

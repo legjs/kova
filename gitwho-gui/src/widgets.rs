@@ -202,3 +202,24 @@ pub fn cell(ui: &mut Ui<'_>, text: impl std::fmt::Display) {
 pub fn mono_cell(ui: &mut Ui<'_>, text: impl std::fmt::Display) {
     ui.text(text).text_size(11.5).mono();
 }
+
+/// Speeds up discrete mouse-wheel scrolling over `area` (trackpad pixel
+/// scrolling is already 1:1 and is left alone): one notch of a mouse wheel
+/// moves only the system's pixels-per-line, which over 24px code rows is a
+/// third of a line and feels stuck. `factor` is the multiplier; it is
+/// applied on top of the framework's own scroll for this frame.
+pub fn boost_wheel_scroll(ui: &mut cpui::Ui<'_>, area: &cpui::Response, factor: f32) {
+    let input = ui.input();
+    if !input.scroll_notches || input.scroll == 0.0 || factor <= 1.0 {
+        return;
+    }
+    let Some((x, y)) = input.pointer else {
+        return;
+    };
+    let rect = area.rect();
+    if x < rect.x || x > rect.x + rect.w || y < rect.y || y > rect.y + rect.h {
+        return;
+    }
+    let current = ui.scroll_offset(area);
+    ui.set_scroll_offset(area, current + input.scroll * (factor - 1.0));
+}
