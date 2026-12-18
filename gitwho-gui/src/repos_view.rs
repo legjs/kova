@@ -423,6 +423,14 @@ pub fn ordered_filtered(view: &ReposView, config_file: Option<&Path>) -> Vec<mod
         .state
         .groups
         .iter()
+        // The chosen account's repositories only: switching accounts must
+        // not keep showing another account's list (None means all accounts,
+        // as the panel's own account pills define it).
+        .filter(|group| {
+            view.selected
+                .as_ref()
+                .is_none_or(|selected| &group.account == selected)
+        })
         .flat_map(|group| group.repos.iter())
         .filter(|repo| match view.filter {
             RepoFilter::All => true,
@@ -1910,6 +1918,45 @@ mod async_refresh_tests {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             let _ = render(ui, &mut self.view, None, None);
         }
+    }
+
+    #[test]
+    fn the_selected_account_hides_other_accounts_repositories() {
+        let mut view = ReposView::default();
+        let row = |name: &str| model::RepoRow {
+            full_name: name.to_string(),
+            private: false,
+            clone_url: String::new(),
+            ssh_url: String::new(),
+            html_url: String::new(),
+            updated_at: String::new(),
+            description: String::new(),
+            fork: false,
+            archived: false,
+            local_path: None,
+        };
+        view.state.groups = vec![
+            model::RepoGroup {
+                account: "One".to_string(),
+                provider: "github".to_string(),
+                repos: vec![row("one/a")],
+            },
+            model::RepoGroup {
+                account: "Two".to_string(),
+                provider: "gitlab".to_string(),
+                repos: vec![row("two/b")],
+            },
+        ];
+        view.selected = Some("Two".to_string());
+        let shown = ordered_filtered(&view, None);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].full_name, "two/b");
+        view.selected = None;
+        assert_eq!(
+            ordered_filtered(&view, None).len(),
+            2,
+            "None is all accounts"
+        );
     }
 
     /// The cloned filter keeps only repositories present on disk, and the
