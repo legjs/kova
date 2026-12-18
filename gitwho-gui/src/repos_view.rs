@@ -1011,6 +1011,9 @@ fn render_repo(
         .as_ref()
         .is_some_and(|(name, _)| *name == repo.full_name)
     {
+        if !ui.is_dialog_open("confirm-clone") {
+            ui.open_dialog("confirm-clone");
+        }
         let dialog = ui
             .alert_dialog(
                 "confirm-clone",
@@ -1028,10 +1031,46 @@ fn render_repo(
             view.confirm_clone = None;
             let key = ("clone", repo.full_name.clone());
             ui.show_file_dialog(key, cpui::FileDialog::open_folder());
+        } else if !ui.is_dialog_open("confirm-clone") {
+            view.confirm_clone = None;
+        }
+        let key = ("clone", repo.full_name.clone());
+        if let Some(cpui::FileDialogOutcome::Chosen(paths)) = ui.file_dialog_outcome(key) {
+            if let Some(dir) = paths.first() {
+                let account = view
+                    .shown(&view.state.groups)
+                    .map(|group| group.account.clone())
+                    .unwrap_or_default();
+                let repo_row = repo.clone();
+                let dir = dir.clone();
+                let config = config_file.map(Path::to_path_buf);
+                let account_for_clone = account;
+                spawn_clone(
+                    view,
+                    config.as_deref(),
+                    waker,
+                    &account_for_clone,
+                    &repo_row,
+                    dir,
+                );
+            }
         }
     }
 
     opened
+}
+
+/// Starts cloning `repo` into `dir` in the background (the app's sidebar
+/// uses this after its folder picker returned a directory).
+pub fn start_clone(
+    view: &mut ReposView,
+    config_file: Option<&Path>,
+    waker: Option<&cpui::Waker>,
+    account: &str,
+    repo: &model::RepoRow,
+    dir: std::path::PathBuf,
+) {
+    spawn_clone(view, config_file, waker, account, repo, dir);
 }
 
 /// Starts cloning `repo` into `dir`, in the background.

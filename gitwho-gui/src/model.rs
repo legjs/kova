@@ -1121,7 +1121,10 @@ pub fn list_repos_with_local(
     for account in &config.accounts {
         if account.provider == gitwho::provider::Provider::Gitlab {
             match list_gitlab_group(account, runner) {
-                Ok(group) => state.groups.push(group),
+                Ok(mut group) => {
+                    gitwho::repos::mark_repos(&mut group.repos, local);
+                    state.groups.push(group);
+                }
                 Err(error) => state.failures.push((account.name.clone(), error)),
             }
             continue;
@@ -1150,7 +1153,19 @@ pub fn list_repos_with_local(
 /// The scan is the library's, so the panel and the command cannot disagree
 /// about what counts as a local repository.
 pub fn scan_local(config: &Config) -> Vec<gitwho::local::LocalRepo> {
-    let roots = gitwho::local::roots_for(config);
+    let mut roots = gitwho::local::roots_for(config);
+    // Common workspace folders are scanned too: a clone made in
+    // ~/workspace (or ~/Projects, ~/src …) is a local clone even when no
+    // account lists that directory in `paths`.
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = std::path::PathBuf::from(home);
+        for name in ["workspace", "Projects", "projects", "src", "code", "repos"] {
+            let root = home.join(name);
+            if root.is_dir() && !roots.iter().any(|(_, existing)| existing == &root) {
+                roots.push((String::new(), root));
+            }
+        }
+    }
     gitwho::local::scan(
         &roots,
         &gitwho::local::Limits::default(),
@@ -1173,7 +1188,9 @@ pub fn list_repos_for(
     })?;
 
     if account.provider == gitwho::provider::Provider::Gitlab {
-        return list_gitlab_group(account, runner);
+        let mut group = list_gitlab_group(account, runner)?;
+        gitwho::repos::mark_repos(&mut group.repos, local);
+        return Ok(group);
     }
     gitwho::repos::list(account, runner)
         .map(|mut listed| {

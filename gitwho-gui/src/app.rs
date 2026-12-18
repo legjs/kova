@@ -66,6 +66,8 @@ pub struct GitwhoApp {
     accounts_dialog: crate::accounts_dialog::AccountsDialog,
     /// A background credential probe's outcome: its key and result.
     accounts_cred_rx: Option<std::sync::mpsc::Receiver<CredentialProbe>>,
+    /// A clone waiting for the folder picker's answer: (repo full name, clone url).
+    clone_pick: Option<(String, String)>,
     /// A saved account's background usability check.
     accounts_check_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     /// A GitLab connection's outcome: scheme, host and the user (or error).
@@ -144,6 +146,7 @@ impl Default for GitwhoApp {
             inspector: crate::inspector::Inspector::new(),
             accounts_dialog: crate::accounts_dialog::AccountsDialog::new(None),
             accounts_cred_rx: None,
+            clone_pick: None,
             accounts_check_rx: None,
             gitlab_connect_rx: None,
             gitlab_discovery_rx: None,
@@ -172,6 +175,7 @@ impl GitwhoApp {
             inspector: crate::inspector::Inspector::new(),
             accounts_dialog: crate::accounts_dialog::AccountsDialog::new(path.as_deref()),
             accounts_cred_rx: None,
+            clone_pick: None,
             accounts_check_rx: None,
             gitlab_connect_rx: None,
             gitlab_discovery_rx: None,
@@ -610,6 +614,66 @@ impl App for GitwhoApp {
                 render_main(ui, self);
             });
         });
+        // Clone confirmation and folder pick: the alert dialog needs an
+        // explicit open; the picked folder starts the background clone
+        // through the same worker the cards use.
+        if let Some((name, url)) = self.repos.confirm_clone.clone() {
+            if !ui.is_dialog_open("confirm-clone") {
+                ui.open_dialog("confirm-clone");
+            }
+            let dialog = ui
+                .alert_dialog(
+                    "confirm-clone",
+                    crate::i18n::fill(crate::i18n::t("克隆 {}？"), &[crate::i18n::arg(&name)]),
+                )
+                .description(crate::i18n::t(
+                    "选择存放位置后开始克隆；token 按需读取，不写入配置。",
+                ))
+                .confirm(crate::i18n::t("选择位置并克隆"))
+                .cancel(crate::i18n::t("取消"));
+            if dialog.confirmed() {
+                self.repos.confirm_clone = None;
+                self.clone_pick = Some((name.clone(), url));
+                ui.show_file_dialog(("clone", name), cpui::FileDialog::open_folder());
+            } else if !ui.is_dialog_open("confirm-clone") {
+                // Cancelled or dismissed with Escape.
+                self.repos.confirm_clone = None;
+            }
+        }
+        if let Some((name, _url)) = self.clone_pick.clone() {
+            let key = ("clone", name.clone());
+            if let Some(outcome) = ui.file_dialog_outcome(key) {
+                let chosen = match outcome {
+                    cpui::FileDialogOutcome::Chosen(paths) => paths.first().cloned(),
+                    _ => None,
+                };
+                self.clone_pick = None;
+                if let Some(dir) = chosen {
+                    let found = self.repos.state.groups.iter().find_map(|group| {
+                        group
+                            .repos
+                            .iter()
+                            .find(|repo| repo.full_name == name)
+                            .map(|repo| (group.account.clone(), repo.clone()))
+                    });
+                    if let Some((account, repo)) = found {
+                        repos_view::start_clone(
+                            &mut self.repos,
+                            self.path.as_deref(),
+                            self.waker.as_ref(),
+                            &account,
+                            &repo,
+                            dir,
+                        );
+                    } else {
+                        self.repos.error = Some(crate::i18n::fill(
+                            crate::i18n::t("仓库 {} 不在当前列表里"),
+                            &[crate::i18n::arg(&name)],
+                        ));
+                    }
+                }
+            }
+        }
         crate::accounts_dialog::show(ui, &mut self.accounts_dialog, self.path.as_deref());
         crate::settings_dialog::show(ui, &mut self.settings_dialog);
         if let Some(new) = self.settings_dialog.take_changed() {
@@ -1172,6 +1236,19 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                                     // green, the same mark the cards used.
                                     if local {
                                         ui.icon(IconName::Check).text_color(theme.success);
+                                    } else if let Some(job) = app.repos.clone.as_ref() {
+                                        // A clone is running: show its
+                                        // progress on its row (or that this
+                                        // row waits for the current one).
+                                        let text = if job.repo == repo.full_name {
+                                            crate::i18n::fill(
+                                                crate::i18n::t("克隆中 · {}"),
+                                                &[crate::i18n::arg(&job.progress)],
+                                            )
+                                        } else {
+                                            crate::i18n::t("等待克隆").to_string()
+                                        };
+                                        ui.text(text).muted().text_size(11.0).truncate();
                                     } else {
                                         // The clone button, always there --
                                         // not on hover only, because a
@@ -1225,26 +1302,6 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                     }
                 }
             });
-
-            // The clone confirmation, shared by every row: one at a time,
-            // named by the repository the click was on.
-            if let Some((name, _)) = app.repos.confirm_clone.clone() {
-                let dialog = ui
-                    .alert_dialog(
-                        "confirm-clone",
-                        crate::i18n::fill(crate::i18n::t("克隆 {}？"), &[crate::i18n::arg(&name)]),
-                    )
-                    .description(crate::i18n::t(
-                        "选择存放位置后开始克隆；token 按需读取，不写入配置。",
-                    ))
-                    .confirm(crate::i18n::t("选择位置并克隆"))
-                    .cancel(crate::i18n::t("取消"));
-                if dialog.confirmed() {
-                    app.repos.confirm_clone = None;
-                    let key = ("clone", name);
-                    ui.show_file_dialog(key, cpui::FileDialog::open_folder());
-                }
-            }
 
             // The account, at the foot: the switchable identity this tool
             // exists for, where the reference design puts the user. The
@@ -1831,6 +1888,36 @@ mod tests {
                 .any(|row| row.name == "LocalGitLab"),
             "the sidebar's account list must show the new account"
         );
+    }
+
+    /// Clicking clone/asking to clone opens the confirmation alert (the
+    /// dialog needs an explicit open, otherwise clicks looked dead).
+    #[test]
+    fn the_clone_confirm_dialog_is_shown_when_requested() {
+        let (_dir, path) = two_accounts();
+        let mut ctx = Context::new(theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        app.repos.confirm_clone = Some((
+            "acme/one".to_string(),
+            "https://github.com/acme/one.git".to_string(),
+        ));
+        // A dialog opened this pass is drawn from the next one.
+        ctx.frame(&mut target, &mut app);
+        ctx.frame(&mut target, &mut app);
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().or_else(|| node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        for expected in ["克隆 acme/one？", "选择位置并克隆", "取消"] {
+            assert!(
+                text.contains(expected),
+                "the clone confirmation must be on screen ({expected}): {text}"
+            );
+        }
     }
 
     /// A refresh shows a visible loading line in the repositories sidebar
