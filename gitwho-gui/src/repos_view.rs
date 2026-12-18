@@ -120,6 +120,8 @@ pub enum RepoFilter {
     All,
     Private,
     Public,
+    /// Only repositories already cloned on this machine.
+    Cloned,
 }
 
 impl ReposView {
@@ -341,6 +343,7 @@ fn render_toolbar(
                 group.item(RepoFilter::All, crate::i18n::t("全部"));
                 group.item(RepoFilter::Private, crate::i18n::t("私有"));
                 group.item(RepoFilter::Public, crate::i18n::t("公开"));
+                group.item(RepoFilter::Cloned, crate::i18n::t("已克隆"));
             });
             view.filter = filter;
 
@@ -425,6 +428,7 @@ pub fn ordered_filtered(view: &ReposView, config_file: Option<&Path>) -> Vec<mod
             RepoFilter::All => true,
             RepoFilter::Private => repo.private,
             RepoFilter::Public => !repo.private,
+            RepoFilter::Cloned => repo.local_path.is_some(),
         })
         .filter(|repo| {
             view.search.is_empty()
@@ -445,8 +449,12 @@ pub fn ordered_filtered(view: &ReposView, config_file: Option<&Path>) -> Vec<mod
                 .as_deref()
                 .is_some_and(|login| model::repo_owner(&repo.full_name) == login)
         };
-        own(b)
-            .cmp(&own(a))
+        // Cloned repositories first (the ones that can be opened right
+        // away), then the account's own, then most recently updated.
+        b.local_path
+            .is_some()
+            .cmp(&a.local_path.is_some())
+            .then_with(|| own(b).cmp(&own(a)))
             .then_with(|| b.updated_at.cmp(&a.updated_at))
     });
     repos
@@ -731,6 +739,7 @@ fn render_repositories(
             RepoFilter::All => true,
             RepoFilter::Private => repo.private,
             RepoFilter::Public => !repo.private,
+            RepoFilter::Cloned => repo.local_path.is_some(),
         })
         .filter(|repo| {
             view.search.is_empty()
@@ -751,8 +760,12 @@ fn render_repositories(
                 .as_deref()
                 .is_some_and(|login| model::repo_owner(&repo.full_name) == login)
         };
-        own(b)
-            .cmp(&own(a))
+        // Cloned repositories first (the ones that can be opened right
+        // away), then the account's own, then most recently updated.
+        b.local_path
+            .is_some()
+            .cmp(&a.local_path.is_some())
+            .then_with(|| own(b).cmp(&own(a)))
             .then_with(|| b.updated_at.cmp(&a.updated_at))
     });
 
@@ -1897,6 +1910,42 @@ mod async_refresh_tests {
         fn ui(&mut self, ui: &mut Ui<'_>) {
             let _ = render(ui, &mut self.view, None, None);
         }
+    }
+
+    /// The cloned filter keeps only repositories present on disk, and the
+    /// shared ordering puts cloned ones first.
+    #[test]
+    fn cloned_repos_filter_and_sort_first() {
+        let mut view = ReposView::default();
+        let row = |name: &str, local: bool| model::RepoRow {
+            full_name: name.to_string(),
+            private: false,
+            clone_url: String::new(),
+            ssh_url: String::new(),
+            html_url: String::new(),
+            updated_at: "2026-12-01T00:00:00Z".to_string(),
+            description: String::new(),
+            fork: false,
+            archived: false,
+            local_path: local.then(|| std::path::PathBuf::from("/tmp/clone")),
+        };
+        view.state.groups = vec![model::RepoGroup {
+            account: "One".to_string(),
+            provider: "github".to_string(),
+            repos: vec![row("one/remote", false), row("one/local", true)],
+        }];
+        view.selected = Some("One".to_string());
+        let all = ordered_filtered(&view, None);
+        assert_eq!(
+            all[0].full_name, "one/local",
+            "cloned repositories sort first"
+        );
+        assert_eq!(all[1].full_name, "one/remote");
+
+        view.filter = RepoFilter::Cloned;
+        let cloned = ordered_filtered(&view, None);
+        assert_eq!(cloned.len(), 1);
+        assert_eq!(cloned[0].full_name, "one/local");
     }
 
     /// One account's refresh merges into the cached listing (the other

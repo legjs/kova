@@ -197,6 +197,9 @@ pub struct FilesView {
     new_file_in: Option<PathBuf>,
     /// The new file's name, as typed.
     new_file_name: String,
+    /// Active tab changed: scroll the tab strip so it is visible on this
+    /// frame (consumed where the tabs are drawn).
+    pending_tab_scroll: Option<usize>,
     /// The repository's git status, as `git status --porcelain` answered:
     /// each changed path and its two-letter state. Read once when the
     /// repository opens -- a tree that re-ran git every frame would be a
@@ -297,6 +300,7 @@ impl FilesView {
         // Already open: just bring its tab forward.
         if let Some(index) = self.tabs.iter().position(|tab| tab.path == path) {
             self.active = Some(index);
+            self.pending_tab_scroll = Some(index);
             return;
         }
         self.tabs.push(OpenTab {
@@ -305,6 +309,7 @@ impl FilesView {
             content: files::read_file(path),
         });
         self.active = Some(self.tabs.len() - 1);
+        self.pending_tab_scroll = self.active;
         self.reveal_in_tree(path);
     }
 
@@ -346,6 +351,7 @@ impl FilesView {
                 self.active = Some(active - 1);
             }
         }
+        self.pending_tab_scroll = self.active;
     }
 }
 
@@ -1153,7 +1159,7 @@ pub fn render(
                     render_history_diff(ui, view, inspector, editor);
                 } else {
                     if !view.tabs.is_empty() {
-                        ui.row().w_fill().gap(2).children(|ui| {
+                        ui.row().w_fill().gap(2).items_center().children(|ui| {
                             let tabs: Vec<(usize, String, bool)> = view
                                 .tabs
                                 .iter()
@@ -1163,77 +1169,114 @@ pub fn render(
                                 })
                                 .collect();
                             let mut closed_this_frame = false;
-                            for (index, name, active) in tabs {
-                                // winc's tabs: the active tab wears the
-                                // editor's own paper with normal text, the
-                                // inactive ones are muted on the strip. A
-                                // flat selected-blue block read nothing
-                                // like it.
-                                let paper = crate::highlight::background(theme.is_dark());
-                                let ground = if active {
-                                    paper
-                                } else {
-                                    cpui::Color::hex(0).alpha(0.0)
-                                };
-                                let tab = ui
-                                    .row()
-                                    .gap(6)
-                                    .items_center()
-                                    .px(8)
-                                    .py(4)
-                                    .rounded(theme.radius)
-                                    .bg(ground)
-                                    .hover(|s| {
-                                        if active {
-                                            s
-                                        } else {
-                                            s.bg(crate::theme::hover_row(theme.is_dark()))
-                                        }
-                                    })
-                                    .children_with_response(|ui| {
-                                        crate::material_icons::paint_icon(
-                                            ui,
-                                            crate::file_icons::material_for(&name),
-                                            14.0,
-                                            crate::file_icons::color_for(&name),
-                                        );
-                                        if active {
-                                            ui.text(name.clone()).text_sm();
-                                        } else {
-                                            ui.text(name.clone()).text_sm().muted();
-                                        }
-                                        if active
-                                            && ui
-                                                .button(crate::i18n::fill(
-                                                    crate::i18n::t("关闭 {}"),
-                                                    &[crate::i18n::arg(&name)],
-                                                ))
-                                                .icon(IconName::Close)
-                                                .icon_only()
-                                                .ghost()
-                                                .small()
-                                                .tooltip(crate::i18n::t("关闭"))
-                                                .clicked()
-                                        {
-                                            view.close_tab(index);
-                                            closed_this_frame = true;
+                            let mut tab_rects: Vec<(f32, f32)> = Vec::new();
+                            let (_, scroller) = ui
+                                .scroll()
+                                .both_axes()
+                                .w_fill()
+                                .h(36.0)
+                                .scrollbar(cpui::Scrollbar::Auto)
+                                .children_with_response(|ui| {
+                                    ui.row().w_fill().gap(2).items_center().children(|ui| {
+                                        for (index, name, active) in tabs {
+                                            // winc's tabs: the active tab wears the
+                                            // editor's own paper with normal text, the
+                                            // inactive ones are muted on the strip. A
+                                            // flat selected-blue block read nothing
+                                            // like it.
+                                            let paper =
+                                                crate::highlight::background(theme.is_dark());
+                                            let ground = if active {
+                                                paper
+                                            } else {
+                                                cpui::Color::hex(0).alpha(0.0)
+                                            };
+                                            let tab = ui
+                                                .row()
+                                                .gap(6)
+                                                .items_center()
+                                                .px(8)
+                                                .py(4)
+                                                .rounded(theme.radius)
+                                                .bg(ground)
+                                                .hover(|s| {
+                                                    if active {
+                                                        s
+                                                    } else {
+                                                        s.bg(crate::theme::hover_row(
+                                                            theme.is_dark(),
+                                                        ))
+                                                    }
+                                                })
+                                                .children_with_response(|ui| {
+                                                    crate::material_icons::paint_icon(
+                                                        ui,
+                                                        crate::file_icons::material_for(&name),
+                                                        14.0,
+                                                        crate::file_icons::color_for(&name),
+                                                    );
+                                                    if active {
+                                                        ui.text(name.clone()).text_sm();
+                                                    } else {
+                                                        ui.text(name.clone()).text_sm().muted();
+                                                    }
+                                                    if active
+                                                        && ui
+                                                            .button(crate::i18n::fill(
+                                                                crate::i18n::t("关闭 {}"),
+                                                                &[crate::i18n::arg(&name)],
+                                                            ))
+                                                            .icon(IconName::Close)
+                                                            .icon_only()
+                                                            .ghost()
+                                                            .small()
+                                                            .tooltip(crate::i18n::t("关闭"))
+                                                            .clicked()
+                                                    {
+                                                        view.close_tab(index);
+                                                        closed_this_frame = true;
+                                                    }
+                                                });
+                                            tab_rects.push((
+                                                tab.1.rect().x,
+                                                tab.1.rect().x + tab.1.rect().w,
+                                            ));
+                                            inspector.add(
+                                                crate::i18n::t("标签页"),
+                                                name.clone(),
+                                                tab.1.rect(),
+                                            );
+                                            // A click that closed a tab must not also select
+                                            // its (now shifted) index -- close_tab already
+                                            // picked the neighbour (R8).
+                                            if !closed_this_frame
+                                                && tab.1.clicked()
+                                                && view.active != Some(index)
+                                            {
+                                                view.active = Some(index);
+                                                view.pending_tab_scroll = Some(index);
+                                            }
                                         }
                                     });
-                                inspector.add(crate::i18n::t("标签页"), name.clone(), tab.1.rect());
-                                // A click that closed a tab must not also select
-                                // its (now shifted) index -- close_tab already
-                                // picked the neighbour (R8).
-                                if !closed_this_frame
-                                    && tab.1.clicked()
-                                    && view.active != Some(index)
-                                {
-                                    view.active = Some(index);
+                                });
+                            if let Some(target) = view.pending_tab_scroll.take() {
+                                if let Some((x0, x1)) = tab_rects.get(target).copied() {
+                                    let bounds = scroller.rect();
+                                    let current = ui.scroll_offset_x(&scroller);
+                                    let mut delta = 0.0_f32;
+                                    if x0 < bounds.x {
+                                        delta = x0 - bounds.x - 4.0;
+                                    } else if x1 > bounds.x + bounds.w {
+                                        delta = x1 - (bounds.x + bounds.w) + 4.0;
+                                    }
+                                    if delta != 0.0 {
+                                        ui.set_scroll_offset_x(
+                                            &scroller,
+                                            (current + delta).max(0.0),
+                                        );
+                                    }
                                 }
                             }
-                            // The right end keeps only the truncation
-                            // warning: line counts and the per-file find
-                            // box are gone (searching lives in the Search
-                            // panel).
                             if matches!(
                                 view.active_tab().map(|tab| &tab.content),
                                 Some(FileContent::Text {
@@ -1241,9 +1284,8 @@ pub fn render(
                                     ..
                                 })
                             ) {
-                                ui.spacer();
                                 ui.badge(crate::i18n::t("已截断")).tone(cpui::Tone::Warning);
-                                ui.column().w(16.0);
+                                ui.column().w(8.0);
                             }
                         });
                     }
@@ -1395,6 +1437,7 @@ pub fn render(
                                     .children_with_response(|ui| {
                                         ui.row()
                                             .w(FOLD_WIDTH + gutter_width + content_width)
+                                            .py(8)
                                             .items_start()
                                             .children(|ui| {
                                                 // The fold gutter: a chevron
@@ -2843,6 +2886,43 @@ mod folding_tests {
         let ranges = fold_ranges(&lines);
         assert!(ranges.contains(&(0, 4)), "{ranges:?}");
         assert!(ranges.contains(&(2, 3)), "{ranges:?}");
+    }
+
+    /// Many open tabs in a narrow pane: the tab strip scrolls the active
+    /// tab into view instead of letting it fall off the edge.
+    #[test]
+    fn opening_many_tabs_scrolls_the_active_one_into_view() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for index in 0..10 {
+            std::fs::write(
+                dir.path().join(format!("very-long-file-name-{index}.txt")),
+                format!("line {index}\n"),
+            )
+            .expect("write");
+        }
+        let mut view = FilesView::new();
+        view.open(dir.path());
+        for index in 0..10 {
+            view.open_file_for_test(&dir.path().join(format!("very-long-file-name-{index}.txt")));
+        }
+        assert_eq!(view.active, Some(9));
+        assert_eq!(view.pending_tab_scroll, Some(9));
+        let mut ctx = cpui::Context::new(cpui::Theme::light());
+        let mut target = cpui::Offscreen::new(700.0, 500.0, 1.0).expect("offscreen");
+        let mut app = super::tests::Host {
+            view,
+            inspector: crate::inspector::Inspector::new(),
+        };
+        ctx.frame(&mut target, &mut app);
+        assert!(
+            app.view.pending_tab_scroll.is_none(),
+            "the scroll request is consumed"
+        );
+        let has_close = ctx.accessibility().nodes.iter().any(|(_, node)| {
+            node.label()
+                .is_some_and(|label| label.contains("very-long-file-name-9"))
+        });
+        assert!(has_close, "the active tab is on screen after scrolling");
     }
 
     /// Clicking a fold chevron hides the block's inner lines and clicking

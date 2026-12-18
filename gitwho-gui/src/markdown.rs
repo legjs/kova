@@ -65,6 +65,8 @@ pub fn render(
         .scroll()
         .w_fill()
         .h_fill()
+        .px(10)
+        .py(12)
         .gap(10)
         .children_with_response(|ui| {
             for block in blocks {

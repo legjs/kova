@@ -1134,6 +1134,7 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                         group.item(repos_view::RepoFilter::All, crate::i18n::t("全部"));
                         group.item(repos_view::RepoFilter::Private, crate::i18n::t("仅私有"));
                         group.item(repos_view::RepoFilter::Public, crate::i18n::t("仅公开"));
+                        group.item(repos_view::RepoFilter::Cloned, crate::i18n::t("已克隆"));
                     });
             });
             app.inspector.add(
@@ -1226,9 +1227,9 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                             let row = ui
                                 .column()
                                 .w_fill()
-                                .gap(1)
-                                .px(6)
-                                .py(6)
+                                .gap(2)
+                                .px(8)
+                                .py(8)
                                 .rounded(theme.radius)
                                 .bg(ground)
                                 .hover(|s| s.bg(theme::hover_row(theme.is_dark())))
@@ -1236,7 +1237,10 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                                     ui.row().w_fill().gap(8).items_center().children(|ui| {
                                         ui.icon(IconName::FileGit)
                                             .text_color(theme.muted_foreground);
-                                        ui.text(repo.full_name.clone()).text_sm().truncate();
+                                        ui.text(repo.full_name.clone())
+                                            .text_size(14.0)
+                                            .font_medium()
+                                            .truncate();
                                         ui.spacer();
                                         // The local mark: a check in the
                                         // green, the same mark the cards used.
@@ -1287,7 +1291,7 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                                     if !repo.description.is_empty() {
                                         ui.text(repo.description.clone())
                                             .muted()
-                                            .text_size(11.0)
+                                            .text_size(12.0)
                                             .truncate();
                                     }
                                 });
