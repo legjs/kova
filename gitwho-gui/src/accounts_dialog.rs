@@ -45,8 +45,8 @@ pub struct AccountsDialog {
     /// Whether a new GitLab account has been connected (token verified and
     /// login/email fetched): identity fields show after that.
     pub gitlab_connected: bool,
-    /// A GitLab connection request: (scheme, host, token).
-    pending_gitlab_connect: Option<(String, String, String)>,
+    /// A GitLab connection request: (scheme, host, login hint, token).
+    pending_gitlab_connect: Option<(String, String, String, String)>,
     /// Whether the one-time keychain server discovery ran.
     gitlab_discovery_started: bool,
     /// The (provider, url, login) the last status was checked for.
@@ -389,15 +389,26 @@ impl AccountsDialog {
             return;
         };
         if self.http_secret.trim().is_empty() {
-            self.http_notice = Some(crate::i18n::t("请填写 GitLab Access Token").to_string());
+            self.http_notice =
+                Some(crate::i18n::t("请填写 GitLab Access Token 或密码").to_string());
             self.http_notice_ok = false;
             return;
         }
-        self.pending_gitlab_connect = Some((scheme, host, self.http_secret.trim().to_string()));
+        let login_hint = if self.http_user.trim().is_empty() {
+            self.credential_form().2
+        } else {
+            self.http_user.trim().to_string()
+        };
+        self.pending_gitlab_connect = Some((
+            scheme,
+            host,
+            login_hint,
+            self.http_secret.trim().to_string(),
+        ));
     }
 
     /// Takes the pending GitLab connection request.
-    pub fn take_gitlab_connect(&mut self) -> Option<(String, String, String)> {
+    pub fn take_gitlab_connect(&mut self) -> Option<(String, String, String, String)> {
         self.pending_gitlab_connect.take()
     }
 
@@ -899,6 +910,21 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                                 ui.text(notice.clone()).text_size(11.0).text_color(color);
                             }
                             if auth_provider == "gitlab" {
+                                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                    ui.text(crate::i18n::t("用户名"))
+                                        .muted()
+                                        .text_sm()
+                                        .w(80.0);
+                                    let placeholder = if dialog.http_user.is_empty() {
+                                        crate::i18n::t("用户名").to_string()
+                                    } else {
+                                        dialog.http_user.clone()
+                                    };
+                                    ui.text_input(&mut dialog.http_user)
+                                        .placeholder(placeholder)
+                                        .small()
+                                        .w_fill();
+                                });
                                 ui.text(crate::i18n::t("GitLab Access Token（scope api）"))
                                     .muted()
                                     .text_sm();
@@ -918,9 +944,11 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                                     }
                                 });
                                 if !dialog.gitlab_connected {
-                                    ui.text(crate::i18n::t("连接后将自动填写登录名和邮箱"))
-                                        .muted()
-                                        .text_size(11.0);
+                                    ui.text(crate::i18n::t(
+                                        "可填 Access Token（推荐）或账号密码（未启用两步验证时）；连接后自动填写登录名和邮箱",
+                                    ))
+                                    .muted()
+                                    .text_size(11.0);
                                 }
                                 if let Some(notice) = &dialog.http_notice {
                                     let color = if dialog.http_notice_ok {
@@ -1612,7 +1640,7 @@ mod auth_tests {
         dialog.draft.url = "http://192.168.13.168".to_string();
         dialog.http_secret = "glpat-secret".to_string();
         dialog.request_gitlab_connect();
-        let (scheme, host, token) = dialog.take_gitlab_connect().expect("connect request");
+        let (scheme, host, _login, token) = dialog.take_gitlab_connect().expect("connect request");
         assert_eq!(scheme, "http");
         assert_eq!(host, "192.168.13.168");
         assert_eq!(token, "glpat-secret");
@@ -1648,7 +1676,7 @@ mod auth_tests {
         dialog.draft.url = "http://192.168.13.168".to_string();
         dialog.http_secret = "bad".to_string();
         dialog.request_gitlab_connect();
-        let (scheme, host, _) = dialog.take_gitlab_connect().unwrap();
+        let (scheme, host, _login, _token) = dialog.take_gitlab_connect().unwrap();
         dialog.apply_gitlab_connect(&scheme, &host, Err("401 Unauthorized".to_string()));
         assert!(!dialog.gitlab_connected);
         assert!(!dialog.http_notice_ok);

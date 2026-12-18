@@ -411,13 +411,13 @@ impl App for GitwhoApp {
                         .apply_gitlab_connect(&scheme, &host, result);
                 }
             }
-            if let Some((scheme, host, token)) = self.accounts_dialog.take_gitlab_connect() {
+            if let Some((scheme, host, login, token)) = self.accounts_dialog.take_gitlab_connect() {
                 let (sender, receiver) = std::sync::mpsc::channel();
                 self.gitlab_connect_rx = Some(receiver);
                 let waker = app.waker();
                 std::thread::spawn(move || {
-                    let result =
-                        crate::credentials::gitlab_user(&scheme, &host, &token).and_then(|user| {
+                    let result = crate::credentials::gitlab_user(&scheme, &host, &login, &token)
+                        .and_then(|user| {
                             crate::credentials::apply_keychain(
                                 &crate::credentials::CredentialAction::Store {
                                     scheme: scheme.clone(),

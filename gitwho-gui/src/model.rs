@@ -973,6 +973,39 @@ fn keychain_secret(
     .or_else(|| request(&format!("protocol={scheme}\nhost={host}\n\n")))
 }
 
+/// Exchanges a username + password for an OAuth access token
+/// (`POST /oauth/token`, resource-owner flow). This is what lets a machine
+/// that already clones/pushes with the account's password list
+/// repositories without a separate Personal Access Token.
+fn gitlab_oauth_token(
+    client: &reqwest::blocking::Client,
+    base: &str,
+    username: &str,
+    secret: &str,
+) -> Option<String> {
+    if username.is_empty() {
+        return None;
+    }
+    let response = client
+        .post(format!("{base}/oauth/token"))
+        .form(&[
+            ("grant_type", "password"),
+            ("username", username),
+            ("password", secret),
+        ])
+        .send()
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let body = response.text().ok()?;
+    serde_json::from_str::<serde_json::Value>(&body)
+        .ok()?
+        .get("access_token")?
+        .as_str()
+        .map(str::to_string)
+}
+
 /// A GitLab account's repositories, through the REST API (there is no
 /// `glab` here): the HTTP credential saved in the keychain is the
 /// Personal Access Token (or the account password on some servers).
@@ -1005,38 +1038,57 @@ pub fn list_gitlab_group(
         let endpoint = format!(
             "{base}/projects?membership=true&simple=true&per_page=100&order_by=last_activity_at&sort=desc&page={page}"
         );
-        let mut response = client
+        let request_error = |error: reqwest::Error| {
+            crate::i18n::fill(
+                crate::i18n::t("GitLab API 请求失败：{}"),
+                &[crate::i18n::arg(&error)],
+            )
+        };
+        let mut response = match client
             .get(&endpoint)
             .header("PRIVATE-TOKEN", &secret)
             .send()
-            .map_err(|error| {
-                crate::i18n::fill(
-                    crate::i18n::t("GitLab API 请求失败：{}"),
-                    &[crate::i18n::arg(&error)],
-                )
-            })?;
+        {
+            Ok(response) => response,
+            // A later page failing after earlier pages were read keeps the
+            // repositories already listed (the panel says how many); the
+            // first page failing is a real failure.
+            Err(_) if page > 1 => break,
+            Err(error) => return Err(request_error(error)),
+        };
         if response.status() == reqwest::StatusCode::UNAUTHORIZED
             || response.status() == reqwest::StatusCode::FORBIDDEN
         {
-            // Some servers accept the account's username + password (or
-            // the token as the password) through basic authentication.
-            response = client
-                .get(&endpoint)
-                .basic_auth(
-                    if keychain_user.is_empty() {
-                        account.login.clone()
-                    } else {
-                        keychain_user.clone()
-                    },
-                    Some(&secret),
-                )
-                .send()
-                .map_err(|error| {
-                    crate::i18n::fill(
-                        crate::i18n::t("GitLab API 请求失败：{}"),
-                        &[crate::i18n::arg(&error)],
-                    )
-                })?;
+            // The keychain often holds the account's password (the
+            // machine can clone/push but has no PAT): trade it for an OAuth
+            // token. If that is refused too, try basic auth, then report.
+            let login = if keychain_user.is_empty() {
+                account.login.clone()
+            } else {
+                keychain_user.clone()
+            };
+            if let Some(oauth) =
+                gitlab_oauth_token(&client, &format!("{scheme}://{host}"), &login, &secret)
+            {
+                response = match client.get(&endpoint).bearer_auth(oauth).send() {
+                    Ok(response) => response,
+                    Err(_) if page > 1 => break,
+                    Err(error) => return Err(request_error(error)),
+                };
+            }
+            if response.status() == reqwest::StatusCode::UNAUTHORIZED
+                || response.status() == reqwest::StatusCode::FORBIDDEN
+            {
+                response = match client
+                    .get(&endpoint)
+                    .basic_auth(&login, Some(&secret))
+                    .send()
+                {
+                    Ok(response) => response,
+                    Err(_) if page > 1 => break,
+                    Err(error) => return Err(request_error(error)),
+                };
+            }
         }
         if !response.status().is_success() {
             return Err(crate::i18n::fill(

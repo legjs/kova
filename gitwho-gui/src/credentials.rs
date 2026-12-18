@@ -299,25 +299,48 @@ pub struct GitlabUser {
 /// Asks GitLab who a Personal Access Token belongs to (`GET /api/v4/user`).
 /// This is what turns a token into the account's login/email/name, so the
 /// new-account form needs only server + token.
-pub fn gitlab_user(scheme: &str, host: &str, token: &str) -> Result<GitlabUser, String> {
+pub fn gitlab_user(
+    scheme: &str,
+    host: &str,
+    login_hint: &str,
+    token: &str,
+) -> Result<GitlabUser, String> {
     let client = reqwest::blocking::Client::builder()
         .user_agent(concat!("kova/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(12))
         .build()
         .map_err(|error| error.to_string())?;
-    let response = client
-        .get(format!("{scheme}://{host}/api/v4/user"))
+    let endpoint = format!("{scheme}://{host}/api/v4/user");
+    let request_error = |error: reqwest::Error| {
+        crate::i18n::fill(
+            crate::i18n::t("GitLab API 请求失败：{}"),
+            &[crate::i18n::arg(&error)],
+        )
+    };
+    let mut response = client
+        .get(&endpoint)
         .header("PRIVATE-TOKEN", token)
         .send()
-        .map_err(|error| {
-            crate::i18n::fill(
-                crate::i18n::t("GitLab API 请求失败：{}"),
-                &[crate::i18n::arg(&error)],
-            )
-        })?;
+        .map_err(request_error)?;
+    if !response.status().is_success() && !login_hint.trim().is_empty() {
+        // A password (not a PAT) was entered, or the server does not take
+        // the token header: trade username + secret for an OAuth token.
+        if let Some(oauth) = gitlab_oauth_token(
+            &client,
+            &format!("{scheme}://{host}"),
+            login_hint.trim(),
+            token,
+        ) {
+            response = client
+                .get(&endpoint)
+                .bearer_auth(oauth)
+                .send()
+                .map_err(request_error)?;
+        }
+    }
     if !response.status().is_success() {
         return Err(crate::i18n::fill(
-            crate::i18n::t("GitLab API 认证失败：请确认 Access Token 有效且 scope 含 api（{}）"),
+            crate::i18n::t("GitLab API 认证失败：请确认 Access Token 或账号密码有效（{}）"),
             &[crate::i18n::arg(&format!(
                 "HTTP {}",
                 response.status().as_u16()
@@ -342,6 +365,34 @@ pub fn gitlab_user(scheme: &str, host: &str, token: &str) -> Result<GitlabUser, 
         email: text("email"),
         name: text("name"),
     })
+}
+
+/// Trades username + password for a GitLab OAuth token
+/// (`POST /oauth/token`, resource-owner flow).
+fn gitlab_oauth_token(
+    client: &reqwest::blocking::Client,
+    base: &str,
+    username: &str,
+    secret: &str,
+) -> Option<String> {
+    let response = client
+        .post(format!("{base}/oauth/token"))
+        .form(&[
+            ("grant_type", "password"),
+            ("username", username),
+            ("password", secret),
+        ])
+        .send()
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let body = response.text().ok()?;
+    serde_json::from_str::<serde_json::Value>(&body)
+        .ok()?
+        .get("access_token")?
+        .as_str()
+        .map(str::to_string)
 }
 
 /// An http(s) server found in the keychain metadata.
