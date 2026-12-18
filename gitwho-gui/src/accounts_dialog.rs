@@ -31,6 +31,9 @@ pub struct AccountsDialog {
     /// alone: `＋ 新增账号` is what brings the blank form up (a form that
     /// was already there made the button look dead).
     adding: bool,
+    /// Whether the advanced fields are shown on a new-account form (editing
+    /// always shows them).
+    show_advanced: bool,
     /// The result of the last action, shown under the form.
     pub status: Option<String>,
     /// The credential probe's result for the form's current provider/login.
@@ -44,6 +47,9 @@ pub struct AccountsDialog {
     /// Whether save/delete changed accounts.toml (the app reloads its own
     /// account list).
     accounts_changed: bool,
+    /// A saved account for the app to check in the background:
+    /// (account name, provider, url, login).
+    pending_account_check: Option<(String, String, Option<String>, String)>,
     /// Username/password for HTTP keychain credentials (memory only).
     pub http_user: String,
     pub http_secret: String,
@@ -88,12 +94,14 @@ impl AccountsDialog {
             draft,
             editing: None,
             adding: false,
+            show_advanced: false,
             status: None,
             cred_status: None,
             needs_cred_check: false,
             cred_checking: false,
             cred_key: None,
             accounts_changed: false,
+            pending_account_check: None,
             http_user: String::new(),
             http_secret: String::new(),
             http_notice: None,
@@ -117,6 +125,7 @@ impl AccountsDialog {
         self.status = None;
         self.editing = None;
         self.adding = false;
+        self.show_advanced = false;
         self.draft = Form {
             provider: "github".to_string(),
             ..Form::default()
@@ -130,6 +139,7 @@ impl AccountsDialog {
     pub fn begin_new(&mut self) {
         self.adding = true;
         self.editing = None;
+        self.show_advanced = false;
         self.draft = Form {
             provider: "github".to_string(),
             ..Form::default()
@@ -153,6 +163,7 @@ impl AccountsDialog {
         if let Some(row) = self.view.state.accounts.get(index).cloned() {
             self.adding = false;
             self.editing = Some(index);
+            self.show_advanced = true;
             // Fill AccountsView's own form (it is the one save() reads).
             let _ = self.view.select(index);
             let _ = row;
@@ -174,6 +185,27 @@ impl AccountsDialog {
             (!url.is_empty()).then(|| url.to_string()),
             form.login.trim().to_string(),
         )
+    }
+
+    /// The saved account's identity, captured before the form resets.
+    fn current_account_check(&self) -> Option<(String, String, Option<String>, String)> {
+        let form = if self.editing.is_some() {
+            &self.view.form
+        } else {
+            &self.draft
+        };
+        let name = if form.name.trim().is_empty() {
+            form.login.trim().to_string()
+        } else {
+            form.name.trim().to_string()
+        };
+        let url = form.url.trim();
+        Some((
+            name,
+            form.provider.clone(),
+            (!url.is_empty()).then(|| url.to_string()),
+            form.login.trim().to_string(),
+        ))
     }
 
     /// Runs the credential probe for the current form synchronously
@@ -231,6 +263,25 @@ impl AccountsDialog {
     /// Whether save/delete changed the accounts file (taken once).
     pub fn take_accounts_changed(&mut self) -> bool {
         std::mem::take(&mut self.accounts_changed)
+    }
+
+    /// Takes the account saved last, for the app to check in the background.
+    pub fn take_account_check(&mut self) -> Option<(String, String, Option<String>, String)> {
+        self.pending_account_check.take()
+    }
+
+    /// Records the background check's outcome in the dialog's foot.
+    pub fn set_account_check(&mut self, result: Result<String, String>) {
+        self.status = Some(match result {
+            Ok(detail) => crate::i18n::fill(
+                crate::i18n::t("已保存：检查通过 · {}"),
+                &[crate::i18n::arg(&detail)],
+            ),
+            Err(error) => crate::i18n::fill(
+                crate::i18n::t("已保存，但检查未通过：{}"),
+                &[crate::i18n::arg(&error)],
+            ),
+        });
     }
 
     /// Queues the provider's CLI login to run in the embedded session.
@@ -459,14 +510,17 @@ impl AccountsDialog {
                 return Err(message);
             }
         }
+        let check = self.current_account_check();
         let _ = self.view.reload(Some(path));
         self.editing = None;
         self.adding = false;
+        self.show_advanced = false;
         self.draft = Form {
             provider: "github".to_string(),
             ..Form::default()
         };
-        self.status = Some(crate::i18n::t("已保存，运行 gitwho sync 生效").to_string());
+        self.pending_account_check = check;
+        self.status = Some(crate::i18n::t("已保存，正在检查账号…").to_string());
         self.accounts_changed = true;
         Ok(())
     }
@@ -696,6 +750,8 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                                 ui.text(notice.clone()).text_size(11.0).text_color(color);
                             }
                             ui.row().w_fill().h(1.0).bg(theme.border);
+                            let show_advanced =
+                                dialog.editing.is_some() || dialog.show_advanced;
                             {
                             let form = dialog.form_mut();
                             let label = |ui: &mut Ui<'_>, text: &str| {
@@ -732,6 +788,7 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                                 label(ui, crate::i18n::t("邮箱"));
                                 ui.text_input(&mut form.email).small().w_fill();
                             });
+                            if show_advanced {
                             ui.row().w_fill().gap(8).items_center().children(|ui| {
                                 label(ui, crate::i18n::t("SSH 私钥"));
                                 ui.text_input(&mut form.ssh_key)
@@ -764,6 +821,19 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                             ui.text(crate::i18n::t("凭据与权限由各平台管理：GitHub 用 gh auth login --scopes …，Gitea 用 tea login add，GitLab 用系统钥匙串"))
                                 .muted()
                                 .text_size(11.0);
+                            }
+                            }
+                            if dialog.editing.is_none() {
+                                let label = if show_advanced {
+                                    crate::i18n::t("收起高级设置")
+                                } else {
+                                    crate::i18n::t(
+                                        "高级设置（SSH 私钥 / git 姓名 / 匹配规则 / 目录前缀）",
+                                    )
+                                };
+                                if ui.button(label).small().ghost().clicked() {
+                                    dialog.show_advanced = !show_advanced;
+                                }
                             }
                             // HTTP credentials for the http(s) server.
                             let (provider, url, login) = dialog.credential_form();
@@ -1123,9 +1193,10 @@ mod tests {
             "新增账号",
             "名称",
             "提供方",
-            "SSH 私钥",
-            "git 姓名",
-            "gh auth login",
+            "登录名",
+            "邮箱",
+            "高级设置（SSH 私钥 / git 姓名 / 匹配规则 / 目录前缀）",
+            "登录 GitHub（gh）",
             "保存",
         ] {
             assert!(

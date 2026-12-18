@@ -57,6 +57,11 @@ pub struct GitwhoApp {
     accounts_dialog: crate::accounts_dialog::AccountsDialog,
     /// A background credential probe's outcome: its key and result.
     accounts_cred_rx: Option<std::sync::mpsc::Receiver<CredentialProbe>>,
+    /// A saved account's background usability check.
+    accounts_check_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    /// The account selected in the repositories panel on the last frame:
+    /// a change clears the previous preview and refreshes automatically.
+    last_selected_account: Option<String>,
     /// Where the accounts file is, if there is one.
     path: Option<PathBuf>,
     /// Whether the avatar fetch has been asked for (once per run).
@@ -126,6 +131,8 @@ impl Default for GitwhoApp {
             inspector: crate::inspector::Inspector::new(),
             accounts_dialog: crate::accounts_dialog::AccountsDialog::new(None),
             accounts_cred_rx: None,
+            accounts_check_rx: None,
+            last_selected_account: None,
         }
     }
 }
@@ -150,6 +157,8 @@ impl GitwhoApp {
             inspector: crate::inspector::Inspector::new(),
             accounts_dialog: crate::accounts_dialog::AccountsDialog::new(path.as_deref()),
             accounts_cred_rx: None,
+            accounts_check_rx: None,
+            last_selected_account: None,
             path,
             avatars_asked: false,
             avatars_taken: false,
@@ -355,6 +364,29 @@ impl App for GitwhoApp {
                     });
                 }
             }
+            if let Some(receiver) = &self.accounts_check_rx {
+                if let Ok(result) = receiver.try_recv() {
+                    self.accounts_check_rx = None;
+                    self.accounts_dialog.set_account_check(result);
+                }
+            }
+            if let Some((name, provider, url, login)) = self.accounts_dialog.take_account_check() {
+                let path = self.path.clone();
+                let (sender, receiver) = std::sync::mpsc::channel();
+                self.accounts_check_rx = Some(receiver);
+                let waker = app.waker();
+                std::thread::spawn(move || {
+                    let result = check_added_account(
+                        path.as_deref(),
+                        &name,
+                        &provider,
+                        url.as_deref(),
+                        &login,
+                    );
+                    let _ = sender.send(result);
+                    waker.wake();
+                });
+            }
         } else {
             self.accounts_cred_rx = None;
         }
@@ -395,12 +427,41 @@ impl App for GitwhoApp {
                 waker.wake();
             });
         }
+        // A different account selected: the previous account's preview is
+        // not this account's repository, so clear it rather than showing a
+        // file tree that belongs to someone else (R8); the listing refreshes
+        // automatically (the button and account switches use begin_refresh).
+        if self.last_selected_account != self.repos.selected {
+            self.last_selected_account = self.repos.selected.clone();
+            self.files = files_view::FilesView::new();
+        }
         let cache = repos_cache_path(self.path.as_deref());
         if let Some(repo) = self.repos.poll(cache.as_deref()) {
             self.files.open(&repo);
             self.repos.remember(&repo_full_name(&repo));
         }
-        repos_view::poll_refresh(&mut self.repos);
+        if repos_view::poll_refresh(&mut self.repos) {
+            // No repositories under the selected account: there is nothing
+            // to preview, so the old file tree and history go too.
+            let selected_empty = match &self.repos.selected {
+                Some(name) => self
+                    .repos
+                    .state
+                    .groups
+                    .iter()
+                    .find(|group| &group.account == name)
+                    .is_none_or(|group| group.repos.is_empty()),
+                None => self
+                    .repos
+                    .state
+                    .groups
+                    .iter()
+                    .all(|group| group.repos.is_empty()),
+            };
+            if selected_empty {
+                self.files = files_view::FilesView::new();
+            }
+        }
         // The avatars, once per run: the account at the foot is the first
         // thing the eye finds, and a faceless first minute is a first
         // minute the tool did not try (R8). Asked for on a thread of its
@@ -521,6 +582,45 @@ fn avatars() -> &'static std::sync::Mutex<std::collections::HashMap<String, cpui
 /// The repository's full name, as the listing spells it, from its path:
 /// the directory's name is the repository's name, and the parent's name
 /// is its owner's -- the shape GitHub itself clones into.
+/// Checks a just-saved account: GitLab by listing its repositories through
+/// the API (proves the token works), the CLI providers by their login
+/// probe. The reason is shown in the dialog's foot.
+fn check_added_account(
+    config: Option<&std::path::Path>,
+    name: &str,
+    provider: &str,
+    url: Option<&str>,
+    login: &str,
+) -> Result<String, String> {
+    if provider == "gitlab" {
+        let Some(config) = config else {
+            return Err(crate::i18n::t("没有可用的账号配置文件").to_string());
+        };
+        let config = gitwho::config::Config::load(config)
+            .map_err(|error| crate::messages::config_error(&error.to_string()))?;
+        let account = config
+            .accounts
+            .iter()
+            .find(|account| account.name == name)
+            .ok_or_else(|| {
+                crate::i18n::fill(
+                    crate::i18n::t("没有名为 {} 的账号"),
+                    &[crate::i18n::arg(&name)],
+                )
+            })?;
+        let runner = gitwho::sources::ProcessRunner::unshimmed();
+        let group = crate::model::list_gitlab_group(account, &runner)?;
+        return Ok(crate::i18n::fill(
+            crate::i18n::t("检查通过：{} 个仓库"),
+            &[crate::i18n::arg(&group.repos.len())],
+        ));
+    }
+    match crate::credentials::check(provider, url, login, &crate::credentials::ProcessRun)? {
+        status if status.authorized => Ok(status.detail),
+        status => Err(status.detail),
+    }
+}
+
 fn repo_full_name(path: &std::path::Path) -> String {
     let name = path
         .file_name()

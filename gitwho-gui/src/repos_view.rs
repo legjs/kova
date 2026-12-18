@@ -305,6 +305,7 @@ fn render_toolbar(
                 }
                 if item.clicked() {
                     view.selected = Some(account.clone());
+                    request_refresh(view, config_file, waker);
                 }
             }
 
@@ -529,15 +530,16 @@ pub fn begin_refresh(view: &mut ReposView, config_file: Option<&Path>, waker: cp
     });
 }
 
-/// Applies a finished background refresh, if one landed.
-pub fn poll_refresh(view: &mut ReposView) {
+/// Applies a finished background refresh, if one landed. Returns whether
+/// a refresh just completed.
+pub fn poll_refresh(view: &mut ReposView) -> bool {
     let outcome = match view
         .refresh_rx
         .as_ref()
         .and_then(|receiver| receiver.try_recv().ok())
     {
         Some(outcome) => outcome,
-        None => return,
+        None => return false,
     };
     view.refresh_rx = None;
     view.refreshing = false;
@@ -560,6 +562,7 @@ pub fn poll_refresh(view: &mut ReposView) {
         }
         Err(message) => view.error = Some(message),
     }
+    true
 }
 
 /// Refreshes from a button: background when a waker is available (the app),
@@ -1209,14 +1212,21 @@ fn run_listing(
     };
 
     match account {
-        Some(name) => {
-            let group = model::list_repos_for(&config, name, &runner, &found)?;
-            Ok(ReposState {
+        Some(name) => match model::list_repos_for(&config, name, &runner, &found) {
+            Ok(group) => Ok(ReposState {
                 groups: vec![group],
                 failures: Vec::new(),
                 listed: true,
-            })
-        }
+            }),
+            // A failure for the selected account is a fact about that
+            // account, shown beside the empty list -- not a silent empty
+            // column and not the previous account's stale groups (R8).
+            Err(error) => Ok(ReposState {
+                groups: Vec::new(),
+                failures: vec![(name.to_string(), error)],
+                listed: true,
+            }),
+        },
         None => Ok(model::list_repos_with_local(&config, &runner, &found)),
     }
 }
