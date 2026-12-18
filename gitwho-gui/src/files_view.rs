@@ -224,6 +224,7 @@ enum RepoData {
 /// One remote repository's browsing state: its worker session, its tree,
 /// and the pieces the panels fill in as events land.
 struct RemoteRepoState {
+    account: String,
     full_name: String,
     session: Option<crate::remote_session::RemoteSession>,
     generation: u64,
@@ -257,9 +258,14 @@ struct RemoteRepoState {
 }
 
 impl RemoteRepoState {
-    fn open(session: crate::remote_session::RemoteSession, full_name: String) -> Self {
+    fn open(
+        session: crate::remote_session::RemoteSession,
+        account: String,
+        full_name: String,
+    ) -> Self {
         let generation = session.generation();
         Self {
+            account,
             full_name,
             session: Some(session),
             generation,
@@ -281,8 +287,9 @@ impl RemoteRepoState {
         }
     }
 
-    fn failed(full_name: String, message: String) -> Self {
+    fn failed(account: String, full_name: String, message: String) -> Self {
         Self {
+            account,
             full_name,
             session: None,
             generation: 0,
@@ -368,11 +375,15 @@ impl FilesView {
         matches!(self.repo_data, Some(RepoData::Remote(_)))
     }
 
-    /// Whether the remote repository `full_name` is the one open.
-    pub fn is_repo(&self, full_name: &str) -> bool {
+    /// Whether the remote repository `account`/`full_name` is the one
+    /// open: the same repository name under another account is another
+    /// repository, and a browser that could not tell them apart would
+    /// browse one with the other's token (R8).
+    pub fn is_repo(&self, account: &str, full_name: &str) -> bool {
         matches!(
             &self.repo_data,
-            Some(RepoData::Remote(state)) if state.full_name == full_name
+            Some(RepoData::Remote(state))
+                if state.account == account && state.full_name == full_name
         )
     }
 
@@ -435,11 +446,11 @@ impl FilesView {
         self.reset();
         let session = crate::remote_session::spawn_remote_session(
             config_path,
-            account,
+            account.clone(),
             full_name.clone(),
             waker,
         );
-        self.begin_remote(session, full_name);
+        self.begin_remote(session, account, full_name);
     }
 
     /// The test entry: the same open, over an injected transport and a
@@ -456,29 +467,35 @@ impl FilesView {
         self.reset();
         let session = crate::remote_session::spawn_test_session(
             config_path,
-            account,
+            account.clone(),
             full_name.clone(),
             waker,
             transport,
         );
-        self.begin_remote(session, full_name);
+        self.begin_remote(session, account, full_name);
     }
 
     /// A remote open with no accounts file to read: the tree is an error
     /// that says so, not an empty tree that pretends the repository has
     /// nothing in it (R8).
-    pub fn open_remote_without_config(&mut self, full_name: String) {
+    pub fn open_remote_without_config(&mut self, account: String, full_name: String) {
         self.reset();
         self.repo_data = Some(RepoData::Remote(Box::new(RemoteRepoState::failed(
+            account,
             full_name,
             crate::i18n::t("没有可用的账号配置文件").to_string(),
         ))));
     }
 
-    fn begin_remote(&mut self, session: crate::remote_session::RemoteSession, full_name: String) {
+    fn begin_remote(
+        &mut self,
+        session: crate::remote_session::RemoteSession,
+        account: String,
+        full_name: String,
+    ) {
         session.request(crate::remote_session::RemoteRequest::Tree);
         self.repo_data = Some(RepoData::Remote(Box::new(RemoteRepoState::open(
-            session, full_name,
+            session, account, full_name,
         ))));
     }
 
@@ -4154,6 +4171,18 @@ mod remote_view_tests {
         ctx.frame(target, app);
         ctx.input.secondary = false;
         ctx.frame(target, app);
+    }
+
+    #[test]
+    fn a_remote_repository_is_identified_by_account_and_name() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let view = open_remote_provider(dir.path(), "github", FakeTransport::new(Vec::new()));
+        assert!(view.is_repo("Acct", "acme/app"));
+        assert!(
+            !view.is_repo("Other", "acme/app"),
+            "the same repository name under another account is another repository"
+        );
+        assert!(!view.is_repo("Acct", "other/repo"));
     }
 
     #[test]

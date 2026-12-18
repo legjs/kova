@@ -20,6 +20,7 @@
 //! carries none, so a Gitea repository says 未标注 rather than 公开 -- saying
 //! "public" would be a claim the provider never made (R8).
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use cpui::{IconName, Theme, Ui};
@@ -104,6 +105,10 @@ pub struct ReposView {
     /// shows when nothing is open. Kept to a handful, because "recent" is
     /// a short list or it is not recent.
     pub recent: Vec<String>,
+    /// The account each recently opened remote repository belongs to: a
+    /// name alone cannot say whose token browses it when two accounts own
+    /// the same name (R8).
+    recent_accounts: HashMap<String, String>,
     /// Whether a background refresh is running (the list shows a loading
     /// state instead of freezing the frame).
     pub refreshing: bool,
@@ -158,6 +163,20 @@ impl ReposView {
         self.recent.retain(|name| name != repo);
         self.recent.insert(0, repo.to_string());
         self.recent.truncate(8);
+        self.recent_accounts.remove(repo);
+    }
+
+    /// Remembers a remotely opened repository with the account whose
+    /// credential browsed it, so the recent card can open it the same way.
+    pub fn remember_remote(&mut self, account: &str, repo: &str) {
+        self.remember(repo);
+        self.recent_accounts
+            .insert(repo.to_string(), account.to_string());
+    }
+
+    /// The account a recently opened remote repository belongs to.
+    pub fn recent_account(&self, repo: &str) -> Option<String> {
+        self.recent_accounts.get(repo).cloned()
     }
 
     /// The local path of a recently-opened repository, if it is still in
@@ -419,6 +438,19 @@ fn render_toolbar(
 /// One function, so the two places that list repositories cannot
 /// disagree about what is shown and in what order (R8).
 pub fn ordered_filtered(view: &ReposView, config_file: Option<&Path>) -> Vec<model::RepoRow> {
+    ordered_filtered_with_accounts(view, config_file)
+        .into_iter()
+        .map(|(_, _, repo)| repo)
+        .collect()
+}
+
+/// The sidebar's listing with each repository's account and provider: the
+/// same repository name under two accounts is two repositories, and a
+/// click needs the account whose token should browse it (R8).
+pub fn ordered_filtered_with_accounts(
+    view: &ReposView,
+    config_file: Option<&Path>,
+) -> Vec<(String, String, model::RepoRow)> {
     let login = config_file
         .and_then(|path| gitwho::config::Config::load(path).ok())
         .and_then(|config| {
@@ -432,7 +464,7 @@ pub fn ordered_filtered(view: &ReposView, config_file: Option<&Path>) -> Vec<mod
                 )
                 .map(|account| account.login.clone())
         });
-    let mut repos: Vec<model::RepoRow> = view
+    let mut repos: Vec<(String, String, model::RepoRow)> = view
         .state
         .groups
         .iter()
@@ -444,14 +476,19 @@ pub fn ordered_filtered(view: &ReposView, config_file: Option<&Path>) -> Vec<mod
                 .as_ref()
                 .is_none_or(|selected| &group.account == selected)
         })
-        .flat_map(|group| group.repos.iter())
-        .filter(|repo| match view.filter {
+        .flat_map(|group| {
+            group
+                .repos
+                .iter()
+                .map(|repo| (group.account.clone(), group.provider.clone(), repo.clone()))
+        })
+        .filter(|(_, _, repo)| match view.filter {
             RepoFilter::All => true,
             RepoFilter::Private => repo.private,
             RepoFilter::Public => !repo.private,
             RepoFilter::Cloned => repo.local_path.is_some(),
         })
-        .filter(|repo| {
+        .filter(|(_, _, repo)| {
             view.search.is_empty()
                 || repo
                     .full_name
@@ -462,7 +499,6 @@ pub fn ordered_filtered(view: &ReposView, config_file: Option<&Path>) -> Vec<mod
                     .to_lowercase()
                     .contains(&view.search.to_lowercase())
         })
-        .cloned()
         .collect();
     repos.sort_by(|a, b| {
         let own = |repo: &model::RepoRow| {
@@ -472,11 +508,11 @@ pub fn ordered_filtered(view: &ReposView, config_file: Option<&Path>) -> Vec<mod
         };
         // Cloned repositories first (the ones that can be opened right
         // away), then the account's own, then most recently updated.
-        b.local_path
+        b.2.local_path
             .is_some()
-            .cmp(&a.local_path.is_some())
-            .then_with(|| own(b).cmp(&own(a)))
-            .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .cmp(&a.2.local_path.is_some())
+            .then_with(|| own(&b.2).cmp(&own(&a.2)))
+            .then_with(|| b.2.updated_at.cmp(&a.2.updated_at))
     });
     repos
 }
@@ -1977,6 +2013,38 @@ mod tests {
         (ctx.input.released, ctx.input.down) = (true, false);
         ctx.frame(target, app);
         app.opened.clone()
+    }
+
+    #[test]
+    fn the_sidebar_listing_keeps_each_repositorys_account() {
+        let mut view = ReposView::new();
+        view.state.listed = true;
+        for (account, provider) in [("One", "github"), ("Two", "gitlab")] {
+            view.state.groups.push(model::RepoGroup {
+                account: account.to_string(),
+                provider: provider.to_string(),
+                repos: vec![model::RepoRow {
+                    full_name: "acme/shared".to_string(),
+                    private: false,
+                    clone_url: String::new(),
+                    ssh_url: String::new(),
+                    html_url: String::new(),
+                    updated_at: "2026-12-01T00:00:00Z".to_string(),
+                    description: String::new(),
+                    fork: false,
+                    archived: false,
+                    local_path: None,
+                }],
+            });
+        }
+        let rows = ordered_filtered_with_accounts(&view, None);
+        assert_eq!(
+            rows.iter()
+                .map(|(account, _, repo)| (account.as_str(), repo.full_name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("One", "acme/shared"), ("Two", "acme/shared")],
+            "two accounts can own the same name; each row must remember whose it is"
+        );
     }
 
     #[test]

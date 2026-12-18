@@ -1126,7 +1126,7 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
             // (own first by recency, then the rest), the shared filter
             // and search applied -- one function decides what both this
             // list and the cards show, so they cannot disagree (R8).
-            let repos = repos_view::ordered_filtered(&app.repos, app.path.as_deref());
+            let repos = repos_view::ordered_filtered_with_accounts(&app.repos, app.path.as_deref());
             let listed = app.repos.state.listed;
             let list_pane = ui
                 .scroll()
@@ -1145,12 +1145,12 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                             .text_sm();
                     }
                     {
-                        for repo in &repos {
+                        for (account_name, provider, repo) in &repos {
                             let local = repo.local_path.is_some();
                             let selected = app.files.repo().is_some_and(|open| {
                                 repo.local_path.as_ref().is_some_and(|path| open == path)
                             }) || (app.files.is_remote()
-                                && app.files.is_repo(&repo.full_name));
+                                && app.files.is_repo(account_name, &repo.full_name));
                             // The row is a column so the description sits
                             // under the name, and the whole of it -- both
                             // lines -- is the hover's and the selection's
@@ -1251,42 +1251,25 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                                     app.repos.remember(&repo.full_name);
                                 } else {
                                     // The repository's own account decides
-                                    // whose token browses it; the sidebar's
-                                    // listing knows both (R9).
-                                    let owner = app.repos.state.groups.iter().find_map(|group| {
-                                        group
-                                            .repos
-                                            .iter()
-                                            .any(|row| row.full_name == repo.full_name)
-                                            .then_some((
-                                                group.account.clone(),
-                                                group.provider.clone(),
-                                            ))
-                                    });
-                                    match owner {
-                                        Some((account, provider))
-                                            if provider == "github" || provider == "gitlab" =>
-                                        {
-                                            match app.path.clone() {
-                                                Some(config) => app.files.open_remote(
-                                                    config,
-                                                    account,
-                                                    repo.full_name.clone(),
-                                                    app.waker.clone(),
-                                                ),
-                                                None => app.files.open_remote_without_config(
-                                                    repo.full_name.clone(),
-                                                ),
-                                            }
-                                            app.repos.remember(&repo.full_name);
-                                        }
-                                        _ if app.repos.clone.is_none() => {
-                                            app.repos.confirm_clone = Some((
+                                    // whose token browses it: the row carries
+                                    // the account it was listed under (R9).
+                                    if provider == "github" || provider == "gitlab" {
+                                        match app.path.clone() {
+                                            Some(config) => app.files.open_remote(
+                                                config,
+                                                account_name.clone(),
                                                 repo.full_name.clone(),
-                                                repo.clone_url.clone(),
-                                            ));
+                                                app.waker.clone(),
+                                            ),
+                                            None => app.files.open_remote_without_config(
+                                                account_name.clone(),
+                                                repo.full_name.clone(),
+                                            ),
                                         }
-                                        _ => {}
+                                        app.repos.remember_remote(account_name, &repo.full_name);
+                                    } else if app.repos.clone.is_none() {
+                                        app.repos.confirm_clone =
+                                            Some((repo.full_name.clone(), repo.clone_url.clone()));
                                     }
                                 }
                             }
@@ -1452,7 +1435,21 @@ fn render_recent(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
         }
         for name in &recent {
             // The repository's row in the listing: its description, and
-            // its local path if it is still there.
+            // its local path if it is still there. A remote repository has
+            // no path, but it has the account that browsed it.
+            let remote = app.repos.recent_account(name).and_then(|account| {
+                app.repos.state.groups.iter().find_map(|group| {
+                    (group.account == account)
+                        .then(|| {
+                            group
+                                .repos
+                                .iter()
+                                .find(|repo| &repo.full_name == name)
+                                .map(|repo| (group.provider.clone(), repo.clone()))
+                        })
+                        .flatten()
+                })
+            });
             let row = app
                 .repos
                 .state
@@ -1462,7 +1459,10 @@ fn render_recent(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                 .find(|repo| &repo.full_name == name)
                 .cloned();
             let path = app.repos.recent_path(name);
-            let ground = if path.is_some() {
+            let browsable = remote
+                .as_ref()
+                .is_some_and(|(provider, _)| provider == "github" || provider == "gitlab");
+            let ground = if path.is_some() || browsable {
                 theme.surface
             } else {
                 theme.muted
@@ -1482,7 +1482,7 @@ fn render_recent(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                         ui.icon(IconName::FileGit)
                             .text_color(theme.muted_foreground);
                         ui.text(name.clone()).font_semibold().text_sm();
-                        if path.is_none() {
+                        if path.is_none() && !browsable {
                             widgets::tag(
                                 ui,
                                 crate::i18n::t("本地已不存在"),
@@ -1500,6 +1500,20 @@ fn render_recent(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                 if let Some(path) = path {
                     app.files.open(&path);
                     app.repos.remember(name);
+                } else if let Some(account) = app.repos.recent_account(name) {
+                    match app.path.clone() {
+                        Some(config) => app.files.open_remote(
+                            config,
+                            account.clone(),
+                            name.clone(),
+                            app.waker.clone(),
+                        ),
+                        None => {
+                            app.files
+                                .open_remote_without_config(account.clone(), name.clone());
+                        }
+                    }
+                    app.repos.remember_remote(&account, name);
                 }
             }
         }
@@ -2309,6 +2323,79 @@ mod recent_tests {
 
     /// The recent list: remembered repositories show as clickable cards,
     /// and clicking one opens it.
+    /// A recently opened remote repository is a clickable card too, not a
+    /// "no longer local" grey-out: it was never local, and it can be
+    /// browsed again (R8).
+    #[test]
+    fn a_recent_remote_repository_opens_remotely() {
+        let mut app = GitwhoApp::default();
+        app.repos.state.listed = true;
+        app.repos.state.groups.push(crate::model::RepoGroup {
+            account: "Acct".to_string(),
+            provider: "github".to_string(),
+            repos: vec![crate::model::RepoRow {
+                full_name: "acme/app".to_string(),
+                private: false,
+                clone_url: String::new(),
+                ssh_url: String::new(),
+                html_url: String::new(),
+                updated_at: "2026-12-01T00:00:00Z".to_string(),
+                description: "the app".to_string(),
+                fork: false,
+                archived: false,
+                local_path: None,
+            }],
+        });
+        // The sidebar must not offer the same row: this test clicks the
+        // recent card, not the repository list.
+        app.nav_collapsed = true;
+        app.repos.remember_remote("Acct", "acme/app");
+
+        let mut ctx = Context::new(theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        ctx.frame(&mut target, &mut app);
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().or_else(|| node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains("acme/app"),
+            "the recent card is shown: {text}"
+        );
+        assert!(
+            !text.contains(crate::i18n::t("本地已不存在")),
+            "a remote repository was never local: {text}"
+        );
+
+        let node = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.label().is_some_and(|label| label.contains("acme/app"))
+                    || node.value().is_some_and(|value| value.contains("acme/app"))
+            })
+            .map(|(_, node)| node.clone())
+            .expect("the recent card is on screen");
+        let bounds = node.bounds().expect("the card has bounds");
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(&mut target, &mut app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(&mut target, &mut app);
+        assert!(
+            app.files.is_remote() && app.files.is_repo("Acct", "acme/app"),
+            "clicking a recent remote card browses it again"
+        );
+    }
+
     #[test]
     fn the_recent_list_shows_and_opens() {
         let dir = tempfile::tempdir().expect("tempdir");
