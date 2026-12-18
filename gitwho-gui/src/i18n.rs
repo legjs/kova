@@ -571,6 +571,36 @@ mod tests {
     }
 
     #[test]
+    fn remote_browsing_strings_translate_to_english_and_traditional_chinese() {
+        for (source, english, traditional) in [
+            ("远程", "Remote", "遠端"),
+            (
+                "此服务器不支持内容搜索",
+                "This server does not support content search",
+                "此伺服器不支援內容搜尋",
+            ),
+            (
+                "仅显示前 {} 条结果",
+                "Only the first {} results are shown",
+                "僅顯示前 {} 條結果",
+            ),
+            (
+                "提交的改动文件超过上限，仅显示前 300 个",
+                "The commit changed more files than the cap; only the first 300 are shown",
+                "提交的改動文件超過上限，僅顯示前 300 個",
+            ),
+            (
+                "远端返回的数据无法解析：{}",
+                "The remote response could not be parsed: {}",
+                "遠端回應無法解析：{}",
+            ),
+        ] {
+            assert_eq!(translated(Lang::En, source), english);
+            assert_eq!(translated(Lang::ZhTw, source), traditional);
+        }
+    }
+
+    #[test]
     fn templates_fill_their_placeholders_in_order() {
         let template = translated(Lang::En, "{} 条匹配");
         assert_eq!(fill(template, &["3".to_string()]), "3 matches");

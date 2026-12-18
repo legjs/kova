@@ -2,6 +2,20 @@
 
 Kova 每个版本的中文与 English 更新记录。 / Release notes for every Kova version in Chinese and English.
 
+## v0.5.0-beta.6
+
+### 中文
+- 未克隆的 GitHub / GitLab 仓库现在可以直接远端浏览：文件树、README、代码预览、内容搜索与提交历史 / 差异，无需 clone，也不写入磁盘。
+- 远端内容搜索按回车提交（每次一词，不逐键请求）；结果、截断、限流与“服务器不支持搜索”都有明确提示；GitHub 未给行号时，文件加载后自动定位匹配行。
+- 远端提交历史按需加载提交详情并复用并排 diff；超过 300 个改动文件或提供方未给 patch 时如实提示。
+- 远端模式只读且只显示默认分支；Gitea 暂不支持远端浏览，未克隆的 Gitea 仓库仍走克隆流程。
+
+### English
+- Uncloned GitHub / GitLab repositories can now be browsed remotely: file tree, README, code preview, content search, and commit history / diffs — no clone and nothing written to disk.
+- Remote content search submits on Enter (one request per query, not per keystroke); results, truncation, rate limits and “this server does not support search” are each said plainly, and GitHub results without a line number jump to the first match once the file loads.
+- Remote commit history loads commit details on demand and reuses the side-by-side diff renderer; more than 300 changed files or a missing patch is reported honestly.
+- Remote mode is read-only and shows the default branch; Gitea remote browsing is not supported yet, so uncloned Gitea repositories keep the clone flow.
+
 ## v0.5.0-beta.5
 
 ### 中文

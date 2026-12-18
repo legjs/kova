@@ -69,6 +69,11 @@ Kova repository: <https://github.com/legjs/kova>
   credential — there is no `glab` dependency.
 - **Repositories sidebar**: all repositories of every account, grouped by
   account, with clone, filter, recent history and a per-repo mark.
+- **Remote browsing, no clone**: an uncloned GitHub or GitLab repository
+  opens read-only through its provider's REST API with the account's own
+  credential — file tree, README, code preview, content search and commit
+  history with split diffs. Nothing is cloned or written to disk; the
+  default branch is shown. Gitea remote browsing is not supported yet.
 - **Browser panels**: three icon tabs — **Files / Search / History**
   - Files: working-tree tree with coloured per-type icons, git status tints,
     tabs, read-only code preview with line-number gutter and syntax colours.
