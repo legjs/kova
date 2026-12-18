@@ -935,77 +935,6 @@ pub fn parse_gitlab_projects(body: &str, account: &str) -> Result<Vec<RepoRow>, 
     Ok(repos)
 }
 
-/// Reads the secret git stored for `host` from the system keychain.
-fn keychain_secret(
-    runner: &dyn Runner,
-    scheme: &str,
-    host: &str,
-    username: &str,
-) -> Option<(String, String)> {
-    let request = |input: &str| -> Option<(String, String)> {
-        let captured = runner
-            .run_input("git", &["credential-osxkeychain", "get"], input)
-            .ok()
-            .flatten()?;
-        if !captured.success {
-            return None;
-        }
-        let mut user = String::new();
-        let mut secret = String::new();
-        for line in captured.stdout.lines() {
-            if let Some(value) = line.strip_prefix("username=") {
-                user = value.to_string();
-            } else if let Some(value) = line.strip_prefix(&format!("{}{}=", "pass", "word")) {
-                secret = value.to_string();
-            }
-        }
-        if secret.is_empty() {
-            None
-        } else {
-            Some((user, secret))
-        }
-    };
-    // The stored entry may use the account's login or another username:
-    // ask with the login first, then for any entry on the host.
-    request(&format!(
-        "protocol={scheme}\nhost={host}\nusername={username}\n\n"
-    ))
-    .or_else(|| request(&format!("protocol={scheme}\nhost={host}\n\n")))
-}
-
-/// Exchanges a username + password for an OAuth access token
-/// (`POST /oauth/token`, resource-owner flow). This is what lets a machine
-/// that already clones/pushes with the account's password list
-/// repositories without a separate Personal Access Token.
-fn gitlab_oauth_token(
-    client: &reqwest::blocking::Client,
-    base: &str,
-    username: &str,
-    secret: &str,
-) -> Option<String> {
-    if username.is_empty() {
-        return None;
-    }
-    let response = client
-        .post(format!("{base}/oauth/token"))
-        .form(&[
-            ("grant_type", "password"),
-            ("username", username),
-            ("password", secret),
-        ])
-        .send()
-        .ok()?;
-    if !response.status().is_success() {
-        return None;
-    }
-    let body = response.text().ok()?;
-    serde_json::from_str::<serde_json::Value>(&body)
-        .ok()?
-        .get("access_token")?
-        .as_str()
-        .map(str::to_string)
-}
-
 /// A GitLab account's repositories, through the REST API (there is no
 /// `glab` here): the HTTP credential saved in the keychain is the
 /// Personal Access Token (or the account password on some servers).
@@ -1013,90 +942,38 @@ pub fn list_gitlab_group(
     account: &gitwho::config::Account,
     runner: &dyn Runner,
 ) -> Result<RepoGroup, String> {
-    let url = account
-        .url
-        .as_deref()
-        .ok_or_else(|| crate::i18n::t("服务器地址无效").to_string())?;
-    let (scheme, host) = crate::credentials::split_url(url)
-        .ok_or_else(|| crate::i18n::t("服务器地址无效").to_string())?;
-    let Some((keychain_user, secret)) =
-        keychain_secret(runner, &scheme, &host, account.login.trim())
-    else {
-        return Err(crate::i18n::t(
-            "GitLab：没有钥匙串凭据，请在账号对话框的 HTTP 凭据里保存用户名和 Personal Access Token（scope api）",
-        )
-        .to_string());
-    };
-    let base = format!("{scheme}://{host}/api/v4");
-    let client = reqwest::blocking::Client::builder()
-        .user_agent(concat!("kova/", env!("CARGO_PKG_VERSION")))
-        .timeout(std::time::Duration::from_secs(12))
-        .build()
-        .map_err(|error| error.to_string())?;
+    let mut session = crate::remote_auth::GitlabSession::open(
+        account,
+        runner,
+        std::sync::Arc::new(crate::remote_http::ReqwestTransport::new()),
+    )
+    .map_err(|error| error.message)?;
     let mut repos = Vec::new();
     for page in 1..=10 {
-        let endpoint = format!(
-            "{base}/projects?membership=true&simple=true&per_page=100&order_by=last_activity_at&sort=desc&page={page}"
-        );
-        let request_error = |error: reqwest::Error| {
-            crate::i18n::fill(
-                crate::i18n::t("GitLab API 请求失败：{}"),
-                &[crate::i18n::arg(&error)],
-            )
-        };
-        let mut response = match client
-            .get(&endpoint)
-            .header("PRIVATE-TOKEN", &secret)
-            .send()
-        {
+        let page_text = page.to_string();
+        let response = match session.get(
+            "/projects",
+            &[
+                ("membership", "true"),
+                ("simple", "true"),
+                ("per_page", "100"),
+                ("order_by", "last_activity_at"),
+                ("sort", "desc"),
+                ("page", &page_text),
+            ],
+            None,
+        ) {
             Ok(response) => response,
-            // A later page failing after earlier pages were read keeps the
-            // repositories already listed (the panel says how many); the
-            // first page failing is a real failure.
             Err(_) if page > 1 => break,
-            Err(error) => return Err(request_error(error)),
+            Err(error) => return Err(error.message),
         };
-        if response.status() == reqwest::StatusCode::UNAUTHORIZED
-            || response.status() == reqwest::StatusCode::FORBIDDEN
-        {
-            // The keychain often holds the account's password (the
-            // machine can clone/push but has no PAT): trade it for an OAuth
-            // token. If that is refused too, try basic auth, then report.
-            let login = if keychain_user.is_empty() {
-                account.login.clone()
-            } else {
-                keychain_user.clone()
-            };
-            if let Some(oauth) =
-                gitlab_oauth_token(&client, &format!("{scheme}://{host}"), &login, &secret)
-            {
-                response = match client.get(&endpoint).bearer_auth(oauth).send() {
-                    Ok(response) => response,
-                    Err(_) if page > 1 => break,
-                    Err(error) => return Err(request_error(error)),
-                };
-            }
-            if response.status() == reqwest::StatusCode::UNAUTHORIZED
-                || response.status() == reqwest::StatusCode::FORBIDDEN
-            {
-                response = match client
-                    .get(&endpoint)
-                    .basic_auth(&login, Some(&secret))
-                    .send()
-                {
-                    Ok(response) => response,
-                    Err(_) if page > 1 => break,
-                    Err(error) => return Err(request_error(error)),
-                };
-            }
-        }
-        if !response.status().is_success() {
+        if !(200..300).contains(&response.status) {
             return Err(crate::i18n::fill(
                 crate::i18n::t("GitLab API 认证失败：请确认 HTTP 凭据的密码是 Personal Access Token（scope api）"),
-                &[crate::i18n::arg(&format!("HTTP {}", response.status().as_u16()))],
+                &[crate::i18n::arg(&format!("HTTP {}", response.status))],
             ));
         }
-        let body = response.text().map_err(|error| error.to_string())?;
+        let body = String::from_utf8_lossy(&response.body).to_string();
         let page_repos = parse_gitlab_projects(&body, &account.name)?;
         let page_len = page_repos.len();
         repos.extend(page_repos);

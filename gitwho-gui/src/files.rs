@@ -274,22 +274,30 @@ pub fn read_file(path: &Path) -> FileContent {
     // The whole file up to the byte limit, plus one byte to know there was
     // more: a pane that silently stopped at the limit would be a pane that
     // lied about where the file ends (R8).
-    let mut text = String::new();
     let mut limited = head[..head_len].to_vec();
     let mut rest = Vec::new();
     let _ = file
         .take(MAX_BYTES + 1 - head_len as u64)
         .read_to_end(&mut rest);
     limited.extend(rest);
-    let over_bytes = limited.len() > MAX_BYTES as usize;
-    if over_bytes {
-        limited.truncate(MAX_BYTES as usize);
-    }
-    text.push_str(&String::from_utf8_lossy(&limited));
+    content_from_bytes(&limited, false)
+}
 
+/// Converts raw bytes from a file (local or remote) into the preview's
+/// `FileContent`: binary when a NUL appears in the first 1024 bytes, otherwise
+/// text capped at `MAX_BYTES` / `MAX_LINES` with an explicit truncation flag.
+pub fn content_from_bytes(bytes: &[u8], truncated: bool) -> FileContent {
+    if bytes.iter().take(1024).any(|&byte| byte == 0) {
+        return FileContent::Binary;
+    }
+    let over_bytes = bytes.len() > MAX_BYTES as usize;
+    let limited = if over_bytes {
+        &bytes[..MAX_BYTES as usize]
+    } else {
+        bytes
+    };
+    let text = String::from_utf8_lossy(limited);
     let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
-    // A trailing newline ends the last line rather than starting an empty
-    // one: a file of three lines shows three, not four.
     if lines.last().is_some_and(String::is_empty) {
         lines.pop();
     }
@@ -299,13 +307,41 @@ pub fn read_file(path: &Path) -> FileContent {
     }
     FileContent::Text {
         lines,
-        truncated: over_bytes || over_lines,
+        truncated: truncated || over_bytes || over_lines,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn content_from_bytes_detects_binary_truncates_lines_and_size() {
+        assert_eq!(content_from_bytes(&[0, 1, 2], false), FileContent::Binary);
+        let long = "a\n".repeat(MAX_LINES + 10);
+        match content_from_bytes(long.as_bytes(), false) {
+            FileContent::Text { lines, truncated } => {
+                assert_eq!(lines.len(), MAX_LINES);
+                assert!(truncated);
+            }
+            other => panic!("expected text, got {other:?}"),
+        }
+        let over = vec![b'x'; MAX_BYTES as usize + 1];
+        match content_from_bytes(&over, false) {
+            FileContent::Text { lines, truncated } => {
+                assert_eq!(lines.len(), 1);
+                assert!(truncated);
+            }
+            other => panic!("expected text, got {other:?}"),
+        }
+        assert_eq!(
+            content_from_bytes(b"a\nb\n", false),
+            FileContent::Text {
+                lines: vec!["a".to_string(), "b".to_string()],
+                truncated: false
+            }
+        );
+    }
 
     /// Directories first, then names in order, and no `.git`.
     #[test]
