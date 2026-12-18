@@ -1227,7 +1227,7 @@ dependencies = [
 
 [[package]]
 name = "gitwho"
-version = "0.5.0-beta.3"
+version = "0.5.0-beta.4"
 dependencies = [
  "clap",
  "globset",
@@ -1242,7 +1242,7 @@ dependencies = [
 
 [[package]]
 name = "gitwho-gui"
-version = "0.5.0-beta.3"
+version = "0.5.0-beta.4"
 dependencies = [
  "cpui",
  "gitwho",

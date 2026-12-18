@@ -62,6 +62,8 @@ pub struct SettingsDialog {
     changed: bool,
     /// Set when the 关于 page's "检查更新" was clicked; the app takes it.
     check_update_requested: bool,
+    /// Set when the 关于 page's "查看更新日志" was clicked; the app takes it.
+    changelog_requested: bool,
 }
 
 impl Default for SettingsDialog {
@@ -74,6 +76,7 @@ impl Default for SettingsDialog {
             status: None,
             changed: false,
             check_update_requested: false,
+            changelog_requested: false,
         }
     }
 }
@@ -108,6 +111,11 @@ impl SettingsDialog {
     /// Takes the "check for updates" click from the 关于 page.
     pub fn take_check_update_requested(&mut self) -> bool {
         std::mem::take(&mut self.check_update_requested)
+    }
+
+    /// Takes the "view changelog" click from the 关于 page.
+    pub fn take_changelog_requested(&mut self) -> bool {
+        std::mem::take(&mut self.changelog_requested)
     }
 
     /// Edits the editor settings and writes them at once, as a form change
@@ -632,6 +640,16 @@ fn about_page(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) {
         |ui| {
             if ui.button(crate::i18n::t("检查更新")).small().clicked() {
                 dialog.check_update_requested = true;
+            }
+        },
+    );
+    row(
+        ui,
+        crate::i18n::t("更新日志"),
+        crate::i18n::t("查看每个版本的更新内容（中英文）"),
+        |ui| {
+            if ui.button(crate::i18n::t("查看更新日志")).small().clicked() {
+                dialog.changelog_requested = true;
             }
         },
     );

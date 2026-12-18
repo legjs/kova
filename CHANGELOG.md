@@ -1,0 +1,45 @@
+# 更新日志 / Changelog
+
+Kova 每个版本的中文与 English 更新记录。 / Release notes for every Kova version in Chinese and English.
+
+## v0.5.0-beta.4
+
+### 中文
+- 新增更新日志（中英文），可在 设置 › 关于 或菜单栏「更新日志…」中查看。
+- 检查更新发现新版本时改用独立的系统弹窗提示，不再在软件界面内显示更新弹窗；弹窗附带该版本的更新内容，可直接前往发布页下载。
+- 文件标签条超出宽度时支持横向滚动：鼠标滚轮滚动、按住拖动平移，切换或打开标签时自动滚入可视区。
+
+### English
+- Added a bilingual (Chinese/English) changelog, available from Settings › About and the menu bar's “Changelog…”.
+- When a newer version is found, the update notice is now a standalone system dialog instead of an in-app modal; it includes that release's changelog and can open the release page directly.
+- The file tab strip now scrolls horizontally when it overflows: mouse-wheel scrolling, click-drag panning, and automatic reveal of the active tab.
+
+## v0.5.0-beta.3
+
+### 中文
+- 仓库侧栏只显示当前选中账号的仓库，并优先显示已克隆、属于当前账号、最近更新的仓库。
+- GitLab 账号通过 REST API 列出仓库；支持后台刷新缓存、本地克隆标记与克隆进度，并新增「已克隆」筛选。
+- 新增界面语言（English / 简体中文 / 繁體中文）、设置页、内嵌账号授权、HTTP 钥匙串凭据管理、Markdown 预览改进，以及文件 / 搜索 / 历史三面板。
+
+### English
+- The repository sidebar now shows only the selected account's repositories, ordered with locally cloned and current-account repositories first, then recently updated.
+- GitLab accounts list repositories through the REST API; added background refresh caching, local-clone marking, clone progress, and a “Cloned” filter.
+- Added interface languages (English / Simplified / Traditional Chinese), a settings page, embedded account authorization, HTTP keychain credential management, Markdown improvements, and Files / Search / History panels.
+
+## v0.5.0-beta.2
+
+### 中文
+- 新增 GitLab provider、菜单栏常驻图标与更新检测。
+- 完善提交历史并排 diff、代码小地图、代码折叠、浅色/深色主题与语法配色、文件标签页。
+
+### English
+- Added the GitLab provider, menu bar item, and update checking.
+- Added the history side-by-side diff, code minimap, code folding, light/dark themes and syntax palettes, and file tabs.
+
+## v0.5.0-beta.1
+
+### 中文
+- 首个桌面测试版：多账号管理、仓库浏览与只读代码预览、文件搜索、提交历史、语法高亮、设置与自动发布流水线。
+
+### English
+- First desktop beta: multi-account management, repository browsing and read-only code preview, file search, commit history, syntax highlighting, settings, and the automated release pipeline.

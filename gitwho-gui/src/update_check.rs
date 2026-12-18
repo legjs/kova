@@ -173,6 +173,68 @@ fn latest_atom_tag(body: &str) -> Option<String> {
     best
 }
 
+/// What a system dialog should show for one update check outcome.
+/// Pure data so the offscreen tests can check it without opening AppKit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateAlert {
+    pub title: String,
+    pub message: String,
+    /// The default button: its label and, when non-empty, the URL to open
+    /// if it is chosen (a newer version opens its release page).
+    pub primary: String,
+    pub primary_url: Option<String>,
+    /// The optional second button ("Later"); `None` means a one-button
+    /// acknowledgment dialog.
+    pub secondary: Option<String>,
+}
+
+/// The GitHub release page for a tag. Tags normally contain only safe
+/// characters; anything else is percent-encoded rather than injected into
+/// the URL.
+pub fn release_url(tag: &str) -> String {
+    let mut encoded = String::new();
+    for byte in tag.trim().trim_start_matches(['v', 'V']).bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'+') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    format!("https://github.com/legjs/kova/releases/tag/v{encoded}")
+}
+
+/// Builds the native dialog description for a finished check. A newer
+/// version carries the matching changelog entry in the interface language
+/// and a primary button that opens its release page.
+pub fn alert_for(result: &CheckResult) -> UpdateAlert {
+    match result {
+        CheckResult::Newer(version) => {
+            let mut message = summary(result);
+            if let Some(notes) = crate::changelog::notes(version, crate::i18n::current()) {
+                message.push_str("\n\n");
+                message.push_str(&notes);
+            }
+            UpdateAlert {
+                title: crate::i18n::fill(
+                    crate::i18n::t("发现新版本 {}"),
+                    &[crate::i18n::arg(version)],
+                ),
+                message,
+                primary: crate::i18n::t("前往下载").to_string(),
+                primary_url: Some(release_url(version)),
+                secondary: Some(crate::i18n::t("稍后").to_string()),
+            }
+        }
+        CheckResult::UpToDate | CheckResult::Failed(_) => UpdateAlert {
+            title: crate::i18n::t("检查更新").to_string(),
+            message: summary(result),
+            primary: crate::i18n::t("确定").to_string(),
+            primary_url: None,
+            secondary: None,
+        },
+    }
+}
+
 /// 一次检查结果给用户看的一句话（横幅与设置页共用）。
 pub fn summary(result: &CheckResult) -> String {
     match result {
@@ -279,6 +341,60 @@ mod tests {
 
     /// The default feed now points at kova's own releases (overridable at
     /// build time), so checking for updates works out of the box.
+    #[test]
+    fn a_newer_version_alert_carries_its_changelog_and_release_link() {
+        let result = CheckResult::Newer("v0.5.0-beta.4".to_string());
+        let alert = alert_for(&result);
+        assert_eq!(alert.title, "发现新版本 v0.5.0-beta.4");
+        assert!(
+            alert.message.contains("新增更新日志"),
+            "the Chinese changelog is in the alert: {}",
+            alert.message
+        );
+        assert_eq!(alert.primary, "前往下载");
+        assert_eq!(
+            alert.primary_url.as_deref(),
+            Some("https://github.com/legjs/kova/releases/tag/v0.5.0-beta.4")
+        );
+        assert_eq!(alert.secondary.as_deref(), Some("稍后"));
+    }
+
+    #[test]
+    fn an_unknown_newer_version_still_has_a_standalone_alert_and_link() {
+        let result = CheckResult::Newer("v9.9.9".to_string());
+        let alert = alert_for(&result);
+        assert!(alert.message.contains("发现新版本 v9.9.9"));
+        assert_eq!(
+            alert.primary_url.as_deref(),
+            Some("https://github.com/legjs/kova/releases/tag/v9.9.9")
+        );
+    }
+
+    #[test]
+    fn up_to_date_and_failure_alerts_are_single_button_dialogs() {
+        let up = alert_for(&CheckResult::UpToDate);
+        assert_eq!(up.title, "检查更新");
+        assert!(up.message.contains("已是最新版本"));
+        assert_eq!(up.primary, "确定");
+        assert!(up.primary_url.is_none());
+        assert!(up.secondary.is_none());
+        let failed = alert_for(&CheckResult::Failed("未配置更新源".to_string()));
+        assert_eq!(failed.message, "未配置更新源");
+        assert!(failed.primary_url.is_none());
+    }
+
+    #[test]
+    fn release_urls_encode_unusual_tags() {
+        assert_eq!(
+            release_url("v0.5.0-beta.4"),
+            "https://github.com/legjs/kova/releases/tag/v0.5.0-beta.4"
+        );
+        assert_eq!(
+            release_url("v1.0.0/../../evil"),
+            "https://github.com/legjs/kova/releases/tag/v1.0.0%2F..%2F..%2Fevil"
+        );
+    }
+
     #[test]
     fn the_default_feed_is_kovas_own_releases() {
         match DEFAULT_FEED {

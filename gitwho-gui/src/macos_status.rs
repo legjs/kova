@@ -24,6 +24,8 @@ pub enum StatusAction {
     Settings,
     /// 检查更新。
     CheckUpdate,
+    /// 查看更新日志。
+    Changelog,
     /// 退出应用。
     Quit,
 }
@@ -36,6 +38,7 @@ impl StatusAction {
             StatusAction::CheckUpdate => 5,
             StatusAction::Quit => 6,
             StatusAction::Settings => 7,
+            StatusAction::Changelog => 8,
         }
     }
 
@@ -46,6 +49,7 @@ impl StatusAction {
             5 => StatusAction::CheckUpdate,
             6 => StatusAction::Quit,
             7 => StatusAction::Settings,
+            8 => StatusAction::Changelog,
             _ => return None,
         })
     }
@@ -60,6 +64,7 @@ pub fn menu_entries() -> Vec<Option<(isize, &'static str)>> {
         None,
         Some((StatusAction::Settings.tag(), crate::i18n::t("设置…"))),
         Some((StatusAction::CheckUpdate.tag(), crate::i18n::t("检查更新…"))),
+        Some((StatusAction::Changelog.tag(), crate::i18n::t("更新日志…"))),
         None,
         Some((StatusAction::Quit.tag(), crate::i18n::t("退出 kova"))),
     ]
@@ -267,6 +272,7 @@ mod tests {
                 StatusAction::ShowWindow,
                 StatusAction::Settings,
                 StatusAction::CheckUpdate,
+                StatusAction::Changelog,
                 StatusAction::Quit,
             ]
         );
@@ -275,6 +281,7 @@ mod tests {
         assert_eq!(StatusAction::from_tag(2), None);
         assert_eq!(StatusAction::from_tag(3), None);
         assert_eq!(StatusAction::from_tag(4), None);
+        assert_eq!(StatusAction::from_tag(9), None);
     }
 
     #[test]
@@ -290,6 +297,7 @@ mod tests {
         assert!(!titles.contains(&"跟随系统"));
         assert!(titles.contains(&"设置…"));
         assert!(titles.contains(&"检查更新…"));
+        assert!(titles.contains(&"更新日志…"));
         assert!(titles.contains(&"退出 kova"));
     }
 

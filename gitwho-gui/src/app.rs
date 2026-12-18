@@ -94,8 +94,8 @@ pub struct GitwhoApp {
     status_rx: Option<std::sync::mpsc::Receiver<crate::macos_status::StatusAction>>,
     /// Keeps the menu bar item alive for as long as the app runs.
     status: Option<crate::macos_status::StatusItem>,
-    /// The last update check's result, shown as a banner until closed.
-    update_result: Option<crate::update_check::CheckResult>,
+    /// Whether the changelog popup was requested (menu bar or About page).
+    changelog_requested: bool,
     /// Whether an update check is running on its thread.
     update_checking: bool,
     /// The running check's result arrives here; the waker wakes `update`.
@@ -137,7 +137,7 @@ impl Default for GitwhoApp {
             status_booted: false,
             status_rx: None,
             status: None,
-            update_result: None,
+            changelog_requested: false,
             update_checking: false,
             update_rx: None,
             update_check_requested: false,
@@ -188,7 +188,7 @@ impl GitwhoApp {
             status_booted: false,
             status_rx: None,
             status: None,
-            update_result: None,
+            changelog_requested: false,
             update_checking: false,
             update_rx: None,
             update_check_requested: false,
@@ -211,9 +211,27 @@ impl GitwhoApp {
                 self.update_check_requested = true;
                 None
             }
+            StatusAction::Changelog => {
+                self.changelog_requested = true;
+                None
+            }
             StatusAction::Settings => Some(AppRequest::OpenSettings),
             StatusAction::Quit => Some(AppRequest::Quit),
         }
+    }
+
+    /// Records a finished update check: the settings page's status line
+    /// gets the summary, and the returned description is shown by the
+    /// caller as a standalone native dialog (never drawn inside the app).
+    pub(crate) fn apply_update_result(
+        &mut self,
+        result: crate::update_check::CheckResult,
+    ) -> crate::update_check::UpdateAlert {
+        if self.settings_dialog.open {
+            self.settings_dialog.status = Some(crate::update_check::summary(&result));
+        }
+        self.update_checking = false;
+        crate::update_check::alert_for(&result)
     }
 
     /// The account dialog saved or deleted an account: reload the app's
@@ -466,13 +484,20 @@ impl App for GitwhoApp {
         // is network I/O, never on the frame loop).
         if let Some(receiver) = &self.update_rx {
             if let Ok(result) = receiver.try_recv() {
-                if self.settings_dialog.open {
-                    self.settings_dialog.status = Some(crate::update_check::summary(&result));
-                }
-                self.update_result = Some(result);
-                self.update_checking = false;
                 self.update_rx = None;
+                let alert = self.apply_update_result(result);
+                crate::macos_dialog::show_update_alert(&alert);
             }
+        }
+        // The changelog is a standalone system dialog too, not an in-app
+        // modal: show it after the frame that requested it has finished.
+        if self.changelog_requested {
+            self.changelog_requested = false;
+            crate::macos_dialog::show_scrollable_text(
+                crate::i18n::t("更新日志"),
+                &crate::changelog::full_text(crate::i18n::current()),
+                crate::i18n::t("确定"),
+            );
         }
         if self.update_check_requested && self.update_checking {
             self.update_check_requested = false;
@@ -686,9 +711,12 @@ impl App for GitwhoApp {
                 waker.wake();
             }
         }
-        // The update check's progress and outcome as a modal popup, above
-        // dialogs and the scrim: a result must not hide under a dialog.
-        render_update_dialog(ui, self);
+        if self.settings_dialog.take_changelog_requested() {
+            self.changelog_requested = true;
+            if let Some(waker) = &self.waker {
+                waker.wake();
+            }
+        }
         // Last, so it is the topmost hit: the picker's click copies the
         // element under it instead of pressing it.
         self.inspector.overlay(ui);
@@ -773,90 +801,6 @@ fn repo_full_name(path: &std::path::Path) -> String {
 /// The window's traffic lights are the system's -- the app draws none of
 /// its own. The bar keeps clear of them via the title bar insets and
 /// drags the window as a title bar should.
-/// The update check as a modal popup: "checking…" while the request
-/// runs, then the outcome (up to date / newer version / failure) with an
-/// OK button. A popup, not a banner, so the result is noticed even when a
-/// dialog is open or the window was left alone.
-fn render_update_dialog(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
-    if app.update_result.is_none() && !app.update_checking {
-        return;
-    }
-    let theme = ui.theme();
-    let (title, message, tone, done) = match &app.update_result {
-        Some(result) => {
-            let tone = match result {
-                crate::update_check::CheckResult::UpToDate => theme.success,
-                crate::update_check::CheckResult::Newer(_) => theme.warning,
-                crate::update_check::CheckResult::Failed(_) => theme.danger,
-            };
-            (
-                crate::i18n::t("检查更新"),
-                crate::update_check::summary(result),
-                tone,
-                true,
-            )
-        }
-        None => (
-            crate::i18n::t("检查更新"),
-            crate::i18n::t("检查中…").to_string(),
-            theme.muted_foreground,
-            false,
-        ),
-    };
-    let (w, h) = ui.window_size();
-    let card_w = 420.0_f32.min(w - 80.0);
-    let card_h = 190.0;
-    let left = (w - card_w) / 2.0;
-    let top = (h - card_h) / 2.0;
-    ui.column()
-        .absolute()
-        .left(0.0)
-        .top(0.0)
-        .w(w)
-        .h(h)
-        .children_with_response(|ui| {
-            ui.canvas(w, h)
-                .pointer_events_none()
-                .paint(|p| p.rect(cpui::Rect::new(0.0, 0.0, w, h), theme.scrim));
-            ui.column()
-                .absolute()
-                .left(left)
-                .top(top)
-                .w(card_w)
-                .h(card_h)
-                .bg(theme.surface)
-                .border(1.0, theme.border_strong)
-                .rounded(theme.radius_lg)
-                .children(|ui| {
-                    ui.row()
-                        .w_fill()
-                        .px(18)
-                        .py(12)
-                        .items_center()
-                        .children(|ui| {
-                            ui.text(title).font_semibold().text_size(16.0);
-                        });
-                    ui.row().w_fill().h(1.0).bg(theme.border);
-                    ui.column()
-                        .w_fill()
-                        .h_fill()
-                        .px(18)
-                        .py(14)
-                        .gap(12)
-                        .children(|ui| {
-                            ui.text(message).text_sm().text_color(tone);
-                            ui.spacer();
-                            ui.row().w_fill().children(|ui| {
-                                ui.spacer();
-                                if done && ui.button(crate::i18n::t("确定")).primary().clicked() {
-                                    app.update_result = None;
-                                }
-                            });
-                        });
-                });
-        });
-}
-
 fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
     let theme = ui.theme();
 
@@ -1687,12 +1631,16 @@ mod tests {
         assert!(!app.update_check_requested);
         assert_eq!(app.handle_status_action(StatusAction::CheckUpdate), None);
         assert!(app.update_check_requested);
+        assert!(!app.changelog_requested);
+        assert_eq!(app.handle_status_action(StatusAction::Changelog), None);
+        assert!(app.changelog_requested);
     }
 
-    /// While a check is running, the banner says so at once, so clicking
-    /// "check for updates" always gives visible feedback.
+    /// Update results and progress are not drawn inside the app window:
+    /// the alert is a standalone system dialog, so nothing update-related
+    /// is painted over the CPUI UI.
     #[test]
-    fn the_update_banner_shows_progress_while_checking() {
+    fn update_alerts_are_not_drawn_inside_the_app_window() {
         let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
         let mut app = GitwhoApp {
@@ -1707,7 +1655,14 @@ mod tests {
             .filter_map(|(_, node)| node.value().or_else(|| node.label()))
             .collect::<Vec<_>>()
             .join(" | ");
-        assert!(text.contains("检查中…"), "progress must be visible: {text}");
+        assert!(
+            !text.contains("检查中…"),
+            "there is no in-app update popup: {text}"
+        );
+        assert!(
+            !text.contains("前往下载"),
+            "there is no in-app update button: {text}"
+        );
     }
 
     /// The settings About page's check button records its click through
@@ -1743,43 +1698,68 @@ mod tests {
         );
     }
 
-    /// The update check's outcome is a banner under the toolbar; an
-    /// unconfigured feed says so (not "up to date"), and its close
-    /// button clears it.
+    /// A finished update check is turned into a standalone alert
+    /// description (with the changelog for newer versions) and the
+    /// settings page's status line; no in-app modal button is drawn.
     #[test]
-    fn the_update_check_result_shows_as_a_banner_and_closes() {
+    fn a_finished_update_check_builds_a_standalone_alert() {
         use crate::update_check::CheckResult;
-        let has = |ctx: &Context, text: &str| {
-            ctx.accessibility().nodes.iter().any(|(_, node)| {
-                node.label().is_some_and(|label| label.contains(text))
-                    || node.value().is_some_and(|value| value.contains(text))
-            })
-        };
         let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
-        let mut app = GitwhoApp {
-            update_result: Some(CheckResult::Newer("v0.5.0".to_string())),
-            ..GitwhoApp::default()
-        };
-        ctx.frame(&mut target, &mut app);
-        assert!(
-            has(&ctx, "发现新版本 v0.5.0"),
-            "a newer release must name its version on screen"
+        let mut app = GitwhoApp::default();
+        app.open_settings_dialog();
+        app.update_checking = true;
+        let alert = app.apply_update_result(CheckResult::Newer("v0.5.0-beta.4".to_string()));
+        assert!(!app.update_checking);
+        assert_eq!(alert.title, "发现新版本 v0.5.0-beta.4");
+        assert!(alert.message.contains("新增更新日志"));
+        assert_eq!(
+            alert.primary_url.as_deref(),
+            Some("https://github.com/legjs/kova/releases/tag/v0.5.0-beta.4")
         );
-
-        app.update_result = Some(CheckResult::Failed("未配置更新源".to_string()));
+        assert!(app
+            .settings_dialog
+            .status
+            .as_deref()
+            .is_some_and(|status| status.contains("发现新版本 v0.5.0-beta.4")));
         ctx.frame(&mut target, &mut app);
-        assert!(has(&ctx, "未配置更新源"), "a failure must be shown as such");
-
-        // Close it: click the popup's OK button.
-        let node = ctx
+        let text = ctx
             .accessibility()
             .nodes
             .iter()
-            .find(|(_, node)| node.label() == Some("确定"))
-            .map(|(_, node)| node.clone())
-            .expect("the OK button is on screen");
-        let bounds = node.bounds().expect("the close button has bounds");
+            .filter_map(|(_, node)| node.value().or_else(|| node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            !text.contains("前往下载"),
+            "the update alert must not be painted in the app: {text}"
+        );
+        // Up-to-date and failure outcomes produce single-button alerts.
+        let up = app.apply_update_result(CheckResult::UpToDate);
+        assert_eq!(up.title, "检查更新");
+        assert!(up.primary_url.is_none());
+        let failed = app.apply_update_result(CheckResult::Failed("未配置更新源".to_string()));
+        assert_eq!(failed.message, "未配置更新源");
+    }
+
+    /// The About page's "view changelog" button raises the request that
+    /// the app turns into a standalone native dialog.
+    #[test]
+    fn the_about_page_changelog_button_raises_the_request() {
+        let (_dir, path) = two_accounts();
+        let mut ctx = Context::new(theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        app.open_settings_dialog();
+        app.settings_dialog.category = crate::settings_dialog::Category::About;
+        ctx.frame(&mut target, &mut app);
+        let bounds = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("查看更新日志"))
+            .and_then(|(_, node)| node.bounds())
+            .expect("the changelog button is on the About page");
         let at = (
             (bounds.x0 + bounds.x1) as f32 / 2.0,
             (bounds.y0 + bounds.y1) as f32 / 2.0,
@@ -1789,13 +1769,9 @@ mod tests {
         ctx.frame(&mut target, &mut app);
         (ctx.input.released, ctx.input.down) = (true, false);
         ctx.frame(&mut target, &mut app);
-        assert_eq!(
-            app.update_result, None,
-            "the close button clears the banner"
-        );
         assert!(
-            !has(&ctx, "未配置更新源"),
-            "the cleared banner must be gone"
+            app.changelog_requested,
+            "the changelog button must raise the request"
         );
     }
 

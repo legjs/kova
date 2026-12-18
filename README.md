@@ -91,7 +91,12 @@ Kova repository: <https://github.com/legjs/kova>
   updates, quit.
 - **Updates**: checks GitHub Releases (including pre-releases such as
   `v0.5.0-beta.1`) of `legjs/kova`; build-time override with
-  `KOVA_UPDATE_FEED`.
+  `KOVA_UPDATE_FEED`. Results appear in a **standalone native macOS alert**
+  (never an in-app modal); a newer version includes its changelog and can
+  open the release page.
+- **Changelog**: bilingual Chinese/English release notes in `CHANGELOG.md`,
+  embedded in the app and viewable from Settings › About or the menu bar's
+  “Changelog…”.
 
 ### CLI (from upstream gitwho)
 
