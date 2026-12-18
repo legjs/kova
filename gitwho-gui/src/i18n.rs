@@ -307,7 +307,8 @@ pub(crate) fn translated(lang: Lang, zh: &'static str) -> &'static str {
         "仅显示前 {} 条结果" => ("Only the first {} results are shown", "僅顯示前 {} 條結果"),
         "API 限流，请稍后重试" => ("API rate limited; try again later", "API 限流，請稍後重試"),
         "远程搜索失败：{}" => ("Remote search failed: {}", "遠端搜尋失敗：{}"),
-        "远程提交历史尚未支持" => ("Remote commit history is not available yet", "遠端提交歷史尚未支援"),
+        "提交的改动文件超过上限，仅显示前 300 个" => ("The commit changed more files than the cap; only the first 300 are shown", "提交的改動文件超過上限，僅顯示前 300 個"),
+
         "默认分支 {}" => ("Default branch {}", "默認分支 {}"),
         "加载中…" => ("Loading…", "載入中…"),
         "文件树仅显示部分内容" => ("The file tree is partial", "文件樹僅顯示部分內容"),

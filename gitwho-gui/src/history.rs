@@ -27,17 +27,33 @@ pub struct Commit {
     /// The first line of the message.
     pub summary: String,
     pub files: Vec<ChangedFile>,
+    /// The provider's own totals when the list endpoint supplied them;
+    /// `None` until the detail is known (local always knows, and its
+    /// totals come from the files themselves).
+    pub stats: Option<(u32, u32)>,
+    /// Whether the changed files (and so the totals) are known. Local
+    /// commits are always true; remote commits become true once their
+    /// detail has loaded.
+    pub detail_loaded: bool,
+    /// The provider reported more changed files than were returned.
+    pub truncated: bool,
 }
 
 impl Commit {
-    /// The commit's total added lines across its files.
+    /// The commit's total added lines: the provider's total when it gave
+    /// one, otherwise the sum of the known files.
     pub fn added(&self) -> u32 {
-        self.files.iter().map(|file| file.added).sum()
+        self.stats
+            .map(|(added, _)| added)
+            .unwrap_or_else(|| self.files.iter().map(|file| file.added).sum())
     }
 
-    /// The commit's total deleted lines across its files.
+    /// The commit's total deleted lines: the provider's total when it gave
+    /// one, otherwise the sum of the known files.
     pub fn deleted(&self) -> u32 {
-        self.files.iter().map(|file| file.deleted).sum()
+        self.stats
+            .map(|(_, deleted)| deleted)
+            .unwrap_or_else(|| self.files.iter().map(|file| file.deleted).sum())
     }
 }
 
@@ -270,6 +286,9 @@ pub fn parse_log(text: &str) -> Vec<Commit> {
             when: fields[3].to_string(),
             summary: fields[4].to_string(),
             files,
+            stats: None,
+            detail_loaded: true,
+            truncated: false,
         });
     }
     commits
@@ -345,6 +364,41 @@ mod tests {
     use super::*;
 
     const LOG: &str = "\u{1e}aaaa1111\u{1f}aaaa111\u{1f}Ada\u{1f}2 days ago\u{1f}Add history\n\n12\t3\tsrc/main.rs\n-\t-\tlogo.png\n\n\u{1e}bbbb2222\u{1f}bbbb222\u{1f}Grace\u{1f}last week\u{1f}Initial commit\n\n5\t0\tREADME.md\n";
+
+    #[test]
+    fn commit_stats_prefer_provider_totals_and_fall_back_to_files() {
+        let with_stats = Commit {
+            sha: "aaaa1111".to_string(),
+            short: "aaaa111".to_string(),
+            author: "Ada".to_string(),
+            when: "2 days ago".to_string(),
+            summary: "Add history".to_string(),
+            files: vec![
+                ChangedFile {
+                    path: "src/main.rs".to_string(),
+                    added: 12,
+                    deleted: 3,
+                },
+                ChangedFile {
+                    path: "logo.png".to_string(),
+                    added: 0,
+                    deleted: 0,
+                },
+            ],
+            stats: Some((7, 2)),
+            detail_loaded: false,
+            truncated: false,
+        };
+        assert_eq!(with_stats.added(), 7);
+        assert_eq!(with_stats.deleted(), 2);
+
+        let without_stats = Commit {
+            stats: None,
+            ..with_stats
+        };
+        assert_eq!(without_stats.added(), 12);
+        assert_eq!(without_stats.deleted(), 3);
+    }
 
     #[test]
     fn the_log_parses_commits_with_their_numstat_files() {

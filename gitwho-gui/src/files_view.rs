@@ -244,6 +244,16 @@ struct RemoteRepoState {
     /// A search hit waiting for its file to load: (path, query, the line
     /// the provider named, if it named one).
     search_jump: Option<(String, String, Option<usize>)>,
+    /// Whether the commit list was asked for.
+    history_requested: bool,
+    /// Whether the commit list is waiting for its event.
+    history_loading: bool,
+    /// The commit detail being loaded, by sha.
+    detail_loading: Option<String>,
+    /// Why a commit's detail failed, by sha.
+    detail_errors: HashMap<String, String>,
+    /// Loaded commit details, by sha.
+    detail_cache: HashMap<String, crate::remote_repo::RemoteCommitDetail>,
 }
 
 impl RemoteRepoState {
@@ -263,6 +273,11 @@ impl RemoteRepoState {
             search_error: None,
             search_truncated: false,
             search_jump: None,
+            history_requested: false,
+            history_loading: false,
+            detail_loading: None,
+            detail_errors: HashMap::new(),
+            detail_cache: HashMap::new(),
         }
     }
 
@@ -281,6 +296,11 @@ impl RemoteRepoState {
             search_error: None,
             search_truncated: false,
             search_jump: None,
+            history_requested: false,
+            history_loading: false,
+            detail_loading: None,
+            detail_errors: HashMap::new(),
+            detail_cache: HashMap::new(),
         }
     }
 }
@@ -462,6 +482,112 @@ impl FilesView {
         ))));
     }
 
+    /// Asks for the commit list the first time the history panel is shown
+    /// for a remote repository. Local history stays synchronous git.
+    fn request_remote_history_if_needed(&mut self) {
+        if let Some(RepoData::Remote(state)) = &mut self.repo_data {
+            if !state.history_requested {
+                state.history_requested = true;
+                state.history_loading = true;
+                if let Some(session) = &state.session {
+                    session.request(crate::remote_session::RemoteRequest::Commits);
+                }
+            }
+        }
+    }
+
+    /// Whether the remote commit list is loading.
+    fn remote_history_loading(&self) -> bool {
+        matches!(
+            &self.repo_data,
+            Some(RepoData::Remote(state)) if state.history_loading
+        )
+    }
+
+    /// The commit detail being loaded, when one is.
+    fn remote_detail_loading(&self) -> Option<String> {
+        match &self.repo_data {
+            Some(RepoData::Remote(state)) => state.detail_loading.clone(),
+            _ => None,
+        }
+    }
+
+    /// Selects a commit: locally by reading its diff now, remotely by
+    /// asking for (or reusing) its detail and then showing the first file.
+    pub fn select_commit(&mut self, commit_index: usize) {
+        if !self.is_remote() {
+            self.select_history_file(commit_index, 0);
+            return;
+        }
+        let Some(commit) = self.history.get(commit_index) else {
+            return;
+        };
+        let sha = commit.sha.clone();
+        self.history_selected = Some(commit_index);
+        self.history_file = None;
+        self.history_diff.clear();
+        self.history_diff_error = None;
+        let cached = match &mut self.repo_data {
+            Some(RepoData::Remote(state)) => {
+                if let Some(error) = state.detail_errors.get(&sha) {
+                    self.history_diff_error = Some(error.clone());
+                }
+                state.detail_cache.get(&sha).cloned()
+            }
+            _ => None,
+        };
+        if let Some(detail) = cached {
+            self.apply_commit_detail(&sha, &detail);
+            return;
+        }
+        if self.history_diff_error.is_some() {
+            return;
+        }
+        if let Some(RepoData::Remote(state)) = &mut self.repo_data {
+            state.detail_loading = Some(sha.clone());
+            if let Some(session) = &state.session {
+                session.request(crate::remote_session::RemoteRequest::CommitDetail(sha));
+            }
+        }
+    }
+
+    /// Applies a loaded commit detail to the history list, and selects its
+    /// first file when the commit it belongs to is the selected one.
+    fn apply_commit_detail(&mut self, sha: &str, detail: &crate::remote_repo::RemoteCommitDetail) {
+        let position = self.history.iter().position(|commit| commit.sha == sha);
+        if let Some(index) = position {
+            let commit = &mut self.history[index];
+            commit.files = detail.files.clone();
+            commit.detail_loaded = true;
+            commit.truncated = detail.truncated;
+            if self.history_selected == Some(index) {
+                self.history_file = Some(0);
+                self.set_remote_file_diff(sha, 0);
+            }
+        }
+    }
+
+    /// Shows one file of a loaded remote commit: its patch parsed into the
+    /// split diff, or the honest note that the provider gave no patch.
+    fn set_remote_file_diff(&mut self, sha: &str, file_index: usize) {
+        let patch = match &self.repo_data {
+            Some(RepoData::Remote(state)) => state
+                .detail_cache
+                .get(sha)
+                .and_then(|detail| detail.patches.get(file_index).cloned())
+                .flatten(),
+            _ => None,
+        };
+        match patch {
+            Some(patch) => self.history_diff = crate::history::parse_diff(&patch),
+            None => {
+                self.history_diff = vec![crate::history::DiffLine::Note(
+                    crate::i18n::t("这个文件在提交里没有文本差异").to_string(),
+                )]
+            }
+        }
+    }
+
     /// Submits the search panel's query to the remote worker. One request
     /// per submit, never one per keystroke: the search APIs are rate-limited
     /// endpoints of their own.
@@ -595,9 +721,78 @@ impl FilesView {
                 }
                 true
             }
-            // History lands in its own task; until then its events change
-            // nothing here.
-            _ => false,
+            crate::remote_session::RemoteEvent::Commits { result, .. } => {
+                if let Some(RepoData::Remote(state)) = &mut self.repo_data {
+                    if state.generation != generation {
+                        return false;
+                    }
+                    state.history_loading = false;
+                    match result {
+                        Ok(commits) => {
+                            self.history_error = None;
+                            self.history = commits
+                                .into_iter()
+                                .map(|commit| crate::history::Commit {
+                                    sha: commit.sha,
+                                    short: commit.short,
+                                    author: commit.author,
+                                    when: commit.when,
+                                    summary: commit.summary,
+                                    files: Vec::new(),
+                                    stats: commit.stats,
+                                    detail_loaded: false,
+                                    truncated: false,
+                                })
+                                .collect();
+                        }
+                        Err(error) => {
+                            self.history.clear();
+                            self.history_error = Some(error.message);
+                        }
+                    }
+                }
+                true
+            }
+            crate::remote_session::RemoteEvent::CommitDetail { sha, result, .. } => {
+                let selected_sha = self
+                    .history_selected
+                    .and_then(|index| self.history.get(index))
+                    .map(|commit| commit.sha.clone());
+                let mut apply = None;
+                let mut selected_error = None;
+                if let Some(RepoData::Remote(state)) = &mut self.repo_data {
+                    if state.generation != generation {
+                        return false;
+                    }
+                    if state.detail_loading.as_deref() == Some(sha.as_str()) {
+                        state.detail_loading = None;
+                    }
+                    match result {
+                        Ok(detail) => {
+                            state.detail_errors.remove(&sha);
+                            state.detail_cache.insert(sha.clone(), detail.clone());
+                            if selected_sha.as_deref() == Some(sha.as_str()) {
+                                apply = Some(detail);
+                            }
+                        }
+                        Err(error) => {
+                            state
+                                .detail_errors
+                                .insert(sha.clone(), error.message.clone());
+                            if selected_sha.as_deref() == Some(sha.as_str()) {
+                                selected_error = Some(error.message);
+                            }
+                        }
+                    }
+                }
+                if let Some(detail) = apply {
+                    self.apply_commit_detail(&sha, &detail);
+                }
+                if let Some(error) = selected_error {
+                    self.history_diff_error = Some(error);
+                }
+                true
+            }
         }
     }
 
@@ -605,6 +800,22 @@ impl FilesView {
     /// single click action. A file index out of range keeps the commit
     /// selected with an empty diff message instead of panicking.
     pub fn select_history_file(&mut self, commit_index: usize, file_index: usize) {
+        if self.is_remote() {
+            let Some(commit) = self.history.get(commit_index) else {
+                return;
+            };
+            let sha = commit.sha.clone();
+            self.history_selected = Some(commit_index);
+            self.history_diff.clear();
+            self.history_diff_error = None;
+            if commit.files.get(file_index).is_none() {
+                self.history_file = None;
+                return;
+            }
+            self.history_file = Some(file_index);
+            self.set_remote_file_diff(&sha, file_index);
+            return;
+        }
         let Some(commit) = self.history.get(commit_index) else {
             return;
         };
@@ -1139,26 +1350,28 @@ fn render_history_panel(
     inspector: &mut crate::inspector::Inspector,
 ) {
     let theme = ui.theme();
-    let Some(repo) = root else {
-        // Remote history arrives with its own task; until then the panel
-        // says so rather than running git against a repository that is
-        // not on this machine.
-        ui.text(crate::i18n::t("远程提交历史尚未支持"))
-            .muted()
-            .text_sm();
-        return;
-    };
-    if !view.history_loaded {
-        view.history_loaded = true;
-        match crate::history::log(repo, 60) {
-            Ok(commits) => {
-                view.history = commits;
-                view.history_error = None;
+    if let Some(repo) = root {
+        if !view.history_loaded {
+            view.history_loaded = true;
+            match crate::history::log(repo, 60) {
+                Ok(commits) => {
+                    view.history = commits;
+                    view.history_error = None;
+                }
+                Err(error) => {
+                    view.history.clear();
+                    view.history_error = Some(error);
+                }
             }
-            Err(error) => {
-                view.history.clear();
-                view.history_error = Some(error);
-            }
+        }
+    } else {
+        // The remote commit list is asked for the first time the panel is
+        // shown; it lands through the worker's event, never on the frame
+        // loop (R15).
+        view.request_remote_history_if_needed();
+        if view.remote_history_loading() {
+            ui.text(crate::i18n::t("加载中…")).muted().text_sm();
+            return;
         }
     }
     if let Some(error) = &view.history_error {
@@ -1237,7 +1450,7 @@ fn render_history_panel(
                     response.rect(),
                 );
                 if response.clicked() && view.history_selected != Some(ci) {
-                    view.select_history_file(ci, 0);
+                    view.select_commit(ci);
                 }
             }
             HistoryRow::File(ci, fi) => {
@@ -1325,6 +1538,17 @@ fn render_history_diff(
         .history_file
         .and_then(|fi| commit.files.get(fi))
         .cloned();
+    if let Some(loading) = view.remote_detail_loading() {
+        if loading == commit.sha {
+            ui.text(crate::i18n::t("加载中…")).muted().text_sm();
+            return;
+        }
+    }
+    if commit.truncated {
+        ui.text(crate::i18n::t("提交的改动文件超过上限，仅显示前 300 个"))
+            .text_color(theme.warning)
+            .text_sm();
+    }
     ui.row().w_fill().gap(8).items_center().children(|ui| {
         ui.text(commit.short.clone())
             .mono()
@@ -4381,5 +4605,204 @@ mod remote_view_tests {
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].path, "b.rs");
         assert!(error.is_none());
+    }
+
+    fn gitlab_metadata() -> HttpResponse {
+        response(200, &[], r#"{"id":42,"default_branch":"main"}"#)
+    }
+
+    fn gitlab_commits() -> HttpResponse {
+        response(
+            200,
+            &[],
+            r#"[{"id":"1234567890","short_id":"1234567","author_name":"Ada","authored_date":"2026-12-02T01:00:00Z","title":"feat: two","stats":{"additions":7,"deletions":2,"total":9}}]"#,
+        )
+    }
+
+    fn github_commits() -> HttpResponse {
+        response(
+            200,
+            &[],
+            r#"[{"sha":"abcdef123456","commit":{"author":{"name":"Ada","date":"2026-12-01T10:02:03Z"},"message":"fix: one"}}]"#,
+        )
+    }
+
+    #[test]
+    fn remote_history_loads_on_panel_open_and_shows_gitlab_stats() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let transport = FakeTransport::slow(vec![
+            gitlab_metadata(),
+            tree(false, false),
+            gitlab_commits(),
+        ]);
+        let view = open_remote_provider(dir.path(), "gitlab", transport.clone());
+        let (mut ctx, mut target, mut app) = host(view);
+        settle(&mut app.view);
+        app.view.panel = Panel::History;
+        ctx.frame(&mut target, &mut app);
+        assert!(
+            matches!(
+                &app.view.repo_data,
+                Some(RepoData::Remote(state)) if state.history_requested
+            ),
+            "switching to the history panel asks for the commits"
+        );
+        assert!(
+            screen_text(&ctx).contains(crate::i18n::t("加载中…")),
+            "the commits are loading"
+        );
+        settle(&mut app.view);
+        ctx.frame(&mut target, &mut app);
+        let text = screen_text(&ctx);
+        for expected in ["1234567", "Ada", "2026-12-02", "feat: two", "+7", "-2"] {
+            assert!(
+                text.contains(expected),
+                "the commit row must show {expected}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn github_commit_list_shows_no_fake_zero_stats_until_detail() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let transport = FakeTransport::new(vec![
+            metadata(),
+            tree(false, false),
+            github_commits(),
+            response(
+                200,
+                &[],
+                r#"{"sha":"abcdef123456","files":[
+                    {"filename":"src/a.rs","additions":3,"deletions":1,"patch":"@@ -1 +1,2 @@\n-old\n+new"},
+                    {"filename":"assets/logo.png","additions":0,"deletions":0}
+                ]}"#,
+            ),
+        ]);
+        let view = open_remote_provider(dir.path(), "github", transport);
+        let (mut ctx, mut target, mut app) = host(view);
+        settle(&mut app.view);
+        app.view.panel = Panel::History;
+        ctx.frame(&mut target, &mut app);
+        settle(&mut app.view);
+        ctx.frame(&mut target, &mut app);
+        let text = screen_text(&ctx);
+        assert!(
+            !text.contains("+0") && !text.contains(" -0"),
+            "a commit without detail must not fake zero stats: {text}"
+        );
+
+        click_text(&mut ctx, &mut target, &mut app, "fix: one");
+        settle(&mut app.view);
+        ctx.frame(&mut target, &mut app);
+        let text = screen_text(&ctx);
+        assert!(
+            text.contains("+3") && text.contains("-1"),
+            "the detail's counts show once it lands: {text}"
+        );
+        assert!(app.view.history[0].detail_loaded);
+        let rows = crate::history::split_rows(&app.view.history_diff);
+        assert!(
+            rows.iter()
+                .any(|row| matches!(row, crate::history::DiffRow::Pair { .. })),
+            "the patch renders as split rows"
+        );
+
+        click_text(&mut ctx, &mut target, &mut app, "assets/logo.png");
+        ctx.frame(&mut target, &mut app);
+        let text = screen_text(&ctx);
+        assert!(
+            text.contains(crate::i18n::t("这个文件在提交里没有文本差异")),
+            "a file without a patch says so: {text}"
+        );
+    }
+
+    #[test]
+    fn gitlab_remote_history_detail_maps_too_large_and_truncated_note() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let items: Vec<String> = (0..301)
+            .map(|index| {
+                if index == 0 {
+                    r#"{"old_path":"big.bin","new_path":"big.bin","too_large":true,"diff":""}"#
+                        .to_string()
+                } else {
+                    format!(
+                        r#"{{"old_path":"f{index}.rs","new_path":"f{index}.rs","diff":"@@ -1 +1 @@\n-a\n+b"}}"#
+                    )
+                }
+            })
+            .collect();
+        let transport = FakeTransport::new(vec![
+            gitlab_metadata(),
+            tree(false, false),
+            gitlab_commits(),
+            response(200, &[], &format!("[{}]", items.join(","))),
+        ]);
+        let view = open_remote_provider(dir.path(), "gitlab", transport);
+        let (mut ctx, mut target, mut app) = host(view);
+        settle(&mut app.view);
+        app.view.panel = Panel::History;
+        ctx.frame(&mut target, &mut app);
+        settle(&mut app.view);
+        ctx.frame(&mut target, &mut app);
+        click_text(&mut ctx, &mut target, &mut app, "feat: two");
+        settle(&mut app.view);
+        ctx.frame(&mut target, &mut app);
+        let text = screen_text(&ctx);
+        assert!(
+            text.contains(crate::i18n::t("提交的改动文件超过上限，仅显示前 300 个")),
+            "the file cap is said, not silent: {text}"
+        );
+        click_text(&mut ctx, &mut target, &mut app, "big.bin");
+        ctx.frame(&mut target, &mut app);
+        let text = screen_text(&ctx);
+        assert!(
+            text.contains(crate::i18n::t("这个文件在提交里没有文本差异")),
+            "a too-large file says it has no textual diff: {text}"
+        );
+    }
+
+    #[test]
+    fn remote_history_detail_loading_ignores_stale_commit_selection() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let commits = r#"[
+            {"id":"aaaa1111111","short_id":"aaaa111","author_name":"Ada","authored_date":"2026-12-01T00:00:00Z","title":"first"},
+            {"id":"bbbb2222222","short_id":"bbbb222","author_name":"Grace","authored_date":"2026-12-02T00:00:00Z","title":"second"}
+        ]"#;
+        let transport = FakeTransport::new(vec![
+            gitlab_metadata(),
+            tree(false, false),
+            response(200, &[], commits),
+        ]);
+        let view = open_remote_provider(dir.path(), "gitlab", transport);
+        let (mut ctx, mut target, mut app) = host(view);
+        settle(&mut app.view);
+        app.view.panel = Panel::History;
+        ctx.frame(&mut target, &mut app);
+        settle(&mut app.view);
+        let generation = remote_generation(&app.view);
+
+        app.view.select_commit(1);
+        app.view.apply_remote_event(RemoteEvent::CommitDetail {
+            generation,
+            sha: "aaaa1111111".to_string(),
+            result: Ok(crate::remote_repo::RemoteCommitDetail {
+                files: vec![crate::history::ChangedFile {
+                    path: "a.rs".to_string(),
+                    added: 1,
+                    deleted: 0,
+                }],
+                patches: vec![Some("@@ -1 +1 @@\n-a\n+b".to_string())],
+                truncated: false,
+            }),
+        });
+        assert_eq!(app.view.history_selected, Some(1), "the selection stays");
+        assert!(
+            !app.view.history[1].detail_loaded,
+            "the selected commit is still waiting for its own detail"
+        );
+        assert!(
+            app.view.history_file.is_none(),
+            "another commit's detail did not select a file here"
+        );
     }
 }
