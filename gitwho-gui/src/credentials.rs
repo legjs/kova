@@ -288,6 +288,150 @@ pub fn check(
     }
 }
 
+/// The GitLab user an access token belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitlabUser {
+    pub username: String,
+    pub email: Option<String>,
+    pub name: Option<String>,
+}
+
+/// Asks GitLab who a Personal Access Token belongs to (`GET /api/v4/user`).
+/// This is what turns a token into the account's login/email/name, so the
+/// new-account form needs only server + token.
+pub fn gitlab_user(scheme: &str, host: &str, token: &str) -> Result<GitlabUser, String> {
+    let client = reqwest::blocking::Client::builder()
+        .user_agent(concat!("kova/", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .map_err(|error| error.to_string())?;
+    let response = client
+        .get(format!("{scheme}://{host}/api/v4/user"))
+        .header("PRIVATE-TOKEN", token)
+        .send()
+        .map_err(|error| {
+            crate::i18n::fill(
+                crate::i18n::t("GitLab API 请求失败：{}"),
+                &[crate::i18n::arg(&error)],
+            )
+        })?;
+    if !response.status().is_success() {
+        return Err(crate::i18n::fill(
+            crate::i18n::t("GitLab API 认证失败：请确认 Access Token 有效且 scope 含 api（{}）"),
+            &[crate::i18n::arg(&format!(
+                "HTTP {}",
+                response.status().as_u16()
+            ))],
+        ));
+    }
+    let body = response.text().map_err(|error| error.to_string())?;
+    let value: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|_| crate::i18n::t("GitLab API 返回了无法解析的数据").to_string())?;
+    let text = |key: &str| -> Option<String> {
+        value
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let username = text("username")
+        .ok_or_else(|| crate::i18n::t("GitLab API 返回了无法解析的数据").to_string())?;
+    Ok(GitlabUser {
+        username,
+        email: text("email"),
+        name: text("name"),
+    })
+}
+
+/// An http(s) server found in the keychain metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredServer {
+    pub scheme: String,
+    pub host: String,
+    pub username: String,
+}
+
+/// Finds local http(s) servers with a saved keychain credential, from
+/// `security dump-keychain` metadata only (no secret is read; `-d` is not
+/// used). This is how the device's already-working GitLab server is found
+/// when the account is added.
+pub fn discover_servers(run: &dyn CommandRun) -> Vec<DiscoveredServer> {
+    match run.run("security", &["dump-keychain"]) {
+        Ok(Some(captured)) if captured.success => parse_keychain_servers(&captured.stdout),
+        _ => Vec::new(),
+    }
+}
+
+/// Parses `security dump-keychain` output into inet entries with an http(s)
+/// protocol. One item's attributes span several lines; a new `keychain:`
+/// line starts the next item.
+pub fn parse_keychain_servers(dump: &str) -> Vec<DiscoveredServer> {
+    let mut out: Vec<DiscoveredServer> = Vec::new();
+    let mut scheme: Option<String> = None;
+    let mut host: Option<String> = None;
+    let mut account: Option<String> = None;
+    let mut in_item = false;
+    let mut flush =
+        |scheme: &mut Option<String>, host: &mut Option<String>, account: &mut Option<String>| {
+            if let (Some(scheme), Some(host)) = (scheme.take(), host.take()) {
+                if !host.is_empty() {
+                    let username = account.take().unwrap_or_default();
+                    if !out
+                        .iter()
+                        .any(|seen| seen.scheme == scheme && seen.host == host)
+                    {
+                        out.push(DiscoveredServer {
+                            scheme,
+                            host,
+                            username,
+                        });
+                    }
+                }
+            }
+            *account = None;
+        };
+    for line in dump.lines() {
+        if line.starts_with("keychain:") {
+            if in_item {
+                flush(&mut scheme, &mut host, &mut account);
+            }
+            in_item = true;
+            continue;
+        }
+        if !in_item {
+            continue;
+        }
+        if line.contains("\"ptcl\"") {
+            if line.contains("\"http\"") {
+                scheme = Some("http".to_string());
+            } else if line.contains("\"https\"") {
+                scheme = Some("https".to_string());
+            }
+        } else if line.contains("0x00000007 <blob>=") || line.contains("\"srvr\"<blob>=") {
+            // Attribute 7 is the server for an internet password.
+            if let Some(value) = quoted(line) {
+                host = Some(value);
+            }
+        } else if line.contains("\"acct\"<blob>=") {
+            account = quoted(line);
+        }
+    }
+    if in_item {
+        flush(&mut scheme, &mut host, &mut account);
+    }
+    out
+}
+
+fn quoted(line: &str) -> Option<String> {
+    let start = line.find('=')? + 1;
+    let rest = line[start..].trim();
+    let value = rest.trim_start_matches('"');
+    let end = value.rfind('"')?;
+    let value = &value[..end];
+    (!value.is_empty() && value != "<NULL>").then(|| value.to_string())
+}
+
 /// A keychain change asked for in the dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CredentialAction {
@@ -611,5 +755,55 @@ mod identity_tests {
         };
         let identity = github_identity(&run).expect("identity");
         assert_eq!(identity.login, "acme-user");
+    }
+}
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+
+    #[test]
+    fn keychain_metadata_finds_http_servers_without_reading_secrets() {
+        let dump = r#"keychain: "/Users/acme/Library/Keychains/login.keychain-db"
+version: 512
+class: "inet"
+attributes:
+    "acct"<blob>="acme"
+    "ptcl"<uint32>="http"
+    "srvr"<blob>="gitlab.example.com"
+    "path"<blob>=<NULL>
+keychain: "/Users/acme/Library/Keychains/login.keychain-db"
+version: 512
+class: "inet"
+attributes:
+    "acct"<blob>="other"
+    "ptcl"<uint32>="https"
+    "srvr"<blob>="gitlab.example.org"
+    "0x00000007"<blob>="gitlab.example.org"
+keychain: "/Users/acme/Library/Keychains/login.keychain-db"
+version: 512
+class: "inet"
+attributes:
+    "acct"<blob>="smb"
+    "ptcl"<uint32>="smb "
+    "srvr"<blob>="fileserver"
+"#;
+        let servers = parse_keychain_servers(dump);
+        assert_eq!(
+            servers,
+            vec![
+                DiscoveredServer {
+                    scheme: "http".to_string(),
+                    host: "gitlab.example.com".to_string(),
+                    username: "acme".to_string(),
+                },
+                DiscoveredServer {
+                    scheme: "https".to_string(),
+                    host: "gitlab.example.org".to_string(),
+                    username: "other".to_string(),
+                },
+            ]
+        );
+        assert!(parse_keychain_servers("").is_empty());
     }
 }

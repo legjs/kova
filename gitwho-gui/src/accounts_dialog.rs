@@ -42,6 +42,13 @@ pub struct AccountsDialog {
     pub needs_cred_check: bool,
     /// Whether a background credential probe is running.
     pub cred_checking: bool,
+    /// Whether a new GitLab account has been connected (token verified and
+    /// login/email fetched): identity fields show after that.
+    pub gitlab_connected: bool,
+    /// A GitLab connection request: (scheme, host, token).
+    pending_gitlab_connect: Option<(String, String, String)>,
+    /// Whether the one-time keychain server discovery ran.
+    gitlab_discovery_started: bool,
     /// The (provider, url, login) the last status was checked for.
     cred_key: Option<(String, Option<String>, String)>,
     /// Whether save/delete changed accounts.toml (the app reloads its own
@@ -99,6 +106,9 @@ impl AccountsDialog {
             cred_status: None,
             needs_cred_check: false,
             cred_checking: false,
+            gitlab_connected: false,
+            pending_gitlab_connect: None,
+            gitlab_discovery_started: false,
             cred_key: None,
             accounts_changed: false,
             pending_account_check: None,
@@ -154,6 +164,9 @@ impl AccountsDialog {
         self.cred_notice_ok = true;
         self.http_notice = None;
         self.http_notice_ok = true;
+        self.gitlab_connected = self.editing.is_some();
+        self.pending_gitlab_connect = None;
+        self.gitlab_discovery_started = false;
         self.http_secret.clear();
         self.needs_cred_check = true;
     }
@@ -363,6 +376,120 @@ impl AccountsDialog {
             }
         };
         self.pending_credential = Some(action);
+    }
+
+    /// Requests connecting a GitLab account with the token in the form:
+    /// the app verifies it against /api/v4/user, stores it in the keychain
+    /// and fills the identity fields.
+    pub fn request_gitlab_connect(&mut self) {
+        let (_, url, _) = self.credential_form();
+        let Some((scheme, host)) = url.as_deref().and_then(crate::credentials::split_url) else {
+            self.http_notice = Some(crate::i18n::t("服务器地址无效").to_string());
+            self.http_notice_ok = false;
+            return;
+        };
+        if self.http_secret.trim().is_empty() {
+            self.http_notice = Some(crate::i18n::t("请填写 GitLab Access Token").to_string());
+            self.http_notice_ok = false;
+            return;
+        }
+        self.pending_gitlab_connect = Some((scheme, host, self.http_secret.trim().to_string()));
+    }
+
+    /// Takes the pending GitLab connection request.
+    pub fn take_gitlab_connect(&mut self) -> Option<(String, String, String)> {
+        self.pending_gitlab_connect.take()
+    }
+
+    /// Applies a GitLab connection: fills login/email/name/matches from the
+    /// token's user, marks the account connected and reports the reason on
+    /// failure.
+    pub fn apply_gitlab_connect(
+        &mut self,
+        scheme: &str,
+        host: &str,
+        result: Result<crate::credentials::GitlabUser, String>,
+    ) {
+        match result {
+            Ok(user) => {
+                let (login, email, name) = (user.username, user.email, user.name);
+                let form = self.form_mut();
+                form.url = format!("{scheme}://{host}");
+                form.login = login.clone();
+                if form.email.trim().is_empty() {
+                    if let Some(email) = email {
+                        form.email = email;
+                    }
+                }
+                if form.git_name.trim().is_empty() {
+                    if let Some(name) = name {
+                        form.git_name = name;
+                    }
+                }
+                if form.name.trim().is_empty() {
+                    form.name = login.clone();
+                }
+                if form.matches.trim().is_empty() {
+                    form.matches = format!("{host}/{login}/**");
+                }
+                self.http_secret.clear();
+                self.gitlab_connected = true;
+                self.needs_cred_check = true;
+                self.http_notice = Some(crate::i18n::fill(
+                    crate::i18n::t("GitLab 已连接：{}"),
+                    &[crate::i18n::arg(&login)],
+                ));
+                self.http_notice_ok = true;
+            }
+            Err(error) => {
+                self.http_notice = Some(error);
+                self.http_notice_ok = false;
+            }
+        }
+    }
+
+    /// Whether the form is a new GitLab account with no server yet, so the
+    /// keychain discovery should run once.
+    pub fn wants_gitlab_discovery(&self) -> bool {
+        let form = if self.editing.is_some() {
+            &self.view.form
+        } else {
+            &self.draft
+        };
+        form.provider == "gitlab"
+            && form.url.trim().is_empty()
+            && self.adding
+            && !self.gitlab_discovery_started
+    }
+
+    /// Fills the server (and username hint) from the keychain discovery.
+    pub fn apply_discovered_servers(&mut self, servers: Vec<crate::credentials::DiscoveredServer>) {
+        if self.editing.is_some() {
+            return;
+        }
+        let Some(server) = servers.into_iter().next() else {
+            return;
+        };
+        let form = self.form_mut();
+        if form.provider == "gitlab" && form.url.trim().is_empty() {
+            form.url = format!("{}://{}", server.scheme, server.host);
+            if self.http_user.trim().is_empty() {
+                self.http_user = server.username.clone();
+            }
+            self.http_notice = Some(crate::i18n::fill(
+                crate::i18n::t("已自动发现 GitLab：{}（用户 {}）"),
+                &[
+                    crate::i18n::arg(&format!("{}://{}", server.scheme, server.host)),
+                    crate::i18n::arg(&server.username),
+                ],
+            ));
+            self.http_notice_ok = true;
+        }
+    }
+
+    /// Marks the one-time discovery as started (the app runs it).
+    pub fn start_gitlab_discovery(&mut self) {
+        self.gitlab_discovery_started = true;
     }
 
     /// Takes the pending keychain action for app.update to apply.
@@ -671,6 +798,28 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                         };
                         ui.column().w_fill().gap(10).children(|ui| {
                             ui.text(title).muted().text_sm();
+                            // The provider comes first: the authorization
+                            // actions below belong to it, so switching type
+                            // must not be buried under the form.
+                            let provider_before = dialog.form_mut().provider.clone();
+                            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                ui.text(crate::i18n::t("提供方"))
+                                    .muted()
+                                    .text_sm()
+                                    .w(80.0);
+                                let form = dialog.form_mut();
+                                let options: Vec<(String, &str)> = crate::accounts_view::PROVIDERS
+                                    .iter()
+                                    .map(|(v, l)| (v.to_string(), *l))
+                                    .collect();
+                                ui.combobox(&mut form.provider, &options).w(180.0);
+                            });
+                            if dialog.form_mut().provider != provider_before {
+                                dialog.gitlab_connected = false;
+                                dialog.gitlab_discovery_started = false;
+                                dialog.cred_notice = None;
+                                dialog.http_notice = None;
+                            }
                             ui.text(crate::i18n::t("授权与凭据")).font_semibold().text_sm();
                             // Authorize first: GitHub/Gitea login opens the
                             // browser and fills the account details when it
@@ -749,26 +898,57 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                                 };
                                 ui.text(notice.clone()).text_size(11.0).text_color(color);
                             }
+                            if auth_provider == "gitlab" {
+                                ui.text(crate::i18n::t("GitLab Access Token（scope api）"))
+                                    .muted()
+                                    .text_sm();
+                                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                    ui.text_input(&mut dialog.http_secret)
+                                        .password()
+                                        .placeholder("glpat-…")
+                                        .small()
+                                        .w_fill();
+                                    if ui
+                                        .button(crate::i18n::t("连接 GitLab"))
+                                        .small()
+                                        .primary()
+                                        .clicked()
+                                    {
+                                        dialog.request_gitlab_connect();
+                                    }
+                                });
+                                if !dialog.gitlab_connected {
+                                    ui.text(crate::i18n::t("连接后将自动填写登录名和邮箱"))
+                                        .muted()
+                                        .text_size(11.0);
+                                }
+                                if let Some(notice) = &dialog.http_notice {
+                                    let color = if dialog.http_notice_ok {
+                                        theme.success
+                                    } else {
+                                        theme.danger
+                                    };
+                                    ui.text(notice.clone()).text_size(11.0).text_color(color);
+                                }
+                            }
                             ui.row().w_fill().h(1.0).bg(theme.border);
                             let show_advanced =
                                 dialog.editing.is_some() || dialog.show_advanced;
+                            let provider_now = dialog.credential_form().0;
+                            let identity_visible = dialog.editing.is_some()
+                                || provider_now != "gitlab"
+                                || dialog.gitlab_connected;
                             {
                             let form = dialog.form_mut();
                             let label = |ui: &mut Ui<'_>, text: &str| {
                                 ui.text(text).muted().text_sm().w(80.0);
                             };
-                            ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                label(ui, crate::i18n::t("名称"));
-                                ui.text_input(&mut form.name).small().w_fill();
-                            });
-                            ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                label(ui, crate::i18n::t("提供方"));
-                                let options: Vec<(String, &str)> = crate::accounts_view::PROVIDERS
-                                    .iter()
-                                    .map(|(v, l)| (v.to_string(), *l))
-                                    .collect();
-                                ui.combobox(&mut form.provider, &options).w(180.0);
-                            });
+                            if identity_visible {
+                                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                    label(ui, crate::i18n::t("名称"));
+                                    ui.text_input(&mut form.name).small().w_fill();
+                                });
+                            }
                             if form.provider != "github" {
                                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                                     label(ui, crate::i18n::t("服务器"));
@@ -780,14 +960,16 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                             } else {
                                 form.url.clear();
                             }
-                            ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                label(ui, crate::i18n::t("登录名"));
-                                ui.text_input(&mut form.login).small().w_fill();
-                            });
-                            ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                label(ui, crate::i18n::t("邮箱"));
-                                ui.text_input(&mut form.email).small().w_fill();
-                            });
+                            if identity_visible {
+                                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                    label(ui, crate::i18n::t("登录名"));
+                                    ui.text_input(&mut form.login).small().w_fill();
+                                });
+                                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                    label(ui, crate::i18n::t("邮箱"));
+                                    ui.text_input(&mut form.email).small().w_fill();
+                                });
+                            }
                             if show_advanced {
                             ui.row().w_fill().gap(8).items_center().children(|ui| {
                                 label(ui, crate::i18n::t("SSH 私钥"));
@@ -837,7 +1019,7 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                             }
                             // HTTP credentials for the http(s) server.
                             let (provider, url, login) = dialog.credential_form();
-                            if provider == "gitlab" || provider == "gitea" {
+                            if provider == "gitea" {
                                 if let Some((scheme, host)) =
                                     url.as_deref().and_then(crate::credentials::split_url)
                                 {
@@ -849,13 +1031,6 @@ pub fn show(ui: &mut Ui<'_>, dialog: &mut AccountsDialog, path: Option<&Path>) {
                                     ))
                                     .muted()
                                     .text_size(11.0);
-                                    if provider == "gitlab" {
-                                        ui.text(crate::i18n::t(
-                                            "GitLab 的密码请填 Personal Access Token（scope api），用于 HTTPS 和仓库列表",
-                                        ))
-                                        .muted()
-                                        .text_size(11.0);
-                                    }
                                     ui.row().w_fill().gap(8).items_center().children(|ui| {
                                         ui.text(crate::i18n::t("用户名"))
                                             .muted()
@@ -1426,6 +1601,57 @@ mod auth_tests {
             dialog.cred_status.as_ref().map(|s| s.detail.as_str()),
             Some("ok")
         );
+    }
+
+    #[test]
+    fn a_gitlab_token_fills_the_account_fields() {
+        let mut dialog = AccountsDialog::new(None);
+        dialog.open(None);
+        dialog.begin_new();
+        dialog.draft.provider = "gitlab".to_string();
+        dialog.draft.url = "http://192.168.13.168".to_string();
+        dialog.http_secret = "glpat-secret".to_string();
+        dialog.request_gitlab_connect();
+        let (scheme, host, token) = dialog.take_gitlab_connect().expect("connect request");
+        assert_eq!(scheme, "http");
+        assert_eq!(host, "192.168.13.168");
+        assert_eq!(token, "glpat-secret");
+        assert!(!dialog.gitlab_connected);
+        assert!(
+            dialog.draft.login.is_empty(),
+            "identity waits for the connection"
+        );
+
+        dialog.apply_gitlab_connect(
+            &scheme,
+            &host,
+            Ok(crate::credentials::GitlabUser {
+                username: "acme-gl".to_string(),
+                email: Some("acme@example.net".to_string()),
+                name: Some("Acme GL".to_string()),
+            }),
+        );
+        assert!(dialog.gitlab_connected);
+        assert!(dialog.http_secret.is_empty(), "the token does not linger");
+        assert_eq!(dialog.draft.login, "acme-gl");
+        assert_eq!(dialog.draft.email, "acme@example.net");
+        assert_eq!(dialog.draft.git_name, "Acme GL");
+        assert_eq!(dialog.draft.name, "acme-gl");
+        assert_eq!(dialog.draft.matches, "192.168.13.168/acme-gl/**");
+        assert!(dialog.http_notice_ok, "{:?}", dialog.http_notice);
+
+        // A refused token is reported and the account stays unconnected.
+        let mut dialog = AccountsDialog::new(None);
+        dialog.open(None);
+        dialog.begin_new();
+        dialog.draft.provider = "gitlab".to_string();
+        dialog.draft.url = "http://192.168.13.168".to_string();
+        dialog.http_secret = "bad".to_string();
+        dialog.request_gitlab_connect();
+        let (scheme, host, _) = dialog.take_gitlab_connect().unwrap();
+        dialog.apply_gitlab_connect(&scheme, &host, Err("401 Unauthorized".to_string()));
+        assert!(!dialog.gitlab_connected);
+        assert!(!dialog.http_notice_ok);
     }
 
     #[test]

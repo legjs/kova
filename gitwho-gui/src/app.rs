@@ -23,6 +23,15 @@ use crate::repos_view::{self, ReposView};
 use crate::theme;
 use crate::widgets;
 
+/// One GitLab connection's outcome: (scheme, host, user-or-error).
+type GitlabConnectOutcome = (
+    String,
+    String,
+    Result<crate::credentials::GitlabUser, String>,
+);
+/// Servers found in the keychain metadata when adding a GitLab account.
+type DiscoveredServers = Vec<crate::credentials::DiscoveredServer>;
+
 /// The (provider, url, login) key a credential probe was asked for.
 type CredentialKey = (String, Option<String>, String);
 /// One background credential probe outcome: its key and result.
@@ -59,6 +68,10 @@ pub struct GitwhoApp {
     accounts_cred_rx: Option<std::sync::mpsc::Receiver<CredentialProbe>>,
     /// A saved account's background usability check.
     accounts_check_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    /// A GitLab connection's outcome: scheme, host and the user (or error).
+    gitlab_connect_rx: Option<std::sync::mpsc::Receiver<GitlabConnectOutcome>>,
+    /// The keychain server discovery for a new GitLab account.
+    gitlab_discovery_rx: Option<std::sync::mpsc::Receiver<DiscoveredServers>>,
     /// The account selected in the repositories panel on the last frame:
     /// a change clears the previous preview and refreshes automatically.
     last_selected_account: Option<String>,
@@ -132,6 +145,8 @@ impl Default for GitwhoApp {
             accounts_dialog: crate::accounts_dialog::AccountsDialog::new(None),
             accounts_cred_rx: None,
             accounts_check_rx: None,
+            gitlab_connect_rx: None,
+            gitlab_discovery_rx: None,
             last_selected_account: None,
         }
     }
@@ -158,6 +173,8 @@ impl GitwhoApp {
             accounts_dialog: crate::accounts_dialog::AccountsDialog::new(path.as_deref()),
             accounts_cred_rx: None,
             accounts_check_rx: None,
+            gitlab_connect_rx: None,
+            gitlab_discovery_rx: None,
             last_selected_account: None,
             path,
             avatars_asked: false,
@@ -384,6 +401,53 @@ impl App for GitwhoApp {
                         &login,
                     );
                     let _ = sender.send(result);
+                    waker.wake();
+                });
+            }
+            if let Some(receiver) = &self.gitlab_connect_rx {
+                if let Ok((scheme, host, result)) = receiver.try_recv() {
+                    self.gitlab_connect_rx = None;
+                    self.accounts_dialog
+                        .apply_gitlab_connect(&scheme, &host, result);
+                }
+            }
+            if let Some((scheme, host, token)) = self.accounts_dialog.take_gitlab_connect() {
+                let (sender, receiver) = std::sync::mpsc::channel();
+                self.gitlab_connect_rx = Some(receiver);
+                let waker = app.waker();
+                std::thread::spawn(move || {
+                    let result =
+                        crate::credentials::gitlab_user(&scheme, &host, &token).and_then(|user| {
+                            crate::credentials::apply_keychain(
+                                &crate::credentials::CredentialAction::Store {
+                                    scheme: scheme.clone(),
+                                    host: host.clone(),
+                                    username: user.username.clone(),
+                                    secret: token.clone(),
+                                },
+                                &crate::credentials::ProcessRun,
+                            )?;
+                            Ok(user)
+                        });
+                    let _ = sender.send((scheme, host, result));
+                    waker.wake();
+                });
+            }
+            if let Some(receiver) = &self.gitlab_discovery_rx {
+                if let Ok(servers) = receiver.try_recv() {
+                    self.gitlab_discovery_rx = None;
+                    self.accounts_dialog.apply_discovered_servers(servers);
+                }
+            }
+            if self.accounts_dialog.wants_gitlab_discovery() {
+                self.accounts_dialog.start_gitlab_discovery();
+                let (sender, receiver) = std::sync::mpsc::channel();
+                self.gitlab_discovery_rx = Some(receiver);
+                let waker = app.waker();
+                std::thread::spawn(move || {
+                    let servers =
+                        crate::credentials::discover_servers(&crate::credentials::ProcessRun);
+                    let _ = sender.send(servers);
                     waker.wake();
                 });
             }
@@ -1014,6 +1078,41 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                 filter.rect(),
             );
 
+            // A refresh is running: say so here, where the list is --
+            // the repositories panel's own loading row is not on screen in
+            // this layout, so a switch would otherwise look frozen.
+            if app.repos.refreshing {
+                ui.row()
+                    .w_fill()
+                    .px(8)
+                    .py(6)
+                    .gap(8)
+                    .items_center()
+                    .children(|ui| {
+                        ui.button(crate::i18n::t("正在刷新仓库列表…"))
+                            .loading(true)
+                            .small()
+                            .ghost();
+                        ui.text(crate::i18n::t("正在刷新仓库列表…"))
+                            .muted()
+                            .text_sm();
+                    });
+            }
+            // A listing failure is a fact about the account: shown here,
+            // not swallowed (a GitLab token/scope error used to vanish and
+            // leave an empty list).
+            for (account, message) in &app.repos.state.failures {
+                ui.alert(format!(
+                    "{}：{}",
+                    account,
+                    crate::messages::repos_error(message)
+                ))
+                .danger();
+            }
+            if let Some(error) = &app.repos.error {
+                ui.alert(error.clone()).danger();
+            }
+
             // The list, scrolling: the repositories in the shared order
             // (own first by recency, then the rest), the shared filter
             // and search applied -- one function decides what both this
@@ -1023,6 +1122,10 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
             ui.scroll().w_fill().h_fill().px(8).gap(2).children(|ui| {
                 if !listed {
                     ui.text(crate::i18n::t("点右上「刷新仓库列表」列出仓库"))
+                        .muted()
+                        .text_sm();
+                } else if repos.is_empty() && !app.repos.refreshing {
+                    ui.text(crate::i18n::t("这些账号下没有仓库"))
                         .muted()
                         .text_sm();
                 }
@@ -1727,6 +1830,29 @@ mod tests {
                 .iter()
                 .any(|row| row.name == "LocalGitLab"),
             "the sidebar's account list must show the new account"
+        );
+    }
+
+    /// A refresh shows a visible loading line in the repositories sidebar
+    /// (the layout that is actually on screen), not a frozen list.
+    #[test]
+    fn the_sidebar_shows_the_refreshing_state() {
+        let (_dir, path) = two_accounts();
+        let mut ctx = Context::new(theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        app.repos.refreshing = true;
+        ctx.frame(&mut target, &mut app);
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().or_else(|| node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains("正在刷新仓库列表…"),
+            "the sidebar must show the loading state: {text}"
         );
     }
 

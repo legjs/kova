@@ -40,6 +40,13 @@ Kova repository: <https://github.com/legjs/kova>
   writes). The form has an **Authorization & credentials** section:
   - credential status probe for the account (gh login, tea login, GitLab
     keychain entry — read-only, never printing tokens);
+  - **GitLab**: only the server and a Personal Access Token (scope `api`)
+    are needed; the token is verified against `/api/v4/user`, the login/
+    email/git name/matches are filled from the answer and the token goes
+    to the keychain for HTTPS. A new GitLab account discovers the server
+    (and username) from the keychain metadata of existing http(s)
+    credentials, so a machine that already pushes to the company GitLab
+    needs no typing beyond the token.
   - **embedded CLI login** for gh and tea behind a pseudo-terminal:
     GitHub runs `gh auth login --web --clipboard --hostname github.com
     --git-protocol https`, automatically answers gh's git-credentials and
