@@ -910,16 +910,44 @@ fn doctor_report() -> Result<ExitCode, String> {
 
     for finding in &findings {
         let tag = match finding.level {
-            gitwho::doctor::Level::Ok => "ok  ",
-            gitwho::doctor::Level::Warn => "warn",
-            gitwho::doctor::Level::Problem => "FAIL",
+            gitwho::doctor::Level::Ok => gitwho::cli_i18n::t("ok  ", "正常 "),
+            gitwho::doctor::Level::Warn => gitwho::cli_i18n::t("warn", "警告"),
+            gitwho::doctor::Level::Problem => gitwho::cli_i18n::t("FAIL", "失败"),
         };
-        println!("{tag} [{}] {}", finding.check, finding.message);
+        let check = gitwho::cli_i18n::t(
+            match finding.check.as_str() {
+                "permissions" => "permissions",
+                "tokens" => "tokens",
+                "config" => "config",
+                "ambient" => "ambient",
+                "git" => "git",
+                "identity" => "identity",
+                "leftovers" => "leftovers",
+                _ => "doctor",
+            },
+            match finding.check.as_str() {
+                "permissions" => "权限",
+                "tokens" => "凭据",
+                "config" => "配置",
+                "ambient" => "环境",
+                "git" => "git 接线",
+                "identity" => "身份",
+                "leftovers" => "遗留文件",
+                _ => "检查",
+            },
+        );
+        println!("{tag} [{check}] {}", finding.message);
     }
 
     if gitwho::doctor::has_problems(&findings) {
         println!();
-        println!("doctor found problems; nothing was changed");
+        println!(
+            "{}",
+            gitwho::cli_i18n::t(
+                "doctor found problems; nothing was changed",
+                "doctor 发现问题；未做任何修改",
+            )
+        );
         return Ok(ExitCode::FAILURE);
     }
     Ok(ExitCode::SUCCESS)

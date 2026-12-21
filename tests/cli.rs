@@ -474,6 +474,57 @@ fn a_missing_home_does_not_read_config_from_the_working_directory() {
 }
 
 // Modes only exist where `doctor::check_permissions` does.
+#[test]
+fn doctor_findings_follow_the_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let fakes = fixture(dir.path());
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .arg("doctor")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GITWHO_CONFIG", dir.path().join("accounts.toml"))
+        .env("PATH", fakes.path())
+        .env("KOVA_LANG", "zh-CN")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("[权限]"),
+        "the check name should be Chinese: {stdout}"
+    );
+    assert!(
+        stdout.contains("gh 登录"),
+        "the token line should be Chinese: {stdout}"
+    );
+    // The gitlab line only appears with a gitlab account in the fixture;
+    // the accounts fixture here is github-only, so the token lines are the
+    // assertion target.
+    assert!(
+        stdout.contains("：gh 登录"),
+        "the token lines should be Chinese: {stdout}"
+    );
+    assert!(
+        !stdout.contains("login"),
+        "no English token lines should remain: {stdout}"
+    );
+
+    let english = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .arg("doctor")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GITWHO_CONFIG", dir.path().join("accounts.toml"))
+        .env("PATH", fakes.path())
+        .env("KOVA_LANG", "en")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&english.stdout);
+    assert!(
+        stdout.contains("[permissions]") && stdout.contains("gh login"),
+        "English stays English: {stdout}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn doctor_reports_a_world_readable_config_file() {
@@ -502,6 +553,8 @@ fn doctor_reports_a_world_readable_config_file() {
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env("GITWHO_CONFIG", dir.path().join("accounts.toml"))
         .env("PATH", fakes.path())
+        // The assertion is on the English output.
+        .env("KOVA_LANG", "en")
         .output()
         .unwrap();
 

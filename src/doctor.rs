@@ -135,22 +135,25 @@ fn check_permissions(store: &Store, findings: &mut Vec<Finding>) {
     // What each path is worth to whoever can reach it. Carrying the stake
     // alongside the mode is what makes the finding actionable rather than a
     // number to be silenced.
-    let expected = [
+    let expected: [(&std::path::Path, u32, &str, &str); 2] = [
         (
             store.dir.as_path(),
             0o700,
             "everything below it is only out of reach because it is",
+            "其下所有文件之所以安全，正因为它只有属主可访问",
         ),
         (
             store.config.as_path(),
             0o600,
             "whoever can write it can add a match pattern for their own host and be handed a token",
+            "能写它的人就能给自己的主机加一条 match 并因此拿到一个 token",
         ),
     ];
 
     let mut clean = true;
 
-    for (path, want, stake) in expected {
+    for (path, want, stake_en, stake_zh) in expected {
+        let stake = crate::cli_i18n::t(stake_en, stake_zh);
         // Symlinks are followed on purpose: the target is what gitwho
         // actually reads. One pointing into a world-writable directory is a
         // residual gap this does not close.
@@ -164,7 +167,11 @@ fn check_permissions(store: &Store, findings: &mut Vec<Finding>) {
                 findings.push(Finding::new(
                     Level::Problem,
                     "permissions",
-                    format!("{} cannot be inspected: {e}", path.display()),
+                    crate::cli_i18n::tf(
+                        "{} cannot be inspected: {}",
+                        "无法检查 {}：{}",
+                        &[&path.display(), &e.to_string()],
+                    ),
                 ));
                 continue;
             }
@@ -184,11 +191,23 @@ fn check_permissions(store: &Store, findings: &mut Vec<Finding>) {
                 // `doctor` reports and `sync` writes gitconfig, and
                 // `accounts.toml` arrives by hand from the example. A finding
                 // naming only the stake is one an operator learns to read past.
-                format!(
-                    "{} is {mode:04o}, not {want:04o}: {stake}; fix with chmod {want:o} {}",
-                    path.display(),
-                    path.display()
-                ),
+                {
+                    let mode_text = format!("{mode:04o}");
+                    let want_text = format!("{want:04o}");
+                    let chmod_text = format!("{want:o}");
+                    crate::cli_i18n::tf(
+                        "{} is {}, not {}: {}; fix with chmod {} {}",
+                        "{} 的权限是 {}，应为 {}：{}；用 chmod {} {} 修复",
+                        &[
+                            &path.display(),
+                            &mode_text,
+                            &want_text,
+                            &stake,
+                            &chmod_text,
+                            &path.display(),
+                        ],
+                    )
+                },
             ));
         }
 
@@ -197,11 +216,10 @@ fn check_permissions(store: &Store, findings: &mut Vec<Finding>) {
             findings.push(Finding::new(
                 Level::Problem,
                 "permissions",
-                format!(
-                    "{} is owned by uid {}, not {}: {stake}",
-                    path.display(),
-                    meta.uid(),
-                    store.owner
+                crate::cli_i18n::tf(
+                    "{} is owned by uid {}, not {}: {}",
+                    "{} 属于 uid {}，而不是 {}：{}",
+                    &[&path.display(), &meta.uid(), &store.owner, &stake],
                 ),
             ));
         }
@@ -213,7 +231,11 @@ fn check_permissions(store: &Store, findings: &mut Vec<Finding>) {
         findings.push(Finding::new(
             Level::Ok,
             "permissions",
-            format!("{} and its files are owner-only", store.dir.display()),
+            crate::cli_i18n::tf(
+                "{} and its files are owner-only",
+                "{} 及其下的文件只有属主可访问",
+                &[&store.dir.display()],
+            ),
         ));
     }
 }
@@ -232,9 +254,10 @@ fn check_leftovers(store: &Store, findings: &mut Vec<Finding>) {
             findings.push(Finding::new(
                 Level::Warn,
                 "leftovers",
-                format!(
+                crate::cli_i18n::tf(
                     "{} is no longer used by kova and still holds any token it once stored; delete it",
-                    path.display()
+                    "{} 已不再被 kova 使用，但仍保存着它曾存储的 token；请删除",
+                    &[&path.display()],
                 ),
             ));
         }
@@ -246,9 +269,10 @@ fn check_config(config: &Config, findings: &mut Vec<Finding>) {
         findings.push(Finding::new(
             Level::Problem,
             "config",
-            format!(
+            crate::cli_i18n::tf(
                 "defaults.account names {}, which is not a declared account",
-                config.defaults.account
+                "defaults.account 指向 {}，但它不是已声明的账号",
+                &[&config.defaults.account],
             ),
         ));
     }
@@ -264,14 +288,14 @@ fn check_config(config: &Config, findings: &mut Vec<Finding>) {
     }
     for (pattern, owners) in claims {
         if owners.len() > 1 {
-            findings.push(Finding::new(
-                Level::Problem,
-                "config",
-                format!(
-                    "pattern {pattern} is claimed by {}; resolution would refuse",
-                    owners.join(" and ")
-                ),
-            ));
+            findings.push(Finding::new(Level::Problem, "config", {
+                let owners_text = owners.join(" and ");
+                crate::cli_i18n::tf(
+                    "pattern {} is claimed by {}; resolution would refuse",
+                    "模式 {} 同时被 {} 认领；解析时会拒绝执行",
+                    &[&pattern, &owners_text],
+                )
+            }));
         }
     }
 
@@ -287,9 +311,10 @@ fn check_config(config: &Config, findings: &mut Vec<Finding>) {
             findings.push(Finding::new(
                 Level::Problem,
                 "config",
-                format!(
+                crate::cli_i18n::tf(
                     "account {} has no author name; set defaults.gitName or the account's gitName",
-                    account.name
+                    "账号 {} 没有 git 作者名；请设置 defaults.gitName 或该账号的 gitName",
+                    &[&account.name],
                 ),
             ));
         }
@@ -301,9 +326,10 @@ fn check_config(config: &Config, findings: &mut Vec<Finding>) {
                 findings.push(Finding::new(
                     Level::Problem,
                     "config",
-                    format!(
-                        "account {} has an invalid pattern {pattern}: {e}",
-                        account.name
+                    crate::cli_i18n::tf(
+                        "account {} has an invalid pattern {}: {}",
+                        "账号 {} 的模式 {} 无效：{}",
+                        &[&account.name, pattern, &e.to_string()],
                     ),
                 ));
             }
@@ -341,18 +367,21 @@ fn check_tokens(config: &Config, runner: &dyn Runner, findings: &mut Vec<Finding
                 Ok(Some(captured)) if captured.success => Finding::new(
                     Level::Ok,
                     "tokens",
-                    format!(
+                    crate::cli_i18n::tf(
                         "{}: osxkeychain login {} at {}",
-                        account.name, account.login, host
+                        "{}：钥匙串已有登录名 {} @ {}",
+                        &[&account.name, &account.login, &host],
                     ),
                 ),
                 _ => Finding::new(
                     Level::Problem,
                     "tokens",
-                    format!(
+                    crate::cli_i18n::tf(
                         "{}: no keychain entry for login {} at {}; \
                          clone or fetch once over http to store it",
-                        account.name, account.login, host
+                        "{}：没有登录名 {} @ {} 的钥匙串条目；\
+                         请通过 http 做一次 clone 或 fetch 来保存",
+                        &[&account.name, &account.login, &host],
                     ),
                 ),
             };
@@ -360,17 +389,15 @@ fn check_tokens(config: &Config, runner: &dyn Runner, findings: &mut Vec<Finding
             continue;
         }
         match sources::token(runner, &account.token_owner()) {
-            Ok(token) => findings.push(Finding::new(
-                Level::Ok,
-                "tokens",
-                format!(
+            Ok(token) => findings.push(Finding::new(Level::Ok, "tokens", {
+                let cli = account.provider.cli().unwrap_or("cli").to_string();
+                let fp = fingerprint(&token);
+                crate::cli_i18n::tf(
                     "{}: {} login {} {}",
-                    account.name,
-                    account.provider.cli().unwrap_or("cli"),
-                    account.login,
-                    fingerprint(&token)
-                ),
-            )),
+                    "{}：{} 登录 {} {}",
+                    &[&account.name, &cli, &account.login, &fp],
+                )
+            })),
             Err(e) => findings.push(Finding::new(Level::Problem, "tokens", e.to_string())),
         }
     }
@@ -387,7 +414,11 @@ fn check_ambient(env: &BTreeMap<String, String>, findings: &mut Vec<Finding>) {
                 "ambient",
                 // The name only; printing the value would leak the very thing
                 // being complained about.
-                format!("{var} is set in the environment; every process launched from this shell inherits it"),
+                crate::cli_i18n::tf(
+                    "{} is set in the environment; every process launched from this shell inherits it",
+                    "环境中设置了 {}；这个 shell 启动的每个进程都会继承它",
+                    &[&var],
+                ),
             ));
         }
     }
@@ -408,23 +439,27 @@ fn check_git_wiring(git: &GitWiring, findings: &mut Vec<Finding>) {
         Some(helper) => findings.push(Finding::new(
             Level::Problem,
             "git",
-            format!("github.com is served by {helper}, not kova"),
+            crate::cli_i18n::tf(
+                "github.com is served by {}, not kova",
+                "github.com 由 {} 服务，而不是 kova",
+                &[&helper],
+            ),
         )),
         None => {
             let wired = git.credential_helpers.iter().any(|h| mentions_helper(h));
             if !wired {
-                findings.push(Finding::new(
-                    Level::Problem,
-                    "git",
-                    format!(
+                findings.push(Finding::new(Level::Problem, "git", {
+                    let effect = if git.credential_helpers.is_empty() {
+                        crate::cli_i18n::t("nothing", "（空）").to_string()
+                    } else {
+                        git.credential_helpers.join(", ")
+                    };
+                    crate::cli_i18n::tf(
                         "credential.helper does not mention kova (in effect: {})",
-                        if git.credential_helpers.is_empty() {
-                            "nothing".to_string()
-                        } else {
-                            git.credential_helpers.join(", ")
-                        }
-                    ),
-                ));
+                        "credential.helper 没有提到 kova（当前生效：{}）",
+                        &[&effect],
+                    )
+                }));
             }
         }
     }
@@ -437,7 +472,11 @@ fn check_git_wiring(git: &GitWiring, findings: &mut Vec<Finding>) {
         _ => findings.push(Finding::new(
             Level::Problem,
             "git",
-            "credential.useHttpPath is not true for github.com, so the org never reaches the helper and all GitHub accounts resolve identically".to_string(),
+            crate::cli_i18n::t(
+                "credential.useHttpPath is not true for github.com, so the org never reaches the helper and all GitHub accounts resolve identically",
+                "github.com 的 credential.useHttpPath 未开启，组织名到不了凭据助手，所有 GitHub 账号会解析成同一个",
+            )
+            .to_string(),
         )),
     }
 }
@@ -478,23 +517,29 @@ fn check_repo_identity(config: &Config, git: &GitWiring, findings: &mut Vec<Find
     let pairs: Vec<String> = claimants
         .claimed
         .iter()
-        .map(|(remote, account)| format!("{remote} -> {}", account.name))
+        .map(|(remote, account)| {
+            crate::cli_i18n::tf("{remote} -> {}", "{remote} -> {}", &[&account.name])
+                .replace("{remote}", remote)
+        })
         .collect();
 
-    findings.push(Finding::new(
-        Level::Warn,
-        "identity",
-        format!(
+    findings.push(Finding::new(Level::Warn, "identity", {
+        let count = accounts.len();
+        let pairs_text = pairs.join(", ");
+        crate::cli_i18n::tf(
             "this repo's remotes belong to {} accounts ({}); every matching account's \
-             identity rule applies and {} decides because it is declared last in \
-             accounts.toml -- not because it is origin. To have another account decide, \
-             move its [[accounts]] block below {}'s and run `kova sync --write`; the \
-             order applies to every repo these accounts share. Credentials are \
-             unaffected: each remote authenticates as its own account.",
-            accounts.len(),
-            pairs.join(", "),
-            winner.name,
-            winner.name,
-        ),
-    ));
+                 identity rule applies and {} decides because it is declared last in \
+                 accounts.toml -- not because it is origin. To have another account decide, \
+                 move its [[accounts]] block below {}'s and run `kova sync --write`; the \
+                 order applies to every repo these accounts share. Credentials are \
+                 unaffected: each remote authenticates as its own account.",
+            "这个仓库的 remote 属于 {} 个账号（{}）；每个匹配账号的\
+                 身份规则都会生效，由 {} 决定，因为它在 accounts.toml 中声明得最靠后——\
+                 而不是因为它是 origin。要让别的账号决定，\
+                 把它的 [[accounts]] 块移到 {} 之下并运行 `kova sync --write`；\
+                 这个顺序对这些账号共享的每个仓库都生效。凭据\
+                 不受影响：每个 remote 都以自己的账号认证。",
+            &[&count, &pairs_text, &winner.name, &winner.name],
+        )
+    }));
 }
