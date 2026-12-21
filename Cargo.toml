@@ -71,6 +71,7 @@ lto = "thin"
 [dependencies]
 clap = { version = "4.6.6", features = ["derive"] }
 globset = "0.4"
+toml_edit = "0.22"
 # Only for geteuid, which std does not expose.
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }

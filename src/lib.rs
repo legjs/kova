@@ -5,6 +5,7 @@
 /// what the release tags carry.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub mod cli_i18n;
 pub mod config;
 pub mod credential;
 pub mod discover;
