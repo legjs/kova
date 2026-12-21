@@ -1,6 +1,6 @@
 [package]
 name = "gitwho-gui"
-version = "0.5.0-beta.6"
+version = "0.5.0-beta.7"
 edition = "2021"
 # Not published: this is a desktop app, not a library. `publish = false` also
 # keeps `cargo publish` in this workspace unambiguous -- only `gitwho` is

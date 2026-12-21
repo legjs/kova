@@ -180,3 +180,18 @@ fn legacy_command_prefers_a_sibling_kova_binary_when_present() {
     std::fs::remove_file(&new).unwrap();
     assert_eq!(preferred_executable(&old), old);
 }
+
+/// The short alias `kv` also likes to generate wiring that names the
+/// canonical command; if only `kv` exists, it keeps its own path so the
+/// wiring still works.
+#[test]
+fn short_alias_prefers_a_sibling_kova_binary_when_present() {
+    let dir = tempfile::tempdir().unwrap();
+    let short = dir.path().join("kv");
+    let canonical = dir.path().join("kova");
+    std::fs::write(&short, "short").unwrap();
+    std::fs::write(&canonical, "canonical").unwrap();
+    assert_eq!(preferred_executable(&short), canonical);
+    std::fs::remove_file(&canonical).unwrap();
+    assert_eq!(preferred_executable(&short), short);
+}

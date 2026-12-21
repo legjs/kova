@@ -2,6 +2,16 @@
 
 Kova 每个版本的中文与 English 更新记录。 / Release notes for every Kova version in Chinese and English.
 
+## v0.5.0-beta.7
+
+### 中文
+- 新增短命令 `kv`：与 `kova` 是同一套 CLI，日常可以输入 `kv whoami`、`kv exec -- gh ...` 等；`kova` 仍是主命令和生成的接线里使用的名字。
+- `gitwho` 继续作为旧命令兼容入口；发布包同时包含 `kova` 与 `kv` 两个 CLI 二进制。
+
+### English
+- Added the short command `kv`: it runs the same CLI as `kova`, so daily commands can be `kv whoami`, `kv exec -- gh ...`, and so on; `kova` remains the primary command and the name baked into generated wiring.
+- `gitwho` remains a compatibility entry for the old command; release artifacts now include both the `kova` and `kv` CLI binaries.
+
 ## v0.5.0-beta.6
 
 ### 中文

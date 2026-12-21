@@ -37,7 +37,8 @@ cd gitwho
 cargo install --path . --locked
 ```
 
-That puts `kova` (and a legacy `gitwho` alias) in `~/.cargo/bin`. If you would rather choose the location:
+That puts `kova`, the short `kv` alias, and the legacy `gitwho` alias in
+`~/.cargo/bin`. If you would rather choose the location:
 
 ```sh
 cargo build --release
@@ -55,7 +56,7 @@ inside your generated config can disagree.
 **Verify.**
 
 ```sh
-which kova        # the path you chose
+which kova        # the path you chose (or use the short `kv`)
 kova --version
 ```
 

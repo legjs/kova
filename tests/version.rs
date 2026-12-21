@@ -26,3 +26,15 @@ fn the_legacy_command_name_is_still_a_compatibility_entry() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.starts_with("kova "), "{stdout}");
 }
+
+/// `kv` is the short command for the same CLI; it keeps `kova` as the
+/// displayed product name and generated-wiring name.
+#[test]
+fn the_short_command_alias_runs_the_same_cli() {
+    let output = Command::new(env!("CARGO_BIN_EXE_kv"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.starts_with("kova "), "{stdout}");
+}

@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "gitwho"
-version = "0.5.0-beta.6"
+version = "0.5.0-beta.7"
 edition = "2021"
 description = "Kova: multi-account git identity and credential manager with a macOS desktop GUI (based on gitwho)"
 license = "MIT"
@@ -47,6 +47,12 @@ path = "src/lib.rs"
 [[bin]]
 name = "kova"
 path = "src/main.rs"
+
+# The short command users type. It runs the same CLI and displays the same
+# `kova` name; generated wiring still points at `kova`.
+[[bin]]
+name = "kv"
+path = "src/kv_compat.rs"
 
 # Kept as a compatibility alias for existing scripts and generated configs;
 # new installs and all generated wiring use `kova`.

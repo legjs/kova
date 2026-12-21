@@ -113,8 +113,11 @@ kova exec -- <cmd>      # run with this repository's credential injected
 kova publish ...        # create the repo on the account's server and push
 ```
 
-The legacy `gitwho` command remains as a compatibility alias. Config files
-still live in `~/.config/gitwho/` so existing setups keep working.
+`kv` is the short alias for the same CLI: `kv init`, `kv exec -- gh ...`,
+`kv whoami`, etc. `kova` remains the primary name (and the name generated
+wiring uses); the legacy `gitwho` command also remains as a compatibility
+alias. Config files still live in `~/.config/gitwho/` so existing setups
+keep working.
 
 The CLI output stays English; see the upstream docs and `docs/` in this repo
 for the full `accounts.toml` format, installation and release workflow notes.
@@ -140,7 +143,8 @@ open "$APP"
 ```
 
 Prebuilt beta artifacts (`kova-<version>-macos-arm64.zip` with `kova.app`,
-plus the `kova-<version>-macos-arm64` CLI binary) are attached to
+plus the `kova-<version>-macos-arm64` and `kv-<version>-macos-arm64` CLI
+binaries) are attached to
 [GitHub Releases](https://github.com/legjs/kova/releases).
 
 The GUI's own settings live in `~/.config/gitwho/gui.toml`; the CLI uses
