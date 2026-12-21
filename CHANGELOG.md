@@ -2,6 +2,18 @@
 
 Kova 每个版本的中文与 English 更新记录。 / Release notes for every Kova version in Chinese and English.
 
+## v0.5.0-beta.10
+
+### 中文
+- CLI 输出支持中英文：`kova config lang en|zh-CN|zh-TW|system` 设置，GUI 设置页「通用 › CLI 输出语言」也可设置，`KOVA_LANG` 环境变量可临时覆盖；未设置时跟随系统语言。
+- `kova --help`、子命令说明、accounts 表格等主要输出已双语；未翻译的内容（部分深层错误信息）保持英文。
+- 语言保存在 `gui.toml` 的 `[cli] language`，GUI 与 CLI 共享同一份设置。
+
+### English
+- CLI output now supports English and Simplified Chinese: set it with `kova config lang en|zh-CN|zh-TW|system`, from the GUI settings page (General › CLI output language), or override per-run with the `KOVA_LANG` environment variable; unset follows the system language.
+- `kova --help`, subcommand descriptions and the accounts table are bilingual; untranslated content (some deep error messages) stays English.
+- The choice is stored in `gui.toml` under `[cli] language`, shared by the GUI and the CLI.
+
 ## v0.5.0-beta.9
 
 ### 中文

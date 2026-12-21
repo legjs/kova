@@ -1830,8 +1830,8 @@ fn config_lang(value: &str) -> Result<ExitCode, String> {
         Some(code) => println!(
             "{}",
             gitwho::cli_i18n::tf(
-                "the CLI will print in {code} from the next command on",
-                "从下一条命令起，CLI 将以 {code} 输出",
+                "the CLI will print in {} from the next command on",
+                "从下一条命令起，CLI 将以 {} 输出",
                 &[&code],
             )
         ),

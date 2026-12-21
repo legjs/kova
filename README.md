@@ -120,8 +120,12 @@ wiring uses); the legacy `gitwho` command also remains as a compatibility
 alias. Config files still live in `~/.config/gitwho/` so existing setups
 keep working.
 
-The CLI output stays English; see the upstream docs and `docs/` in this repo
-for the full `accounts.toml` format, installation and release workflow notes.
+The CLI prints in English by default and Simplified Chinese when the
+language is set: `kova config lang zh-CN`, the GUI settings page (通用 ›
+CLI 输出语言), or the `KOVA_LANG` env var for a one-off override. Unset, it
+follows the system language. Some deep error messages remain English. See
+the upstream docs and `docs/` in this repo for the full `accounts.toml`
+format, installation and release workflow notes.
 
 ## Build & install
 
