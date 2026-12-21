@@ -51,6 +51,9 @@ pub struct Settings {
     /// The saved interface language; `None` follows the system locale at
     /// startup (the default), and an explicit choice overrides it.
     pub language: Option<crate::i18n::Lang>,
+    /// The saved CLI output language (the same file's `[cli] language`,
+    /// read by `kova`/`kv`); `None` follows the system.
+    pub cli_language: Option<crate::i18n::Lang>,
     pub editor: EditorSettings,
 }
 
@@ -86,6 +89,15 @@ impl Settings {
         if let Some(code) = document.get("language").and_then(|item| item.as_str()) {
             if !code.eq_ignore_ascii_case("system") {
                 settings.language = crate::i18n::Lang::from_code(code);
+            }
+        }
+        if let Some(code) = document
+            .get("cli")
+            .and_then(|cli| cli.get("language"))
+            .and_then(|item| item.as_str())
+        {
+            if !code.eq_ignore_ascii_case("system") {
+                settings.cli_language = crate::i18n::Lang::from_code(code);
             }
         }
         if let Some(editor) = document.get("editor").and_then(|item| item.as_table_like()) {
@@ -146,6 +158,9 @@ impl Settings {
              appearance = \"{appearance}\"\n\
              language = \"{}\"\n\
              \n\
+             [cli]\n\
+             language = \"{}\"\n\
+             \n\
              [editor]\n\
              font = \"{}\"\n\
              font_size = {}\n\
@@ -155,6 +170,9 @@ impl Settings {
              line_numbers = {}\n\
              minimap = {}\n",
             self.language.map(|lang| lang.code()).unwrap_or("system"),
+            self.cli_language
+                .map(|lang| lang.code())
+                .unwrap_or("system"),
             escape(&editor.font),
             number(editor.font_size),
             number(editor.line_height),
@@ -223,6 +241,7 @@ mod tests {
         let settings = Settings {
             appearance: Some(Appearance::Dark),
             language: Some(crate::i18n::Lang::ZhTw),
+            cli_language: Some(crate::i18n::Lang::ZhCn),
             editor: EditorSettings {
                 font: "JetBrains Mono".to_string(),
                 font_size: 13.0,
@@ -237,6 +256,31 @@ mod tests {
         assert_eq!(Settings::load(&path), settings);
         // The temp file is gone: the rename moved it.
         assert!(!path.with_extension("toml.tmp").exists());
+    }
+
+    #[test]
+    fn cli_language_round_trips_and_bad_values_fall_back() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("gui.toml");
+        let settings = Settings {
+            cli_language: Some(crate::i18n::Lang::En),
+            ..Settings::default()
+        };
+        settings.save(&path).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            text.contains("[cli]") && text.contains("language = \"en\""),
+            "the CLI language is written under [cli]: {text}"
+        );
+        assert_eq!(Settings::load(&path).cli_language, settings.cli_language);
+
+        // A bad value keeps the defaults rather than failing the load.
+        std::fs::write(&path, "[cli]\nlanguage = \"klingon\"\n").expect("write");
+        assert_eq!(
+            Settings::load(&path).cli_language,
+            None,
+            "an unknown code falls back to system"
+        );
     }
 
     #[test]

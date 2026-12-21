@@ -358,6 +358,27 @@ fn general_page(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) -> bool {
                 }
             },
         );
+        let cli_before = dialog.settings.cli_language;
+        row(
+            ui,
+            crate::i18n::t("CLI 输出语言"),
+            crate::i18n::t("kova / kv 命令行的输出语言"),
+            |ui| {
+                let mut language = dialog.settings.cli_language;
+                ui.select(
+                    &mut language,
+                    &[
+                        (None, crate::i18n::t("跟随系统")),
+                        (Some(crate::i18n::Lang::En), "English"),
+                        (Some(crate::i18n::Lang::ZhCn), "简体中文"),
+                        (Some(crate::i18n::Lang::ZhTw), "繁體中文"),
+                    ],
+                );
+                if language != cli_before {
+                    dialog.settings.cli_language = language;
+                }
+            },
+        );
         row(
             ui,
             crate::i18n::t("更新源"),
@@ -706,6 +727,57 @@ mod language_page_tests {
     /// The General page shows the interface-language picker: the saved
     /// default follows the system locale, with English / 简体中文 / 繁體中文
     /// as explicit choices.
+    #[test]
+    fn the_general_page_offers_the_cli_language_picker() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("gui.toml");
+        let mut dialog = SettingsDialog::default();
+        dialog.open_with(Settings::default(), Some(path.clone()));
+        dialog.category = Category::General;
+        let mut app = Host { dialog };
+        let mut ctx = Context::new(crate::theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        ctx.frame(&mut target, &mut app);
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().or_else(|| node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains("CLI 输出语言"),
+            "the CLI language row must be on the General page: {text}"
+        );
+
+        // Choosing 简体中文 persists it under [cli] for the CLI to read.
+        let click = |ctx: &mut Context, target: &mut Offscreen, app: &mut Host, label: &str| {
+            let bounds = ctx
+                .accessibility()
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label) || node.value() == Some(label))
+                .and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("{label} is on screen"));
+            let at = (
+                (bounds.x0 + bounds.x1) as f32 / 2.0,
+                (bounds.y0 + bounds.y1) as f32 / 2.0,
+            );
+            ctx.input.pointer = Some(at);
+            (ctx.input.pressed, ctx.input.down) = (true, true);
+            ctx.frame(target, app);
+            (ctx.input.released, ctx.input.down) = (true, false);
+            ctx.frame(target, app);
+        };
+        click(&mut ctx, &mut target, &mut app, "跟随系统");
+        click(&mut ctx, &mut target, &mut app, "简体中文");
+        let saved = std::fs::read_to_string(&path).expect("saved");
+        assert!(
+            saved.contains("[cli]") && saved.contains("language = \"zh-CN\""),
+            "the CLI language choice lands in [cli]: {saved}"
+        );
+    }
+
     #[test]
     fn the_general_page_offers_the_language_picker() {
         let mut dialog = SettingsDialog::default();

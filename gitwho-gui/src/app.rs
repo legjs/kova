@@ -1848,6 +1848,7 @@ mod tests {
         let settings = crate::settings::Settings {
             appearance: Some(Appearance::Dark),
             language: Some(crate::i18n::Lang::En),
+            cli_language: None,
             editor: crate::settings::EditorSettings {
                 font_size: 14.0,
                 line_numbers: false,
