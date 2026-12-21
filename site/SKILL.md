@@ -1,6 +1,6 @@
 ---
 name: kova-install
-description: Install and set up Kova, the multi-account git identity and credential manager, on macOS. Use when the user wants per-repository git accounts (two GitHub/GitLab accounts on one machine without `gh auth switch`), asks to install kova or kv, or wants their git identity and CLI credentials chosen automatically per repository.
+description: Install and set up Kova — the multi-account git identity and credential manager for macOS, with both a desktop app (kova.app) and a CLI (kova / kv) — on macOS. Use when the user wants per-repository git accounts (two GitHub/GitLab accounts on one machine without `gh auth switch`), asks to install kova or kv, wants the kova.app desktop app, or wants their git identity and CLI credentials chosen automatically per repository.
 ---
 
 # Installing and setting up Kova
@@ -50,7 +50,18 @@ command -v gh && gh --version  # 仅当用户有 GitHub 账号时才必需
 - 没有 `gh` 但用户有 GitHub 账号 → 先让用户装：`brew install gh`，然后 `gh auth login`。
 - 没有 `gh` 但用户只有 GitLab / 纯 SSH → 可以继续。
 
-## 2. 安装 CLI
+## 2. 安装
+
+Kova 有两个可安装的界面，**它们读同一份 `~/.config/gitwho/accounts.toml`**，可以只装一个，也可以都装：
+
+| | 是什么 | 适合 |
+|---|---|---|
+| **CLI**（`kova` / `kv`） | 真正干活的引擎：git 接线、凭据助手、`exec`、`doctor` | 所有用户；CI 与脚本 |
+| **桌面应用**（`kova.app`） | 图形外壳：账号增删改（内嵌 gh/tea 授权）、只读浏览仓库与远端仓库、设置、自动更新 | 想用界面管理账号与看代码的人 |
+
+**推荐两个都装**：CLI 负责接线（`init` 那一步只有 CLI 能做），应用负责日常管理。
+
+### 2a. CLI
 
 按可用性择一，**不要**同时装两份（两份二进制会让生成的接线指向不同路径）。
 
@@ -58,9 +69,14 @@ command -v gh && gh --version  # 仅当用户有 GitHub 账号时才必需
 # A. Homebrew（首选）
 brew install legjs/kova/kova
 
-# B. 直接下载（无 Homebrew 时）
-curl -fsSL https://github.com/legjs/kova/releases/latest/download/kova-macos-arm64 \
-  -o /usr/local/bin/kova && chmod +x /usr/local/bin/kova
+# B. 直接下载（无 Homebrew 时）。资产名带版本号，交给 gh 解析最新 release：
+#    asset names carry the version; let gh resolve the latest release.
+d=$(mktemp -d)
+gh release download --repo legjs/kova --pattern 'kova-*-macos-arm64' --dir "$d"
+sudo install -m 0755 "$d"/kova-*-macos-arm64 /usr/local/bin/kova
+# 短别名 kv（可选 / optional）
+gh release download --repo legjs/kova --pattern 'kv-*-macos-arm64' --dir "$d"
+sudo install -m 0755 "$d"/kv-*-macos-arm64 /usr/local/bin/kv
 
 # C. 从源码
 cargo install --git https://github.com/legjs/kova
@@ -75,6 +91,39 @@ kova --version       # 打印 "kova <version>"
 
 如果 `which -a` 显示多个，停在这里，让用户决定保留哪一个，并删掉其余的。
 
+### 2b. 桌面应用（`kova.app`，仅 macOS）
+
+从 Releases 下载最新的 app 包并放进「应用程序」：
+
+```sh
+d=$(mktemp -d)
+gh release download --repo legjs/kova --pattern 'kova-*-macos-arm64.zip' --dir "$d"
+unzip -q "$d"/kova-*-macos-arm64.zip -d "$d"
+rm -rf /Applications/kova.app            # 升级时先移除旧包，避免合并出半新半旧
+cp -R "$d/kova.app" /Applications/
+open /Applications/kova.app
+```
+
+资产名带版本号（例如 `kova-0.5.0-beta.12-macos-arm64.zip`），所以用 `gh release download`
+按 pattern 取最新 release，**不要**硬写 `releases/latest/download/kova-macos-arm64.zip`（那个 URL 不存在）。
+
+没有 `gh` 时，让用户从 <https://github.com/legjs/kova/releases> 手动下载最新的
+`kova-<version>-macos-arm64.zip`，解压后把 `kova.app` 拖进「应用程序」。
+
+验证安装：
+
+```sh
+defaults read /Applications/kova.app/Contents/Info.plist CFBundleShortVersionString
+pgrep -x kova >/dev/null && echo "kova.app is running"
+```
+
+**签名说明（必须告诉用户）**：app 是 ad-hoc 签名、未公证。首次启动可能被 Gatekeeper 拦下：
+
+- 让用户**右键 → 打开**（不是双击），再确认一次；
+- 不要用 `xattr -dr com.apple.quarantine` 之类的命令绕过——那是替用户关掉系统防护。
+
+之后的版本不需要再手动下载：app 内会用 EdDSA 校验过的差量更新自动升级。
+
 ## 3. 初始化
 
 ```sh
@@ -83,6 +132,9 @@ kova init --write    # 真正执行：创建 ~/.config/gitwho/，脚手架 accou
 ```
 
 第一次 `--write` 会**故意停下**，因为账号内容只有用户知道。不要试图替用户编造账号。
+
+这一步只有 CLI 能做：它负责在 `~/.gitconfig` 里加那一行 `include`，以及创建 `~/.config/gitwho/`。
+桌面应用只读写 `accounts.toml` 并重新生成 `git/` 下的文件（见第 5 步），不会替用户改主 gitconfig。
 
 ## 4. 收集账号信息（需要问用户）
 
@@ -129,16 +181,33 @@ git config user.email       # 应为账号 A 的邮箱
 
 再进入账号 B 的仓库重复一次，确认两个仓库**同时**各自正确——这是整个工具的目的。
 
-## 7. 桌面应用（可选，仅 macOS）
+## 7. 桌面应用：装完之后做什么
 
-```sh
-# 从 Releases 下载 kova-<version>-macos-arm64.zip，解压后：
-cp -R kova.app /Applications/
-open /Applications/kova.app
-```
+应用和 CLI 用同一份账号文件，所以第 3–5 步做完后，应用里直接就能看到账号，不需要再配置一遍。
 
-应用是 ad-hoc 签名、未公证：首次启动若被 Gatekeeper 拦下，让用户右键 → 打开。
-应用内可图形化管理账号（保存后接线自动生效）、只读浏览仓库，并自动检查更新。
+界面上可以做的事（都写在应用里，不是命令行）：
+
+| 面板 | 作用 |
+|---|---|
+| **账号** | 增删改账号。表单里带「授权与凭据」：GitHub 一键拉起 `gh auth login`（浏览器打开、设备码进剪贴板，成功后自动回填登录名/邮箱/git 姓名），GitLab 填服务器 + Access Token 即写入系统钥匙串。**保存或删除后会自动重新生成 git 接线**（等同 `kova sync --write`），状态栏显示「已应用接线：…」 |
+| **解析** | 选一个目录，看它解析到哪个账号、依据是什么（remote 匹配 / 路径兜底 / 无依据），与 `kova whoami` 同一套逻辑 |
+| **仓库** | 各账号的仓库列表、克隆状态、克隆、按账号筛选 |
+| **诊断** | 只读体检，与 `kova doctor` 同源；只报告不修改 |
+
+浏览（只读，永远不会改你的工作区）：
+
+- 文件树、内容搜索、提交历史 + 并排 diff、语法高亮、小地图；
+- **未克隆的 GitHub / GitLab 仓库可以直接打开**：走 REST API 看文件、搜内容、翻历史，不 clone、不落盘。
+
+设置里可以调外观（跟随系统 / 浅色 / 深色）、编辑器字号行高、界面语言（English / 简体中文 / 繁體中文），
+以及 **CLI 输出语言**（`en` / `zh-CN` / `zh-TW` / `system`，与 `kova config lang` 写同一处）。
+
+验收清单（装完让用户确认）：
+
+1. 应用启动，侧栏底部显示第 4 步里配的账号；
+2. 「诊断」面板点一次，结论与终端里的 `kova doctor` 一致；
+3. 随便点一个仓库 → 能看到文件树与 README；
+4. 版本号与 `kova --version` 一致（或更新）。
 
 ---
 
@@ -165,14 +234,18 @@ open /Applications/kova.app
 | `gh` 用的是错误账号 | 终端没走 shim（IDE 内置终端常见） | 显式写 `kova exec -- gh ...`，或确认 `which gh` 指向 `~/.local/share/gitwho/shims/gh` |
 | 提交作者不对 | git 规则未应用 | `kova sync --write`，再 `git config user.email` 复核 |
 | 两个账号都声明了同一 URL | 解析冲突（会拒绝而不是乱选） | 收窄其中一条 `match` 规则 |
+| 双击 `kova.app` 提示"无法验证开发者" | ad-hoc 签名、未公证 | 右键 → 打开，再确认一次；**不要**用 `xattr` 去掉隔离属性 |
+| 应用里改了账号但终端行为没变 | 接线没重新生成 | 应用保存时已自动同步；若仍不对，跑一次 `kova sync --write` 再看 `kova doctor` |
+| 应用显示的账号与终端不一致 | 应用读的是另一个 `accounts.toml` | 两边都看 `GITWHO_CONFIG` 环境变量；默认都是 `~/.config/gitwho/accounts.toml` |
 
 ## 汇报格式
 
 完成后告诉用户：
 
-- 装了哪个版本（`kova --version` 的输出）
+- 装了哪个版本（`kova --version` 的输出；如果装了应用，也给 `defaults read /Applications/kova.app/Contents/Info.plist CFBundleShortVersionString` 的结果）
 - `kova doctor` 的结论（通过 / 哪些项没通过、原因）
 - 每个账号在哪个仓库验证通过（`kova whoami` 的输出摘要）
+- 桌面应用是否已启动、能否看到账号与「诊断」结论（若装了应用）
 - 还需要用户做什么（例如补 `match` 规则、登录某个 CLI）
 
 **不要**把 token、密码或 `doctor` 里的指纹之外的凭据信息写进汇报。

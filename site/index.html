@@ -338,7 +338,20 @@ $ gh pr list
       <p class="i18n-zh">需要 macOS 13+ 与 git 2.36+。使用 GitHub 账号时还需要 <code>gh</code>（token 由它保管）。</p>
       <p class="i18n-en">Requires macOS 13+ and git 2.36+. For GitHub accounts you also need <code>gh</code>, which holds the token.</p>
 
-      <h3 class="i18n-zh">1. 命令行（三种任选）</h3>
+      <p class="i18n-zh">
+        有两个可安装的界面，<strong>读同一份 <code>accounts.toml</code></strong>：
+        <strong>CLI</strong>（<code>kova</code> / <code>kv</code>，干活的引擎）与
+        <strong>桌面应用</strong>（<code>kova.app</code>，图形化管理账号与浏览代码）。
+        推荐都装：<code>init</code> 那一步只有 CLI 能做。
+      </p>
+      <p class="i18n-en">
+        Two installable surfaces, sharing one <code>accounts.toml</code>:
+        the <strong>CLI</strong> (<code>kova</code> / <code>kv</code> — the engine) and the
+        <strong>desktop app</strong> (<code>kova.app</code> — accounts and browsing in a window).
+        Install both: only the CLI can do the <code>init</code> step.
+      </p>
+
+      <h3 class="i18n-zh">1. CLI（三种任选）</h3>
       <h3 class="i18n-en">1. The CLI (pick one)</h3>
 
       <pre class="snippet"><span class="c"># Homebrew 安装器</span>
@@ -346,8 +359,9 @@ brew install legjs/kova/kova
 
 <span class="c"># 或者直接从 release 下载二进制</span>
 <span class="c"># or download a binary from the releases page</span>
-curl -fsSL https://github.com/legjs/kova/releases/latest/download/kova-macos-arm64 -o /usr/local/bin/kova
-chmod +x /usr/local/bin/kova
+d=$(mktemp -d)
+gh release download --repo legjs/kova --pattern 'kova-*-macos-arm64' --dir "$d"
+sudo install -m 0755 "$d"/kova-*-macos-arm64 /usr/local/bin/kova
 
 <span class="c"># 或者从源码编译</span>
 <span class="c"># or build from source</span>
@@ -409,22 +423,43 @@ kova doctor</pre>
       <h3 class="i18n-zh">3. 桌面应用（macOS）</h3>
       <h3 class="i18n-en">3. The desktop app (macOS)</h3>
 
+      <pre class="snippet"><span class="c"># 从 Releases 取最新 app 包，放进「应用程序」</span>
+<span class="c"># latest app bundle from Releases, into /Applications</span>
+d=$(mktemp -d)
+gh release download --repo legjs/kova --pattern 'kova-*-macos-arm64.zip' --dir "$d"
+unzip -q "$d"/kova-*-macos-arm64.zip -d "$d"
+rm -rf /Applications/kova.app
+cp -R "$d/kova.app" /Applications/
+open /Applications/kova.app</pre>
+
       <p class="i18n-zh">
-        从 <a href="https://github.com/legjs/kova/releases">Releases</a> 下载 <code>kova-&lt;version&gt;-macos-arm64.zip</code>，
-        解压后拖进「应用程序」。之后新版本会在应用内自动更新（EdDSA 签名校验，支持差量下载）。
+        资产名带版本号，所以用 <code>gh release download</code> 按 pattern 取最新 release（没有 gh 就从 Releases 页手动下载）。
+        之后的版本不用再手动下载：应用内会用 EdDSA 校验过的差量更新自动升级。
       </p>
       <p class="i18n-en">
-        Download <code>kova-&lt;version&gt;-macos-arm64.zip</code> from
-        <a href="https://github.com/legjs/kova/releases">Releases</a>, unzip, and drag it to Applications.
-        Later versions update themselves in place (EdDSA-signed, delta downloads).
+        Asset names carry the version, so <code>gh release download</code> resolves the latest
+        (without gh, download from the Releases page by hand). Later versions need no manual
+        download: the app updates itself with EdDSA-verified delta updates.
       </p>
 
       <p class="i18n-zh">
-        应用是未公证的 ad-hoc 签名：首次打开若被 Gatekeeper 拦下，右键 →「打开」即可。
+        <strong>签名</strong>：ad-hoc 签名、未公证。首次启动若被 Gatekeeper 拦下，<strong>右键 → 打开</strong>再确认一次。
       </p>
       <p class="i18n-en">
-        The app is ad-hoc signed and not notarized: if Gatekeeper objects on first launch,
-        right-click → Open.
+        <strong>Signing</strong>: ad-hoc, not notarized. If Gatekeeper objects on first launch,
+        right-click → Open and confirm.
+      </p>
+
+      <p class="i18n-zh">
+        应用里能做的事：账号增删改（内嵌 gh / tea 授权、GitLab token 进钥匙串，保存后接线自动生效）、
+        解析面板、仓库列表与克隆、只读体检，以及只读浏览——文件树、内容搜索、提交历史与并排 diff，
+        连<strong>未克隆的 GitHub / GitLab 仓库</strong>都能直接打开。
+      </p>
+      <p class="i18n-en">
+        In the app: manage accounts (embedded gh / tea sign-in, GitLab tokens to the keychain,
+        wiring applied on save), a resolution panel, the repository list with cloning, a read-only
+        doctor, and read-only browsing — file tree, content search, commit history with a
+        side-by-side diff, and <strong>uncloned</strong> GitHub / GitLab repositories opened directly.
       </p>
     </div>
   </section>
@@ -511,13 +546,14 @@ kova whoami</pre>
       <h2 class="i18n-en">Let an AI install it</h2>
 
       <p class="i18n-zh">
-        下面的 <code>SKILL.md</code> 是一份写给 AI 助手的说明书：它知道要装什么、按什么顺序验证、
-        哪些操作是只读的、哪些必须问过你。把链接丢给 Claude Code、Cursor、Codex 或任何支持读取网页的助手，
+        下面的 <code>SKILL.md</code> 是一份写给 AI 助手的说明书：它知道要装 CLI <em>和</em> 桌面应用、
+        按什么顺序验证、哪些操作是只读的、哪些必须问过你。把链接丢给 Claude Code、Cursor、Codex 或任何支持读取网页的助手，
         再说一句「按这个 skill 帮我装 kova」，剩下的它会带你走完。
       </p>
       <p class="i18n-en">
-        <code>SKILL.md</code> below is an instruction sheet for an AI assistant: what to install,
-        how to verify it, which steps are read-only, and which need your consent. Hand the link to
+        <code>SKILL.md</code> below is an instruction sheet for an AI assistant: what to install
+        (the CLI <em>and</em> the desktop app), how to verify each, which steps are read-only,
+        and which need your consent. Hand the link to
         Claude Code, Cursor, Codex or any assistant that can read the web, and say
         “install kova using this skill”.
       </p>
