@@ -337,6 +337,7 @@ fn general_page(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) -> bool {
     let theme = ui.theme();
     ui.text(crate::i18n::t("通用")).font_semibold();
     let before = dialog.settings.language;
+    let cli_before = dialog.settings.cli_language;
     ui.column().w_fill().gap(2).children(|ui| {
         row(
             ui,
@@ -358,7 +359,6 @@ fn general_page(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) -> bool {
                 }
             },
         );
-        let cli_before = dialog.settings.cli_language;
         row(
             ui,
             crate::i18n::t("CLI 输出语言"),
@@ -405,7 +405,7 @@ fn general_page(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) -> bool {
             },
         );
     });
-    dialog.settings.language != before
+    dialog.settings.language != before || dialog.settings.cli_language != cli_before
 }
 
 fn appearance_page(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) -> bool {
@@ -751,31 +751,67 @@ mod language_page_tests {
         );
 
         // Choosing 简体中文 persists it under [cli] for the CLI to read.
-        let click = |ctx: &mut Context, target: &mut Offscreen, app: &mut Host, label: &str| {
+        // The page has two selects with the same option labels (界面语言 and
+        // CLI 输出语言); the CLI one is the second, so the click targets
+        // the matching entry below the CLI row's own y position.
+        let cli_row_y = {
             let bounds = ctx
                 .accessibility()
                 .nodes
                 .iter()
-                .find(|(_, node)| node.label() == Some(label) || node.value() == Some(label))
+                .find(|(_, node)| {
+                    node.label().is_some_and(|label| label.contains("CLI"))
+                        || node.value().is_some_and(|value| value.contains("CLI"))
+                })
                 .and_then(|(_, node)| node.bounds())
-                .unwrap_or_else(|| panic!("{label} is on screen"));
-            let at = (
-                (bounds.x0 + bounds.x1) as f32 / 2.0,
-                (bounds.y0 + bounds.y1) as f32 / 2.0,
-            );
-            ctx.input.pointer = Some(at);
-            (ctx.input.pressed, ctx.input.down) = (true, true);
-            ctx.frame(target, app);
-            (ctx.input.released, ctx.input.down) = (true, false);
-            ctx.frame(target, app);
+                .expect("a CLI language node is on screen");
+            (bounds.y0 + bounds.y1) as f32 / 2.0
         };
-        click(&mut ctx, &mut target, &mut app, "跟随系统");
-        click(&mut ctx, &mut target, &mut app, "简体中文");
+        let click_below =
+            |ctx: &mut Context, target: &mut Offscreen, app: &mut Host, label: &str, min_y: f64| {
+                let bounds = ctx
+                    .accessibility()
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| {
+                        node.bounds().is_some_and(|b| b.y0 >= min_y)
+                            && (node.label() == Some(label) || node.value() == Some(label))
+                    })
+                    .find_map(|(_, node)| node.bounds())
+                    .unwrap_or_else(|| panic!("{label} is below y={min_y}"));
+                let at = (
+                    (bounds.x0 + bounds.x1) as f32 / 2.0,
+                    (bounds.y0 + bounds.y1) as f32 / 2.0,
+                );
+                ctx.input.pointer = Some(at);
+                (ctx.input.pressed, ctx.input.down) = (true, true);
+                ctx.frame(target, app);
+                (ctx.input.released, ctx.input.down) = (true, false);
+                ctx.frame(target, app);
+            };
+        click_below(
+            &mut ctx,
+            &mut target,
+            &mut app,
+            "跟随系统",
+            cli_row_y as f64 - 1.0,
+        );
+        click_below(
+            &mut ctx,
+            &mut target,
+            &mut app,
+            "简体中文",
+            cli_row_y as f64 - 1.0,
+        );
         let saved = std::fs::read_to_string(&path).expect("saved");
         assert!(
             saved.contains("[cli]") && saved.contains("language = \"zh-CN\""),
             "the CLI language choice lands in [cli]: {saved}"
         );
+        // The choice is reportable to the app: the dirty flag was raised
+        // during the frame that rendered it (consumed by show itself).
+        let reloaded = Settings::load(&path);
+        assert_eq!(reloaded.cli_language, Some(crate::i18n::Lang::ZhCn));
     }
 
     #[test]
