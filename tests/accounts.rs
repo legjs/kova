@@ -40,6 +40,9 @@ fn run(config: &Path, cwd: &Path, args: &[&str]) -> std::process::Output {
         .args(args)
         .current_dir(cwd)
         .env("GITWHO_CONFIG", config)
+        // These assertions are on the English output; the machine's saved
+        // language must not flip the table under them.
+        .env("KOVA_LANG", "en")
         .output()
         .unwrap()
 }

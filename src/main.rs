@@ -108,6 +108,14 @@ const SUBCOMMAND_ABOUT: &[(&str, &str)] = &[
         "Manage wrapper scripts that route a CLI through `exec`",
         "管理让 CLI 经过 `exec` 的包装脚本",
     ),
+    (
+        "Open accounts.toml in the editor git uses, then check what was saved",
+        "用 git 的编辑器打开 accounts.toml，保存后检查内容",
+    ),
+    (
+        "Set the CLI's output language (en, zh-CN, zh-TW, or system)",
+        "设置 CLI 的输出语言（en、zh-CN、zh-TW 或 system）",
+    ),
 ];
 
 /// The CLI with the current language's top-level and subcommand `about`.
@@ -115,7 +123,12 @@ const SUBCOMMAND_ABOUT: &[(&str, &str)] = &[
 /// same way every other line of output does.
 fn localized_cli() -> clap::Command {
     use clap::CommandFactory;
-    Cli::command()
+    let mut command = Cli::command();
+    // `mut_arg("help")` needs the framework's implicit -h arg to exist
+    // yet, which `build()` materializes; building first is also what
+    // `Cli::parse` would do, so this changes nothing the user sees.
+    command.build();
+    command
         .about(gitwho::cli_i18n::t(
             "Per-repository git identity and credentials",
             "按仓库选择 git 身份与凭据",
@@ -129,7 +142,59 @@ fn localized_cli() -> clap::Command {
                     sub = sub.about(gitwho::cli_i18n::t(english, zh));
                 }
             }
+            // The framework's own boilerplate: the help subcommand's about
+            // and each subcommand's own -h help text, in the current
+            // language. `mut_arg` panics on a missing argument, and the
+            // help subcommand carries none, so the -h patch applies only
+            // where the arg exists; -V exists only at the top level, which
+            // the trailing patches below cover.
+            if sub.get_name() == "help" {
+                sub = sub.about(gitwho::cli_i18n::t(
+                    "Print this message or the help of the given subcommand(s)",
+                    "打印本帮助或指定子命令的帮助",
+                ));
+            }
+            if sub.get_arguments().any(|arg| arg.get_id() == "help") {
+                // Subcommands' derive -h has the plain text unless long
+                // help exists; patch the plain pair (the top-level one
+                // above carries the "see more" wording).
+                sub = sub.mut_arg("help", |arg| {
+                    arg.help(gitwho::cli_i18n::t("Print help", "打印帮助"))
+                });
+            }
+            // And one level deeper: config's and shim's own subcommands.
+            sub = sub.mut_subcommands(|mut subsub| {
+                if let Some(about) = subsub.get_about().map(|text| text.to_string()) {
+                    if let Some((english, zh)) = SUBCOMMAND_ABOUT
+                        .iter()
+                        .find(|(english, _)| *english == about)
+                    {
+                        subsub = subsub.about(gitwho::cli_i18n::t(english, zh));
+                    }
+                }
+                if subsub.get_name() == "help" {
+                    subsub = subsub.about(gitwho::cli_i18n::t(
+                        "Print this message or the help of the given subcommand(s)",
+                        "打印本帮助或指定子命令的帮助",
+                    ));
+                }
+                if subsub.get_arguments().any(|arg| arg.get_id() == "help") {
+                    subsub = subsub.mut_arg("help", |arg| {
+                        arg.help(gitwho::cli_i18n::t("Print help", "打印帮助"))
+                    });
+                }
+                subsub
+            });
             sub
+        })
+        .mut_arg("help", |arg| {
+            arg.help(gitwho::cli_i18n::t(
+                "Print help (see more with '--help')",
+                "打印帮助（更多请用 '--help'）",
+            ))
+        })
+        .mut_arg("version", |arg| {
+            arg.help(gitwho::cli_i18n::t("Print version", "打印版本号"))
         })
 }
 
@@ -1788,8 +1853,10 @@ fn config_lang(value: &str) -> Result<ExitCode, String> {
         Some(
             gitwho::cli_i18n::CliLang::from_code(value)
                 .ok_or_else(|| {
-                    format!(
-                        "unknown language \"{value}\"; the choices are en, zh-CN, zh-TW, system"
+                    gitwho::cli_i18n::tf(
+                        "unknown language \"{}\"; the choices are en, zh-CN, zh-TW, system",
+                        "未知的语言 \"{}\"；可选项是 en、zh-CN、zh-TW、system",
+                        &[&value],
                     )
                 })?
                 .code()
