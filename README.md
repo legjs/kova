@@ -30,8 +30,8 @@ desktop experience:
 
 Original project: <https://github.com/DanielCarmingham/gitwho>
 Kova repository: <https://github.com/legjs/kova>
-Kova homepage: <https://dyzyzj.top/kova/> · install skill for AI assistants:
-<https://dyzyzj.top/kova/SKILL.md>
+Install skill for AI assistants:
+<https://raw.githubusercontent.com/legjs/kova/gh-pages/SKILL.md> · homepage source in `site/`
 
 ## Features
 

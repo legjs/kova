@@ -14,9 +14,9 @@ identity and CLI credential **per repository**, keyed on the remote URL, so two
 accounts work side by side on one machine without ever switching a global
 account.
 
-Homepage: <https://dyzyzj.top/kova/>
+Homepage: <https://github.com/legjs/kova>
 Repository: <https://github.com/legjs/kova>
-Skill (this file): <https://dyzyzj.top/kova/SKILL.md>
+Skill (this file): <https://raw.githubusercontent.com/legjs/kova/gh-pages/SKILL.md>
 
 ---
 
