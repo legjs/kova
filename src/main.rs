@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, ExitCode};
 use std::sync::OnceLock;
 
-use clap::{Parser, Subcommand};
+use clap::{FromArgMatches, Parser, Subcommand};
 
 use gitwho::config::Config;
 use gitwho::credential::{respond, Request};
@@ -59,6 +59,78 @@ Examples:
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+/// One subcommand `about` and its Chinese pair, for the bilingual help.
+const SUBCOMMAND_ABOUT: &[(&str, &str)] = &[
+    (
+        "Speak the git credential helper protocol on stdin/stdout",
+        "在 stdin/stdout 上应答 git 凭据助手协议",
+    ),
+    (
+        "Run a command with exactly one account's credentials",
+        "以某一个账号的凭据运行命令",
+    ),
+    (
+        "Create this repository on the account's server, set `origin`, and push",
+        "在账号的服务器上创建仓库、设置 `origin` 并推送",
+    ),
+    (
+        "Set up everything on a machine that has never run kova",
+        "在一台从未运行过 kova 的机器上完成全部设置",
+    ),
+    (
+        "Report whether the wiring is coherent. Read-only; changes nothing",
+        "检查接线是否一致。只读，不做任何修改",
+    ),
+    (
+        "Say which account this repository resolves to, and why",
+        "说明这个仓库解析到哪个账号，以及为什么",
+    ),
+    (
+        "List the accounts in accounts.toml -- the names `--account` takes",
+        "列出 accounts.toml 中的账号 —— 即 `--account` 接受的名字",
+    ),
+    (
+        "List the repositories each account can reach",
+        "列出每个账号可访问的仓库",
+    ),
+    ("Work with accounts.toml", "管理 accounts.toml"),
+    (
+        "Generate the git config that selects an identity per repository",
+        "生成按仓库选择身份的 git 配置",
+    ),
+    (
+        "Route provider MCP servers through `exec`",
+        "让 provider 的 MCP 服务器经过 `exec` 启动",
+    ),
+    (
+        "Manage wrapper scripts that route a CLI through `exec`",
+        "管理让 CLI 经过 `exec` 的包装脚本",
+    ),
+];
+
+/// The CLI with the current language's top-level and subcommand `about`.
+/// Help output is rendered from this, so `--help` follows the language the
+/// same way every other line of output does.
+fn localized_cli() -> clap::Command {
+    use clap::CommandFactory;
+    Cli::command()
+        .about(gitwho::cli_i18n::t(
+            "Per-repository git identity and credentials",
+            "按仓库选择 git 身份与凭据",
+        ))
+        .mut_subcommands(|mut sub| {
+            if let Some(about) = sub.get_about().map(|text| text.to_string()) {
+                if let Some((english, zh)) = SUBCOMMAND_ABOUT
+                    .iter()
+                    .find(|(english, _)| *english == about)
+                {
+                    sub = sub.about(gitwho::cli_i18n::t(english, zh));
+                }
+            }
+            sub
+        })
 }
 
 #[derive(Subcommand)]
@@ -228,6 +300,12 @@ enum ConfigAction {
     /// Once it closes, the file is validated, and if the git rules generated
     /// from it are now out of date you are told to run `kova sync --write`.
     Edit,
+
+    /// Set the CLI's output language (en, zh-CN, zh-TW, or system).
+    Lang {
+        /// The language to print in from now on.
+        value: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -261,7 +339,9 @@ enum ShimAction {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    gitwho::cli_i18n::init();
+    let cli =
+        Cli::from_arg_matches(&localized_cli().get_matches()).unwrap_or_else(|error| error.exit());
 
     match cli.command {
         Command::Credential { operation } => credential(&operation),
@@ -323,6 +403,15 @@ fn main() -> ExitCode {
         Command::Config {
             action: ConfigAction::Edit,
         } => match config_edit() {
+            Ok(code) => code,
+            Err(message) => {
+                eprintln!("kova: {message}");
+                ExitCode::FAILURE
+            }
+        },
+        Command::Config {
+            action: ConfigAction::Lang { value },
+        } => match config_lang(&value) {
             Ok(code) => code,
             Err(message) => {
                 eprintln!("kova: {message}");
@@ -805,7 +894,14 @@ fn accounts(quiet: bool) -> Result<(), String> {
     let config = Config::load(&path).map_err(|e| e.to_string())?;
 
     if config.accounts.is_empty() {
-        eprintln!("kova: no accounts in {}", path.display());
+        eprintln!(
+            "kova: {}",
+            gitwho::cli_i18n::tf(
+                "no accounts in {path}",
+                "{path} 中没有账号",
+                &[&path.display()],
+            )
+        );
         return Ok(());
     }
     if quiet {
@@ -823,7 +919,14 @@ fn accounts(quiet: bool) -> Result<(), String> {
             [&a.name, a.provider.name(), &a.login, server, &a.email]
         })
         .collect();
-    let header = ["NAME", "PROVIDER", "LOGIN", "SERVER", "EMAIL"];
+    let header = [
+        gitwho::cli_i18n::t("NAME", "账号"),
+        gitwho::cli_i18n::t("PROVIDER", "提供方"),
+        gitwho::cli_i18n::t("LOGIN", "登录名"),
+        gitwho::cli_i18n::t("SERVER", "服务器"),
+        gitwho::cli_i18n::t("EMAIL", "邮箱"),
+    ];
+    let header: [&str; 5] = [header[0], header[1], header[2], header[3], header[4]];
     let widths: Vec<usize> = (0..header.len())
         .map(|col| {
             std::iter::once(&header)
@@ -839,7 +942,7 @@ fn accounts(quiet: bool) -> Result<(), String> {
             out.push_str(&format!("{cell:<width$}  "));
         }
         if default {
-            out.push_str("(default)");
+            out.push_str(gitwho::cli_i18n::t("(default)", "(默认)"));
         }
         out.trim_end().to_string()
     };
@@ -1673,6 +1776,74 @@ fn store_dir() -> Result<&'static PathBuf, String> {
 fn unicode_env() -> impl Iterator<Item = (String, String)> {
     std::env::vars_os()
         .filter_map(|(var, value)| Some((var.into_string().ok()?, value.into_string().ok()?)))
+}
+
+/// `kova config lang <value>`: sets the CLI's output language in gui.toml.
+/// The value is validated first -- a typo that silently changed nothing would
+/// be a wrong-and-quiet setting (R8).
+fn config_lang(value: &str) -> Result<ExitCode, String> {
+    let normalized = if value.trim().eq_ignore_ascii_case("system") {
+        None
+    } else {
+        Some(
+            gitwho::cli_i18n::CliLang::from_code(value)
+                .ok_or_else(|| {
+                    format!(
+                        "unknown language \"{value}\"; the choices are en, zh-CN, zh-TW, system"
+                    )
+                })?
+                .code()
+                .to_string(),
+        )
+    };
+
+    let config_file = config_path()?;
+    let dir = config_file
+        .parent()
+        .ok_or_else(|| "no directory for the accounts file".to_string())?
+        .to_path_buf();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let settings_path = dir.join("gui.toml");
+
+    let mut document = std::fs::read_to_string(&settings_path)
+        .ok()
+        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+        .unwrap_or_default();
+    let cli = document
+        .entry("cli")
+        .or_insert(toml_edit::Item::Table(toml_edit::Table::new()))
+        .as_table_mut()
+        .ok_or_else(|| "[cli] is not a table".to_string())?;
+    match &normalized {
+        Some(code) => {
+            cli["language"] = toml_edit::value(code);
+        }
+        None => {
+            cli.remove("language");
+        }
+    }
+    let temporary = settings_path.with_extension("toml.tmp");
+    std::fs::write(&temporary, document.to_string()).map_err(|e| e.to_string())?;
+    std::fs::rename(&temporary, &settings_path).map_err(|e| e.to_string())?;
+
+    match normalized {
+        Some(code) => println!(
+            "{}",
+            gitwho::cli_i18n::tf(
+                "the CLI will print in {code} from the next command on",
+                "从下一条命令起，CLI 将以 {code} 输出",
+                &[&code],
+            )
+        ),
+        None => println!(
+            "{}",
+            gitwho::cli_i18n::t(
+                "the CLI will follow the system language from the next command on",
+                "从下一条命令起，CLI 将跟随系统语言",
+            )
+        ),
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn config_path() -> Result<PathBuf, String> {

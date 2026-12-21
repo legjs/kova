@@ -522,3 +522,117 @@ fn doctor_reports_a_world_readable_config_file() {
         );
     }
 }
+
+#[test]
+fn kova_lang_switches_the_help_to_chinese() {
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .arg("--help")
+        .env("KOVA_LANG", "zh-CN")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("按仓库选择 git 身份与凭据"),
+        "the Chinese help must be shown: {stdout}"
+    );
+    let english = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .arg("--help")
+        .env("KOVA_LANG", "en")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&english.stdout);
+    assert!(
+        stdout.contains("Per-repository git identity and credentials"),
+        "the English help must be shown: {stdout}"
+    );
+}
+
+#[test]
+fn config_lang_persists_and_changes_output() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("accounts.toml"), ACCOUNTS).unwrap();
+    let env = |name: &str| std::env::var(name);
+    let home_before = env("HOME").ok();
+    let kova_lang_before = env("KOVA_LANG").ok();
+
+    // An isolated HOME holds the gui.toml the command writes.
+    std::env::set_var("HOME", dir.path());
+    std::env::remove_var("KOVA_LANG");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["config", "lang", "zh-CN"])
+        .env("HOME", dir.path())
+        .env_remove("KOVA_LANG")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "config lang should succeed; stdout={stdout} stderr={stderr}"
+    );
+
+    let saved = std::fs::read_to_string(dir.path().join(".config/gitwho/gui.toml"))
+        .expect("the language was saved");
+    assert!(
+        saved.contains("[cli]") && saved.contains("language = \"zh-CN\""),
+        "gui.toml holds the choice: {saved}"
+    );
+
+    // The saved choice is what the next command prints in.
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["accounts"])
+        .env("HOME", dir.path())
+        .env("GITWHO_CONFIG", dir.path().join("accounts.toml"))
+        .env_remove("KOVA_LANG")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("账号") && stdout.contains("提供方"),
+        "the table header should be Chinese: {stdout}"
+    );
+
+    // KOVA_LANG outranks the saved file.
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["accounts"])
+        .env("HOME", dir.path())
+        .env("GITWHO_CONFIG", dir.path().join("accounts.toml"))
+        .env("KOVA_LANG", "en")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("NAME") && stdout.contains("PROVIDER"),
+        "the env override should win: {stdout}"
+    );
+
+    match home_before {
+        Some(value) => std::env::set_var("HOME", value),
+        None => std::env::remove_var("HOME"),
+    }
+    match kova_lang_before {
+        Some(value) => std::env::set_var("KOVA_LANG", value),
+        None => std::env::remove_var("KOVA_LANG"),
+    }
+}
+
+#[test]
+fn config_lang_rejects_an_unknown_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["config", "lang", "klingon"])
+        .env("HOME", dir.path())
+        .env_remove("KOVA_LANG")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "an unknown language must fail; stderr={stderr}"
+    );
+    assert!(
+        stderr.contains("en") && stderr.contains("zh-CN"),
+        "the error lists the accepted values: {stderr}"
+    );
+}

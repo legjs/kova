@@ -12,23 +12,15 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 /// The CLI's output languages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CliLang {
     /// English — the default.
+    #[default]
     En,
     /// 简体中文.
     ZhCn,
     /// 繁體中文.
     ZhTw,
-}
-
-impl Default for CliLang {
-    fn default() -> Self {
-        // Test binaries keep the English strings the existing assertions
-        // were written against; the language is always injected explicitly
-        // by the tests that check translations.
-        CliLang::En
-    }
 }
 
 impl CliLang {
