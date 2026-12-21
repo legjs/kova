@@ -201,7 +201,7 @@ mod tests {
             "the embedded changelog lists the released versions"
         );
         assert!(
-            entries.iter().any(|entry| entry.version == "v0.5.0-beta.8"),
+            entries.iter().any(|entry| entry.version == "v0.5.0-beta.9"),
             "the current release has an entry"
         );
         for entry in &entries {

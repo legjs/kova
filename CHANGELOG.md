@@ -2,6 +2,14 @@
 
 Kova 每个版本的中文与 English 更新记录。 / Release notes for every Kova version in Chinese and English.
 
+## v0.5.0-beta.9
+
+### 中文
+- 验证 Sparkle 自动更新链路：本版本起与 0.5.0-beta.8 之间会生成二进制差量（delta），客户端优先下载差量并自动安装重启。
+
+### English
+- Validates the Sparkle auto-update chain: from this version on, a binary delta is generated against 0.5.0-beta.8, and clients prefer the delta with automatic install and relaunch.
+
 ## v0.5.0-beta.8
 
 ### 中文
