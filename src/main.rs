@@ -27,6 +27,17 @@ Examples:
   To create a new repository on the server, set origin and push, use
   `kova publish` instead; see `kova publish --help`.";
 
+const EXEC_EXAMPLES_ZH: &str = "\
+示例：
+  以这个仓库解析到的账号运行命令：
+    kova exec -- gh pr list
+
+  指定账号运行（目录还没有 remote，或根本不在仓库里时）：
+    kova exec --account Work -- gh repo list example-corp
+
+  要在服务器上创建仓库、设置 origin 并推送，请用
+  `kova publish`；见 `kova publish --help`。";
+
 const PUBLISH_EXAMPLES: &str = "\
 Examples:
   See which account names --account accepts:
@@ -48,6 +59,28 @@ Examples:
 
   Publish a copy of a repository that already has origin to another account,
   as a second remote (the branch keeps tracking origin):
+    kova publish --account SelfHosted --remote mirror";
+
+const PUBLISH_EXAMPLES_ZH: &str = "\
+示例：
+  查看 --account 接受哪些账号名：
+    kova accounts
+
+  把当前目录的仓库发布到某个 GitHub 账号（默认私有）：
+    kova publish --account Work
+
+  作为 Gitea/Forgejo 账号发布到某个组织并公开：
+    kova publish --account SelfHosted --owner acme --public
+
+  在账号用 `paths` 认领的目录里，无需任何参数：
+    cd ~/src/selfhosted/widget && kova publish
+
+  如果因提交作者是别人而中止，会打印修复用的
+  git-filter-repo 命令；此时还没有创建任何东西。要保持作者原样发布：
+    kova publish --account Work --keep-authors
+
+  把已有 origin 的仓库复制发布到另一个账号，作为第二个 remote
+  （分支仍跟踪 origin）：
     kova publish --account SelfHosted --remote mirror";
 
 #[derive(Parser)]
@@ -117,18 +150,171 @@ const SUBCOMMAND_ABOUT: &[(&str, &str)] = &[
         "设置 CLI 的输出语言（en、zh-CN、zh-TW 或 system）",
     ),
 ];
+/// One argument's help and its Chinese pair, for the bilingual help. The
+/// arg is matched by its id within the subcommands that carry it.
+const ARG_HELP: &[(&str, &str, &str)] = &[
+    (
+        "operation",
+        "`get`, `store`, or `erase` -- supplied by git",
+        "`get`、`store` 或 `erase` —— 由 git 传入",
+    ),
+    (
+        "command",
+        "The command to run, after `--`",
+        "要运行的命令，写在 `--` 之后",
+    ),
+    (
+        "account",
+        "Use this account instead of resolving one from the current repo. `kova accounts` lists the names",
+        "直接使用这个账号，而不是从当前仓库解析。`kova accounts` 可列出账号名",
+    ),
+    (
+        "quiet",
+        "Print only the account name, and fail rather than answer when nothing identified it",
+        "只打印账号名；无法确定账号时报错而不是给出答案",
+    ),
+    (
+        "write",
+        "Apply the changes instead of only reporting them",
+        "直接应用修改，而不是只报告",
+    ),
+    (
+        "shim_dir",
+        "Where to write the `gh`/`tea` wrappers",
+        "`gh`/`tea` 包装脚本的写入位置",
+    ),
+    (
+        "shims",
+        "Which CLIs to wrap. Names not found on PATH are skipped",
+        "要包装的 CLI。PATH 上找不到的名字会被跳过",
+    ),
+    (
+        "discover",
+        "Read the repositories under these roots and print a proposed accounts.toml to stdout. Writes nothing, and does no setup",
+        "读取这些根目录下的仓库，把建议的 accounts.toml 打印到 stdout。不写任何文件，也不做设置",
+    ),
+    (
+        "discover_depth",
+        "How many directories below each root to descend when discovering",
+        "发现时每个根目录向下最多递归几层",
+    ),
+    (
+        "json",
+        "Print the repositories as JSON, for a script to read",
+        "以 JSON 打印仓库列表，供脚本读取",
+    ),
+    (
+        "local",
+        "Say which of them are already on this machine",
+        "标出其中哪些已经在本机",
+    ),
+    (
+        "name",
+        "The repository's name on the server. Defaults to this directory's",
+        "仓库在服务器上的名字。默认取当前目录名",
+    ),
+    (
+        "owner",
+        "Create it in this organisation instead of under your login",
+        "创建到这个组织下，而不是你的账号下",
+    ),
+    (
+        "public",
+        "Make it public. Private unless given",
+        "设为公开。不给此参数则默认私有",
+    ),
+    (
+        "ssh",
+        "Set `origin` to the ssh URL. The default when the account has an sshKey",
+        "把 `origin` 设为 ssh URL。账号有 sshKey 时这是默认值",
+    ),
+    (
+        "https",
+        "Set `origin` to the https URL. The default otherwise",
+        "把 `origin` 设为 https URL。其他情况下这是默认值",
+    ),
+    (
+        "remote",
+        "Add the new repository as this remote instead of `origin`. With a remote already present this publishes a copy of that history: --account is required, the author check is skipped, the branch keeps its upstream, and https is the default",
+        "作为这个 remote 名而不是 `origin`。若已有 remote，则发布该历史的一份副本：必须给 --account，跳过作者检查，分支保持其 upstream，默认 https",
+    ),
+    (
+        "keep_authors",
+        "Publish even if commits were authored by someone other than the account, leaving their authorship as it is",
+        "即使提交的作者是别人也发布，保持作者信息原样",
+    ),
+    (
+        "dir",
+        "Directory to generate into",
+        "生成到的目录",
+    ),
+    (
+        "paths",
+        "`.mcp.json` files to process",
+        "要处理的 `.mcp.json` 文件",
+    ),
+    (
+        "names",
+        "CLI names to wrap, e.g. `gh tea`",
+        "要包装的 CLI 名，例如 `gh tea`",
+    ),
+    (
+        "value",
+        "The language to print in from now on",
+        "之后命令输出使用的语言",
+    ),
+];
 
 /// The CLI with the current language's top-level and subcommand `about`.
 /// Help output is rendered from this, so `--help` follows the language the
 /// same way every other line of output does.
+/// Patches one subcommand's argument help texts to the current language,
+/// matching by argument id. `mut_arg` panics on a missing id, so each patch
+/// applies only where the argument exists.
+fn localize_arg_help(mut sub: clap::Command) -> clap::Command {
+    /// The boolean flags in the CLI: their action is restated when the
+    /// argument is touched, because clap's derive sets it and `mut_arg`
+    /// hands the argument over as it was built -- restating keeps the
+    /// flag a flag whatever the builder did internally.
+    const BOOL_FLAGS: &[&str] = &[
+        "quiet",
+        "write",
+        "public",
+        "ssh",
+        "https",
+        "keep_authors",
+        "json",
+        "local",
+    ];
+    for (id, en, zh) in ARG_HELP {
+        if sub.get_arguments().any(|arg| arg.get_id() == id) {
+            let id = *id;
+            sub = sub.mut_arg(id, |arg| {
+                let arg = arg.help(gitwho::cli_i18n::t(en, zh));
+                if BOOL_FLAGS.contains(&id) {
+                    arg.action(clap::ArgAction::SetTrue)
+                } else {
+                    arg
+                }
+            });
+        }
+    }
+    sub
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+fn __noop() {}
+
 fn localized_cli() -> clap::Command {
     use clap::CommandFactory;
-    let mut command = Cli::command();
-    // `mut_arg("help")` needs the framework's implicit -h arg to exist
-    // yet, which `build()` materializes; building first is also what
-    // `Cli::parse` would do, so this changes nothing the user sees.
-    command.build();
-    command
+    // The subcommand patches run on the unbuilt tree: `mut_arg` on a
+    // built command replaces the argument wholesale, dropping the derive's
+    // flag wiring -- `accounts --quiet` parsed as a help request when the
+    // tree was built first. The root's implicit -h/-V only exist once the
+    // command is built, and the root has no derive flags of its own, so
+    // those two are patched after a `build()`.
+    let command = Cli::command()
         .about(gitwho::cli_i18n::t(
             "Per-repository git identity and credentials",
             "按仓库选择 git 身份与凭据",
@@ -144,24 +330,78 @@ fn localized_cli() -> clap::Command {
             }
             // The framework's own boilerplate: the help subcommand's about
             // and each subcommand's own -h help text, in the current
-            // language. `mut_arg` panics on a missing argument, and the
-            // help subcommand carries none, so the -h patch applies only
-            // where the arg exists; -V exists only at the top level, which
-            // the trailing patches below cover.
+            // language.
             if sub.get_name() == "help" {
                 sub = sub.about(gitwho::cli_i18n::t(
                     "Print this message or the help of the given subcommand(s)",
                     "打印本帮助或指定子命令的帮助",
                 ));
             }
+            // exec/publish carry long helps and example blocks in English
+            // (derive constants); the Chinese pair is swapped in here.
+            if sub.get_name() == "exec" {
+                sub = sub
+                    .long_about(gitwho::cli_i18n::t(
+                        "Run a command with exactly one account's credentials.\n\
+                         Variables managed by any account are cleared first, then the resolved account's are set, so nothing inherited from the shell survives.",
+                        "以某一个账号的凭据运行命令。\n\
+                         先清掉任何账号管理的变量，再设置解析到的账号的变量，shell 里继承来的任何东西都不会留下。",
+                    ))
+                    .after_long_help(gitwho::cli_i18n::t(EXEC_EXAMPLES, EXEC_EXAMPLES_ZH));
+            }
+            if sub.get_name() == "init" {
+                sub = sub.long_about(gitwho::cli_i18n::t(
+                    "Set up everything on a machine that has never run kova.\n\
+                     Reports what it would do and stops, unless `--write` is given. Safe to re-run: every step is idempotent, so this is also how you apply a newly added account.",
+                    "在一台从未运行过 kova 的机器上完成全部设置。\n\
+                     默认只报告将要做什么然后停止，给了 `--write` 才会执行。可以安全地重复运行：每一步都是幂等的，所以新增账号后也可以再跑一次来应用。",
+                ));
+            }
+            if sub.get_name() == "repos" {
+                sub = sub.long_about(gitwho::cli_i18n::t(
+                    "List the repositories each account can reach.\n\
+                     Each account is asked with its own token, one process at a time, so nothing global is changed and no token outlives its own listing.",
+                    "列出每个账号可访问的仓库。\n\
+                     每个账号用自己的 token、每次一个进程去问，不改变任何全局状态，token 也不会活得比它那一次列举更长。",
+                ));
+            }
+            if sub.get_name() == "sync" {
+                sub = sub.long_about(gitwho::cli_i18n::t(
+                    "Generate the git config that selects an identity per repository.\n\
+                     Writes only into kova's own directory. Include it once from your main gitconfig; nothing hand-written is ever rewritten.",
+                    "生成按仓库选择身份的 git 配置。\n\
+                     只写进 kova 自己的目录。在你的主 gitconfig 里 include 一次即可；手写的任何内容都不会被改写。",
+                ));
+            }
+            if sub.get_name() == "credential" {
+                sub = sub.long_about(gitwho::cli_i18n::t(
+                    "Speak the git credential helper protocol on stdin/stdout.\n\
+                     Configure with:\n    git config --global credential.helper \"kova credential\"\n    git config --global credential.useHttpPath true",
+                    "在 stdin/stdout 上应答 git 凭据助手协议。\n\
+                     配置方法：\n    git config --global credential.helper \"kova credential\"\n    git config --global credential.useHttpPath true",
+                ));
+            }
+            if sub.get_name() == "publish" {
+                sub = sub
+                    .long_about(gitwho::cli_i18n::t(
+                        "Create this repository on the account's server, set `origin`, and push.",
+                        "在账号的服务器上创建这个仓库、设置 `origin` 并推送。",
+                    ))
+                    .after_long_help(gitwho::cli_i18n::t(
+                        PUBLISH_EXAMPLES,
+                        PUBLISH_EXAMPLES_ZH,
+                    ));
+            }
             if sub.get_arguments().any(|arg| arg.get_id() == "help") {
-                // Subcommands' derive -h has the plain text unless long
-                // help exists; patch the plain pair (the top-level one
-                // above carries the "see more" wording).
                 sub = sub.mut_arg("help", |arg| {
                     arg.help(gitwho::cli_i18n::t("Print help", "打印帮助"))
+                        .long_help(gitwho::cli_i18n::t(
+                            "Print help (see a summary with '-h')",
+                            "打印帮助（摘要请用 '-h'）",
+                        ))
                 });
             }
+            sub = localize_arg_help(sub);
             // And one level deeper: config's and shim's own subcommands.
             sub = sub.mut_subcommands(|mut subsub| {
                 if let Some(about) = subsub.get_about().map(|text| text.to_string()) {
@@ -172,6 +412,47 @@ fn localized_cli() -> clap::Command {
                         subsub = subsub.about(gitwho::cli_i18n::t(english, zh));
                     }
                 }
+                if subsub.get_name() == "edit" {
+                    subsub = subsub.long_about(gitwho::cli_i18n::t(
+                        "Open accounts.toml in the editor git uses, then check what was saved.\n\
+                         The editor is git's: GIT_EDITOR, core.editor, VISUAL, EDITOR, then vi.\n\
+                         Once it closes, the file is validated, and if the git rules generated\n\
+                         from it are now out of date you are told to run `kova sync --write`.",
+                        "用 git 的编辑器打开 accounts.toml，保存后检查内容。\n\
+                         编辑器沿用 git 的选择顺序：GIT_EDITOR、core.editor、VISUAL、EDITOR，最后 vi。\n\
+                         编辑器关闭后会校验该文件；如果由它生成的 git 规则已过期，\n\
+                         会提示运行 `kova sync --write`。",
+                    ));
+                }
+                if subsub.get_name() == "install" {
+                    subsub = subsub
+                        .about(gitwho::cli_i18n::t(
+                            "Write a shim for each named CLI",
+                            "为每个指定的 CLI 写一个包装脚本",
+                        ))
+                        .long_about(gitwho::cli_i18n::t(
+                            "Write a shim for each named CLI.\n\
+                             The shim runs the CLI through `kova exec`, so the account is resolved per repository.",
+                            "为每个指定的 CLI 写一个包装脚本。\n\
+                             包装脚本让 CLI 经过 `kova exec` 运行，因此按仓库解析账号。",
+                        ));
+                }
+                if subsub.get_name() == "sync" {
+                    subsub = subsub
+                        .about(gitwho::cli_i18n::t(
+                            "Rewrite `.mcp.json` so provider servers launch through `exec`",
+                            "改写 `.mcp.json`，让 provider 的服务器经过 `exec` 启动",
+                        ))
+                        .long_about(gitwho::cli_i18n::t(
+                            "Rewrite `.mcp.json` so provider servers launch through `exec`.\n\
+                             Prints what it would change and stops, unless `--write` is given: these\n\
+                             files are usually committed, so an accidental rewrite is a diff someone\n\
+                             has to review.",
+                            "改写 `.mcp.json`，让 provider 的服务器经过 `exec` 启动。\n\
+                             默认只打印将要改什么然后停止，给了 `--write` 才执行：这些\n\
+                             文件通常会被提交，误改就是需要人审的 diff。",
+                        ));
+                }
                 if subsub.get_name() == "help" {
                     subsub = subsub.about(gitwho::cli_i18n::t(
                         "Print this message or the help of the given subcommand(s)",
@@ -181,12 +462,26 @@ fn localized_cli() -> clap::Command {
                 if subsub.get_arguments().any(|arg| arg.get_id() == "help") {
                     subsub = subsub.mut_arg("help", |arg| {
                         arg.help(gitwho::cli_i18n::t("Print help", "打印帮助"))
+                            .long_help(gitwho::cli_i18n::t(
+                                "Print help (see a summary with '-h')",
+                                "打印帮助（摘要请用 '-h'）",
+                            ))
                     });
                 }
+                subsub = localize_arg_help(subsub);
                 subsub
             });
             sub
-        })
+        });
+    // The root's implicit -h/-V only exist once built; patch them, then
+    // re-apply the subcommands' -h texts, which `build()` resets to the
+    // framework defaults. Only the `help` argument is touched here --
+    // patching value-carrying or flag arguments on a built tree breaks
+    // their derive wiring, so those keep their pre-build (already
+    // localized) state... which build() preserves for them.
+    let mut command = command;
+    command.build();
+    command = command
         .mut_arg("help", |arg| {
             arg.help(gitwho::cli_i18n::t(
                 "Print help (see more with '--help')",
@@ -196,6 +491,43 @@ fn localized_cli() -> clap::Command {
         .mut_arg("version", |arg| {
             arg.help(gitwho::cli_i18n::t("Print version", "打印版本号"))
         })
+        .mut_subcommands(|mut sub| {
+            if sub.get_name() == "help" {
+                sub = sub.about(gitwho::cli_i18n::t(
+                    "Print this message or the help of the given subcommand(s)",
+                    "打印本帮助或指定子命令的帮助",
+                ));
+            }
+            if sub.get_arguments().any(|arg| arg.get_id() == "help") {
+                sub = sub.mut_arg("help", |arg| {
+                    arg.help(gitwho::cli_i18n::t("Print help", "打印帮助"))
+                        .long_help(gitwho::cli_i18n::t(
+                            "Print help (see a summary with '-h')",
+                            "打印帮助（摘要请用 '-h'）",
+                        ))
+                });
+            }
+            sub = sub.mut_subcommands(|mut subsub| {
+                if subsub.get_name() == "help" {
+                    subsub = subsub.about(gitwho::cli_i18n::t(
+                        "Print this message or the help of the given subcommand(s)",
+                        "打印本帮助或指定子命令的帮助",
+                    ));
+                }
+                if subsub.get_arguments().any(|arg| arg.get_id() == "help") {
+                    subsub = subsub.mut_arg("help", |arg| {
+                        arg.help(gitwho::cli_i18n::t("Print help", "打印帮助"))
+                            .long_help(gitwho::cli_i18n::t(
+                                "Print help (see a summary with '-h')",
+                                "打印帮助（摘要请用 '-h'）",
+                            ))
+                    });
+                }
+                subsub
+            });
+            sub
+        });
+    command
 }
 
 #[derive(Subcommand)]
