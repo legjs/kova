@@ -54,6 +54,9 @@ pub struct AccountsDialog {
     /// Whether save/delete changed accounts.toml (the app reloads its own
     /// account list).
     accounts_changed: bool,
+    /// The accounts file changed and the generated wiring should be
+    /// re-applied; the app takes this and runs the sync.
+    wiring_sync_requested: bool,
     /// A saved account for the app to check in the background:
     /// (account name, provider, url, login).
     pending_account_check: Option<(String, String, Option<String>, String)>,
@@ -111,6 +114,7 @@ impl AccountsDialog {
             gitlab_discovery_started: false,
             cred_key: None,
             accounts_changed: false,
+            wiring_sync_requested: false,
             pending_account_check: None,
             http_user: String::new(),
             http_secret: String::new(),
@@ -276,6 +280,22 @@ impl AccountsDialog {
     /// Whether save/delete changed the accounts file (taken once).
     pub fn take_accounts_changed(&mut self) -> bool {
         std::mem::take(&mut self.accounts_changed)
+    }
+    /// Takes the request to re-apply the generated git wiring after an
+    /// accounts change.
+    pub fn take_wiring_sync_requested(&mut self) -> bool {
+        std::mem::take(&mut self.wiring_sync_requested)
+    }
+
+    /// Records the background wiring sync's outcome in the status line.
+    pub fn note_wiring_sync(&mut self, result: Result<String, String>) {
+        self.status = Some(match result {
+            Ok(detail) => detail,
+            Err(error) => crate::i18n::fill(
+                crate::i18n::t("应用接线失败：{}"),
+                &[crate::i18n::arg(&error)],
+            ),
+        });
     }
 
     /// Takes the account saved last, for the app to check in the background.
@@ -658,8 +678,9 @@ impl AccountsDialog {
             ..Form::default()
         };
         self.pending_account_check = check;
-        self.status = Some(crate::i18n::t("已保存，正在检查账号…").to_string());
+        self.status = Some(crate::i18n::t("已保存，正在应用接线…").to_string());
         self.accounts_changed = true;
+        self.wiring_sync_requested = true;
         Ok(())
     }
 
@@ -678,8 +699,9 @@ impl AccountsDialog {
         let _ = self.view.reload(Some(path));
         self.editing = None;
         self.adding = false;
-        self.status = Some(crate::i18n::t("已删除，运行 kova sync 生效").to_string());
+        self.status = Some(crate::i18n::t("已删除，正在应用接线…").to_string());
         self.accounts_changed = true;
+        self.wiring_sync_requested = true;
         Ok(())
     }
 }
@@ -1273,6 +1295,35 @@ mod tests {
 
     /// Adding a new account through the dialog writes it, keeps the file's
     /// comments, and reloads the list.
+    /// Saving queues an automatic wiring sync: the status says so, and the
+    /// app will apply the generated gitconfig without a terminal visit.
+    #[test]
+    fn saving_a_new_account_queues_the_wiring_sync() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("accounts.toml");
+        std::fs::write(&path, ACCOUNTS).expect("write");
+        let mut dialog = AccountsDialog::new(Some(&path));
+        dialog.begin_new();
+        dialog.draft.name = "NewAccount".to_string();
+        dialog.draft.login = "acme-new".to_string();
+        dialog.draft.email = "new@example.net".to_string();
+        dialog.draft.matches = "github.com/acme-new/**".to_string();
+        dialog.save(Some(&path)).expect("save");
+        assert!(
+            dialog
+                .status
+                .as_deref()
+                .is_some_and(|status| status.contains("正在应用")),
+            "the status should say the wiring is being applied: {:?}",
+            dialog.status
+        );
+        assert!(
+            dialog.take_wiring_sync_requested(),
+            "the dialog must ask the app to sync the wiring"
+        );
+        assert!(!dialog.take_wiring_sync_requested(), "asked once");
+    }
+
     #[test]
     fn the_dialog_adds_an_account_and_keeps_comments() {
         let (_dir, path) = temp_file();

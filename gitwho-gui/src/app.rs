@@ -66,6 +66,8 @@ pub struct GitwhoApp {
     accounts_dialog: crate::accounts_dialog::AccountsDialog,
     /// A background credential probe's outcome: its key and result.
     accounts_cred_rx: Option<std::sync::mpsc::Receiver<CredentialProbe>>,
+    /// A background wiring sync's outcome: (config path, result message).
+    wiring_sync_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     /// A clone waiting for the folder picker's answer: (repo full name, clone url).
     clone_pick: Option<(String, String)>,
     /// A saved account's background usability check.
@@ -149,6 +151,7 @@ impl Default for GitwhoApp {
             inspector: crate::inspector::Inspector::new(),
             accounts_dialog: crate::accounts_dialog::AccountsDialog::new(None),
             accounts_cred_rx: None,
+            wiring_sync_rx: None,
             clone_pick: None,
             accounts_check_rx: None,
             gitlab_connect_rx: None,
@@ -178,6 +181,7 @@ impl GitwhoApp {
             inspector: crate::inspector::Inspector::new(),
             accounts_dialog: crate::accounts_dialog::AccountsDialog::new(path.as_deref()),
             accounts_cred_rx: None,
+            wiring_sync_rx: None,
             clone_pick: None,
             accounts_check_rx: None,
             gitlab_connect_rx: None,
@@ -232,6 +236,53 @@ impl GitwhoApp {
         }
         self.update_checking = false;
         crate::update_check::alert_for(&result)
+    }
+
+    /// Applies the generated git wiring after an accounts change, on a
+    /// background thread; the outcome lands in the dialog's status line.
+    /// Nothing hand-written is touched: the plan writes only kova's own
+    /// `git/` directory (the same thing `kova sync --write` does, R12's
+    /// boundary kept -- this is the CLI's own engine, invoked, not
+    /// reimplemented).
+    pub(crate) fn begin_wiring_sync(&mut self, waker: Option<&cpui::Waker>) {
+        let Some(path) = self.path.clone() else {
+            self.accounts_dialog
+                .note_wiring_sync(Err(crate::i18n::t("没有可用的账号配置文件").to_string()));
+            return;
+        };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.wiring_sync_rx = Some(receiver);
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+        std::thread::spawn(move || {
+            let result = apply_wiring_sync(&path);
+            let _ = sender.send(result);
+        });
+    }
+
+    /// The background sync's outcome, applied when it lands.
+    fn poll_wiring_sync(&mut self) -> bool {
+        let Some(receiver) = &self.wiring_sync_rx else {
+            return false;
+        };
+        let Ok(result) = receiver.try_recv() else {
+            return false;
+        };
+        self.wiring_sync_rx = None;
+        self.accounts_dialog.note_wiring_sync(result);
+        true
+    }
+
+    /// The test entry: the same sync, applied synchronously.
+    #[cfg(test)]
+    pub(crate) fn apply_wiring_sync_for_tests(&mut self, path: &std::path::Path) {
+        let _ = self;
+        let result = apply_wiring_sync(path);
+        assert!(
+            result.is_ok(),
+            "the wiring sync should succeed in tests: {result:?}"
+        );
     }
 
     /// The account dialog saved or deleted an account: reload the app's
@@ -486,6 +537,11 @@ impl App for GitwhoApp {
         if self.accounts_dialog.take_accounts_changed() {
             self.reload_accounts_after_dialog();
         }
+        if self.accounts_dialog.take_wiring_sync_requested() {
+            let waker = app.waker();
+            self.begin_wiring_sync(Some(&waker));
+        }
+        self.poll_wiring_sync();
         // Update check: a result that landed shows as a popup; a
         // request starts the check on a thread of its own (the request
         // is network I/O, never on the frame loop).
@@ -757,6 +813,37 @@ fn avatars() -> &'static std::sync::Mutex<std::collections::HashMap<String, cpui
 /// Checks a just-saved account: GitLab by listing its repositories through
 /// the API (proves the token works), the CLI providers by their login
 /// probe. The reason is shown in the dialog's foot.
+/// Runs the same engine `kova sync --write` runs: plan the generated files
+/// from the saved accounts.toml and apply them under its own `git/`
+/// directory. The binary path baked into the credential helper is this
+/// executable, the way the CLI's own sync would resolve it.
+fn apply_wiring_sync(config_path: &std::path::Path) -> Result<String, String> {
+    let config = gitwho::config::Config::load(config_path).map_err(|error| error.to_string())?;
+    let dir = config_path
+        .parent()
+        .map(|parent| parent.join("git"))
+        .ok_or_else(|| "no directory for the accounts file".to_string())?;
+    let binary = std::env::current_exe()
+        .map_err(|error| error.to_string())?
+        .display()
+        .to_string();
+    let plan = gitwho::sync::plan(&config, &dir, &binary);
+    let changed = gitwho::sync::apply(&plan).map_err(|error| error.to_string())?;
+    let names = changed
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if names.is_empty() {
+        Ok(crate::i18n::t("已应用接线：无改动").to_string())
+    } else {
+        Ok(crate::i18n::fill(
+            crate::i18n::t("已应用接线：{}"),
+            &[crate::i18n::arg(&names)],
+        ))
+    }
+}
+
 fn check_added_account(
     config: Option<&std::path::Path>,
     name: &str,
@@ -1918,6 +2005,40 @@ mod tests {
 
     /// Saving a new account in the dialog reloads the app's own account
     /// list, so the sidebar switcher shows it immediately.
+    /// A save in the accounts dialog applies the generated wiring: the
+    /// identity files for the new account land under the accounts
+    /// directory's `git/` folder without anyone opening a terminal.
+    #[test]
+    fn saving_an_account_applies_the_generated_wiring() {
+        let (dir, path) = two_accounts();
+        let mut app = GitwhoApp::with_accounts_path(Some(path.clone()));
+        app.accounts_dialog.open(Some(&path));
+
+        // Add an account through the dialog's own save path.
+        app.accounts_dialog.begin_new();
+        app.accounts_dialog.draft.name = "Third".to_string();
+        app.accounts_dialog.draft.login = "third-user".to_string();
+        app.accounts_dialog.draft.email = "third@example.com".to_string();
+        app.accounts_dialog.draft.matches = "github.com/third/**".to_string();
+        app.accounts_dialog
+            .save(Some(&path))
+            .expect("the dialog saves");
+
+        // The app takes the sync request and applies it synchronously in
+        // tests (no waker): the generated identity file exists afterwards.
+        app.apply_wiring_sync_for_tests(&path);
+        let generated = dir.path().join("git/Third.gitconfig");
+        assert!(
+            generated.exists(),
+            "the new account's identity file should be generated"
+        );
+        let text = std::fs::read_to_string(&generated).expect("read");
+        assert!(
+            text.contains("third@example.com"),
+            "the identity file carries the account's email: {text}"
+        );
+    }
+
     #[test]
     fn reloading_accounts_after_the_dialog_shows_the_new_account() {
         let (_dir, path) = two_accounts();
