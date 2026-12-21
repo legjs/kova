@@ -2,6 +2,18 @@
 
 Kova 每个版本的中文与 English 更新记录。 / Release notes for every Kova version in Chinese and English.
 
+## v0.5.0-beta.12
+
+### 中文
+- 在账号对话框保存或删除账号后，自动在后台应用生成的 git 接线（与 `kova sync --write` 同一引擎），身份 gitconfig 与凭据路由立即生效，无需再去终端执行命令；结果显示在状态栏（已应用接线：…）。
+- 新增项目主页（中英文，`site/`），并随发布一起发布到 gh-pages。
+- 新增面向 AI 助手的安装 skill：`https://dyzyzj.top/kova/SKILL.md`，描述如何用 AI 安装与配置本软件。
+
+### English
+- Saving or deleting an account in the dialog now applies the generated git wiring in the background (the same engine `kova sync --write` runs): identity gitconfig files and credential routing take effect immediately, with the outcome shown in the status line, no terminal visit needed.
+- Added the project homepage (bilingual, `site/`), published to gh-pages with every release.
+- Added an install skill for AI assistants at `https://dyzyzj.top/kova/SKILL.md`, describing how to install and configure the app with an AI.
+
 ## v0.5.0-beta.11
 
 ### 中文

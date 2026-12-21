@@ -19,9 +19,11 @@
 # Claude Code local (per-machine permissions, not shared)
 .claude/settings.local.json
 
-# The gitwho.cc website was removed from this repository. The path stays
-# ignored so a stale checkout -- or a stray `npm` run -- cannot put it back.
-/site/
+# The upstream gitwho.cc site lived here and was removed. Kova publishes its
+# own static site from `site/` (hand-written HTML, no npm, no build step), so
+# only the toolchain droppings are ignored.
+/site/node_modules/
+/site/dist/
 
 # Never commit resolved credentials or a real accounts file with values.
 # accounts.toml names variables only (R10) -- but a stray export dump must not

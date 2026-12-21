@@ -103,6 +103,12 @@ jobs:
               --maximum-deltas 5 updates
           cp updates/appcast.xml "dist/appcast.xml"
 
+      - name: Add the homepage to the published content
+        # The gh-pages branch also serves the homepage and the install skill;
+        # overlaying them keeps a release from wiping the docs (and the Pages
+        # workflow overlays the other way round).
+        run: cp -R site/. updates/
+
       - name: Publish appcast and delta updates
         uses: peaceiris/actions-gh-pages@v4
         with:

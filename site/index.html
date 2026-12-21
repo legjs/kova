@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kova — 多账号 git 身份与凭据管理</title>
+<meta name="description" content="Kova 按仓库自动选择 git 身份与凭据：两个终端、两个账号、两个仓库，再也不需要 gh auth switch。">
+<style>
+  :root {
+    --ink: #0d0e11;
+    --frame: #131519;
+    --card: #191c21;
+    --line: #262a31;
+    --line-soft: #1f2329;
+    --text: #dfe1e5;
+    --muted: #8b9099;
+    --dim: #61666e;
+    --accent: #548af7;
+    --accent-soft: #1b2942;
+    --green: #73bd79;
+    --amber: #e0b341;
+    --red: #e06c75;
+    --mono: "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
+  body {
+    background: var(--ink);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; text-underline-offset: 3px; }
+  code, pre { font-family: var(--mono); font-size: 0.88em; }
+
+  .wrap { max-width: 920px; margin: 0 auto; padding: 0 28px; }
+
+  /* ---- top bar ---- */
+  header.top {
+    position: sticky; top: 0; z-index: 10;
+    background: rgba(13,14,17,.86);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--line-soft);
+  }
+  header.top .wrap {
+    display: flex; align-items: center; gap: 18px; height: 58px;
+  }
+  .mark {
+    display: flex; align-items: center; gap: 9px;
+    font-family: var(--mono); font-size: 15px; letter-spacing: .04em;
+    color: var(--text); font-weight: 600;
+  }
+  .mark svg { width: 20px; height: 20px; }
+  nav { margin-left: auto; display: flex; gap: 4px; align-items: center; }
+  nav a {
+    color: var(--muted); font-size: 14px; padding: 6px 10px; border-radius: 6px;
+  }
+  nav a:hover { color: var(--text); background: var(--card); text-decoration: none; }
+  .lang {
+    display: flex; border: 1px solid var(--line); border-radius: 7px; overflow: hidden;
+    margin-left: 8px;
+  }
+  .lang button {
+    background: transparent; border: 0; color: var(--dim); cursor: pointer;
+    font: inherit; font-size: 13px; padding: 4px 11px;
+  }
+  .lang button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+  .lang button + button { border-left: 1px solid var(--line); }
+
+  /* ---- hero ---- */
+  .hero { padding: 96px 0 72px; }
+  .hero .kicker {
+    font-family: var(--mono); font-size: 12px; letter-spacing: .14em;
+    text-transform: uppercase; color: var(--dim); margin-bottom: 18px;
+  }
+  .hero h1 {
+    font-size: clamp(34px, 5.2vw, 52px); line-height: 1.15; font-weight: 650;
+    letter-spacing: -.02em; margin-bottom: 22px;
+  }
+  .hero h1 em { font-style: normal; color: var(--accent); }
+  .hero p.lede { font-size: 18px; color: var(--muted); max-width: 640px; }
+  .hero .actions { margin-top: 34px; display: flex; gap: 12px; flex-wrap: wrap; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 10px 18px; border-radius: 8px; font-size: 14px; font-weight: 550;
+    border: 1px solid var(--line); color: var(--text); background: var(--card);
+  }
+  .btn:hover { border-color: var(--accent); text-decoration: none; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #08111f; }
+  .btn.primary:hover { filter: brightness(1.08); }
+  .btn code { font-size: 13px; }
+
+  /* ---- terminal ---- */
+  .term {
+    margin-top: 46px; background: var(--frame); border: 1px solid var(--line);
+    border-radius: 10px; overflow: hidden; font-family: var(--mono); font-size: 13.5px;
+    line-height: 1.75;
+  }
+  .term .bar {
+    display: flex; gap: 7px; align-items: center;
+    padding: 10px 14px; border-bottom: 1px solid var(--line-soft);
+  }
+  .dot { width: 11px; height: 11px; border-radius: 50%; background: #3a3f47; }
+  .term .bar span { margin-left: 8px; color: var(--dim); font-size: 12px; }
+  .term pre { padding: 16px 18px; overflow-x: auto; color: var(--text); }
+  .term .c { color: var(--dim); }
+  .term .g { color: var(--green); }
+  .term .y { color: var(--amber); }
+  .term .b { color: var(--accent); }
+
+  /* ---- sections ---- */
+  section { padding: 66px 0; border-top: 1px solid var(--line-soft); }
+  section h2 {
+    font-size: 15px; font-family: var(--mono); letter-spacing: .1em;
+    text-transform: uppercase; color: var(--dim); margin-bottom: 28px; font-weight: 500;
+  }
+  section h3 { font-size: 19px; margin: 34px 0 10px; font-weight: 600; }
+  section h3:first-of-type { margin-top: 0; }
+  section p { color: var(--muted); margin-bottom: 14px; }
+  section p strong { color: var(--text); font-weight: 600; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 14px; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    padding: 20px;
+  }
+  .card h4 { font-size: 15px; margin-bottom: 8px; font-weight: 600; }
+  .card p { font-size: 14px; margin: 0; }
+  .card .tag {
+    display: inline-block; font-family: var(--mono); font-size: 11px;
+    color: var(--accent); background: var(--accent-soft); border-radius: 4px;
+    padding: 2px 7px; margin-bottom: 10px;
+  }
+
+  /* problem/solution */
+  .ba { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 720px) { .ba { grid-template-columns: 1fr; } }
+  .ba .card.before { border-color: #3a2a2a; }
+  .ba .card.after { border-color: #243a2a; }
+  .ba h4 { font-family: var(--mono); font-size: 12px; letter-spacing: .1em; text-transform: uppercase; }
+  .ba .before h4 { color: var(--red); }
+  .ba .after h4 { color: var(--green); }
+  .ba ul { list-style: none; font-size: 14px; color: var(--muted); }
+  .ba li { padding-left: 18px; position: relative; margin-bottom: 6px; }
+  .ba li::before { position: absolute; left: 0; font-family: var(--mono); }
+  .before li::before { content: "×"; color: var(--red); }
+  .after li::before { content: "✓"; color: var(--green); }
+
+  pre.snippet {
+    background: var(--frame); border: 1px solid var(--line); border-radius: 9px;
+    padding: 16px 18px; overflow-x: auto; margin: 14px 0 18px; color: var(--text);
+  }
+  pre.snippet .c { color: var(--dim); }
+  pre.snippet .g { color: var(--green); }
+  pre.snippet .b { color: var(--accent); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 14px; margin: 16px 0; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+  th { color: var(--dim); font-weight: 500; font-family: var(--mono); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; }
+  td code { color: var(--accent); }
+  td { color: var(--muted); }
+
+  .skill-banner {
+    display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
+    background: linear-gradient(135deg, #16203a, #191c21 60%);
+    border: 1px solid #2a3a5c; border-radius: 12px;
+    padding: 24px 26px;
+  }
+  .skill-banner .txt { flex: 1; min-width: 260px; }
+  .skill-banner h4 { font-size: 17px; margin-bottom: 6px; }
+  .skill-banner p { font-size: 14px; margin: 0; }
+  .skill-banner .url {
+    font-family: var(--mono); font-size: 12.5px; color: var(--muted);
+    background: var(--ink); border: 1px solid var(--line); border-radius: 6px;
+    padding: 6px 10px; margin-top: 10px; display: inline-block; word-break: break-all;
+  }
+
+  footer {
+    border-top: 1px solid var(--line-soft); padding: 40px 0 60px;
+    font-size: 13px; color: var(--dim);
+  }
+  footer .wrap { display: flex; gap: 20px; flex-wrap: wrap; align-items: center; }
+  footer a { color: var(--muted); }
+
+  .i18n-zh, .i18n-en { display: none; }
+  html[data-lang="zh"] .i18n-zh { display: block; }
+  html[data-lang="en"] .i18n-en { display: block; }
+  html[data-lang="zh"] span.i18n-zh, html[data-lang="en"] span.i18n-en { display: inline; }
+  /* A table body must stay a table body, or its rows lose the grid. */
+  html[data-lang="zh"] tbody.i18n-zh,
+  html[data-lang="en"] tbody.i18n-en { display: table-row-group; }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="mark" href="#top">
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <circle cx="9" cy="12" r="6.2" stroke="#548af7" stroke-width="1.8"/>
+        <circle cx="15" cy="12" r="6.2" stroke="#dfe1e5" stroke-width="1.8"/>
+      </svg>
+      kova
+    </a>
+    <nav>
+      <a href="#why"><span class="i18n-zh">为什么</span><span class="i18n-en">Why</span></a>
+      <a href="#install"><span class="i18n-zh">安装</span><span class="i18n-en">Install</span></a>
+      <a href="#usage"><span class="i18n-zh">使用</span><span class="i18n-en">Usage</span></a>
+      <a href="#ai"><span class="i18n-zh">用 AI 安装</span><span class="i18n-en">Install with AI</span></a>
+      <a href="https://github.com/legjs/kova">GitHub</a>
+      <span class="lang" role="group" aria-label="Language">
+        <button id="btn-zh" aria-pressed="true">中文</button>
+        <button id="btn-en" aria-pressed="false">EN</button>
+      </span>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+
+  <div class="wrap hero">
+    <p class="kicker i18n-zh">按仓库自动选身份</p>
+    <p class="kicker i18n-en">Per-repository identity</p>
+
+    <h1 class="i18n-zh">两个终端，两个账号，<br><em>再也不需要</em> <code>gh auth switch</code>。</h1>
+    <h1 class="i18n-en">Two terminals, two accounts.<br><em>Never</em> <code>gh auth switch</code> again.</h1>
+
+    <p class="lede i18n-zh">
+      Kova 按每个仓库的 remote URL 自动挑选 git 身份（姓名 / 邮箱 / SSH 密钥）与 CLI 凭据。
+      账号绑定在仓库上，而不是绑定在某个全局开关上——所以同一台机器、同一时刻，
+      zulezhe 和 legjs 可以并行工作。
+    </p>
+    <p class="lede i18n-en">
+      Kova picks the git identity (name / email / SSH key) and the CLI credential per
+      repository, keyed on the remote URL. An account belongs to a repository, not to a
+      global switch — so on one machine, at one moment, two accounts work side by side.
+    </p>
+
+    <div class="actions">
+      <a class="btn primary" href="#install">
+        <span class="i18n-zh">安装 kova</span><span class="i18n-en">Install kova</span>
+      </a>
+      <a class="btn" href="#ai">
+        <span class="i18n-zh">让 AI 帮你装</span><span class="i18n-en">Let an AI do it</span>
+      </a>
+      <a class="btn" href="https://github.com/legjs/kova/releases">
+        <span class="i18n-zh">下载 macOS 版</span><span class="i18n-en">macOS app</span>
+      </a>
+    </div>
+
+    <div class="term" aria-label="example">
+      <div class="bar">
+        <i class="dot"></i><i class="dot"></i><i class="dot"></i>
+        <span>~</span>
+      </div>
+      <pre><span class="c"># 终端 1 —— zulezhe 的仓库</span>
+<span class="c"># terminal 1 — zulezhe's repo</span>
+$ cd ~/work/zulezhe/app && git push
+<span class="g">✓</span> pushed as <span class="b">zulezhe</span> <span class="c">(matched origin remote)</span>
+
+<span class="c"># 终端 2 —— legjs 的仓库，同一时刻</span>
+<span class="c"># terminal 2 — legjs's repo, at the same moment</span>
+$ cd ~/work/legjs/site && git push
+<span class="g">✓</span> pushed as <span class="b">legjs</span> <span class="c">(matched origin remote)</span>
+
+<span class="c"># gh 也一样，每个进程各自注入</span>
+<span class="c"># gh too — injected per process</span>
+$ gh pr list
+<span class="y">→</span> listing PRs as <span class="b">legjs</span></pre>
+    </div>
+  </div>
+
+  <section id="why">
+    <div class="wrap">
+      <h2 class="i18n-zh">它解决什么</h2>
+      <h2 class="i18n-en">The problem it removes</h2>
+
+      <div class="ba">
+        <div class="card before">
+          <h4 class="i18n-zh">以前</h4><h4 class="i18n-en">Before</h4>
+          <ul class="i18n-zh">
+            <li>gh 只有一个全局活动账号</li>
+            <li>推 a 仓库前 <code>gh auth switch --user zulezhe</code></li>
+            <li>推 b 仓库前再切回来</li>
+            <li>两个终端共享同一个开关，会互相踩</li>
+            <li>git 的提交作者和认证账号可能对不上</li>
+          </ul>
+          <ul class="i18n-en">
+            <li>gh keeps one global active account</li>
+            <li><code>gh auth switch</code> before pushing repo a</li>
+            <li>switch back before pushing repo b</li>
+            <li>two terminals share one switch and collide</li>
+            <li>commit author and auth account can drift apart</li>
+          </ul>
+        </div>
+        <div class="card after">
+          <h4 class="i18n-zh">现在</h4><h4 class="i18n-en">With kova</h4>
+          <ul class="i18n-zh">
+            <li>账号由 remote URL 解析，与路径无关</li>
+            <li>git push 的凭据由 helper 按仓库注入</li>
+            <li>gh / tea 经 shim 按仓库注入 token</li>
+            <li>提交身份用 <code>includeIf "hasconfig:remote.*.url:"</code></li>
+            <li>全局活动账号可以完全不管</li>
+          </ul>
+          <ul class="i18n-en">
+            <li>accounts resolve from the remote URL, not the path</li>
+            <li>git push credentials injected per repository</li>
+            <li>gh / tea tokens injected per repository via shims</li>
+            <li>commit identity via <code>includeIf "hasconfig:remote.*.url:"</code></li>
+            <li>the global active account stops mattering</li>
+          </ul>
+        </div>
+      </div>
+
+      <h3 class="i18n-zh">它不做什么</h3>
+      <h3 class="i18n-en">What it is not</h3>
+      <p class="i18n-zh">
+        它不保存任何 token：GitHub 的 token 留在 <code>gh</code> 里，GitLab 的凭据留在系统钥匙串里，
+        kova 每次现取现用。它也不是 gh 的替代品——gh 的所有命令照常使用，只是每次都以正确的账号执行。
+      </p>
+      <p class="i18n-en">
+        It stores no tokens: GitHub's stay inside <code>gh</code>, GitLab's in the system keychain;
+        kova reads them per invocation. Nor does it replace gh — every gh command still works,
+        just as the right account.
+      </p>
+    </div>
+  </section>
+
+  <section id="install">
+    <div class="wrap">
+      <h2 class="i18n-zh">安装</h2>
+      <h2 class="i18n-en">Install</h2>
+
+      <p class="i18n-zh">需要 macOS 13+ 与 git 2.36+。使用 GitHub 账号时还需要 <code>gh</code>（token 由它保管）。</p>
+      <p class="i18n-en">Requires macOS 13+ and git 2.36+. For GitHub accounts you also need <code>gh</code>, which holds the token.</p>
+
+      <h3 class="i18n-zh">1. 命令行（三种任选）</h3>
+      <h3 class="i18n-en">1. The CLI (pick one)</h3>
+
+      <pre class="snippet"><span class="c"># Homebrew 安装器</span>
+brew install legjs/kova/kova
+
+<span class="c"># 或者直接从 release 下载二进制</span>
+<span class="c"># or download a binary from the releases page</span>
+curl -fsSL https://github.com/legjs/kova/releases/latest/download/kova-macos-arm64 -o /usr/local/bin/kova
+chmod +x /usr/local/bin/kova
+
+<span class="c"># 或者从源码编译</span>
+<span class="c"># or build from source</span>
+cargo install --git https://github.com/legjs/kova</pre>
+
+      <p class="i18n-zh">
+        <code>kv</code> 是 <code>kova</code> 的短别名，两者等价；<code>gitwho</code> 作为旧命令保留。
+      </p>
+      <p class="i18n-en">
+        <code>kv</code> is the short alias for <code>kova</code>; <code>gitwho</code> remains as a legacy alias.
+      </p>
+
+      <h3 class="i18n-zh">2. 初始化</h3>
+      <h3 class="i18n-en">2. Initialize</h3>
+
+      <pre class="snippet"><span class="c"># 先看看它会做什么（不写任何东西）</span>
+<span class="c"># dry run: prints every step, writes nothing</span>
+kova init
+
+<span class="c"># 真正执行：创建 ~/.config/gitwho/、脚手架 accounts.toml</span>
+<span class="c"># for real: creates ~/.config/gitwho/ and scaffolds accounts.toml</span>
+kova init --write</pre>
+
+      <p class="i18n-zh">然后编辑 <code>~/.config/gitwho/accounts.toml</code>，写入你的账号，再跑一次让它完成。</p>
+      <p class="i18n-en">Edit <code>~/.config/gitwho/accounts.toml</code> with your accounts, then run it once more.</p>
+
+      <pre class="snippet">[defaults]
+account = "Personal"
+
+[[accounts]]
+name = "Personal"
+provider = "github"
+login = "zulezhe"                        <span class="c"># gh 里的登录名 / the login gh holds</span>
+email = "me@example.com"
+match = ["github.com/zulezhe/**"]
+sshKey = "~/.ssh/id_ed25519_personal"    <span class="c"># 可选 / optional</span>
+
+[[accounts]]
+name = "Legjs"
+provider = "github"
+login = "legjs"
+email = "70557008+legjs@users.noreply.github.com"
+match = ["github.com/legjs/**"]
+
+[[accounts]]
+name = "Company"
+provider = "gitlab"
+login = "wangchaoxu"
+url = "http://gitlab.internal.example"   <span class="c"># 凭据在系统钥匙串里 / keychain-backed</span></pre>
+
+      <pre class="snippet"><span class="c"># 应用接线：生成 gitconfig 规则、凭据 helper 与 shims</span>
+<span class="c"># apply: generate gitconfig rules, the credential helper and shims</span>
+kova sync --write
+
+<span class="c"># 体检（只读，有题就非零退出）</span>
+<span class="c"># read-only check; exits non-zero on problems</span>
+kova doctor</pre>
+
+      <h3 class="i18n-zh">3. 桌面应用（macOS）</h3>
+      <h3 class="i18n-en">3. The desktop app (macOS)</h3>
+
+      <p class="i18n-zh">
+        从 <a href="https://github.com/legjs/kova/releases">Releases</a> 下载 <code>kova-&lt;version&gt;-macos-arm64.zip</code>，
+        解压后拖进「应用程序」。之后新版本会在应用内自动更新（EdDSA 签名校验，支持差量下载）。
+      </p>
+      <p class="i18n-en">
+        Download <code>kova-&lt;version&gt;-macos-arm64.zip</code> from
+        <a href="https://github.com/legjs/kova/releases">Releases</a>, unzip, and drag it to Applications.
+        Later versions update themselves in place (EdDSA-signed, delta downloads).
+      </p>
+
+      <p class="i18n-zh">
+        应用是未公证的 ad-hoc 签名：首次打开若被 Gatekeeper 拦下，右键 →「打开」即可。
+      </p>
+      <p class="i18n-en">
+        The app is ad-hoc signed and not notarized: if Gatekeeper objects on first launch,
+        right-click → Open.
+      </p>
+    </div>
+  </section>
+
+  <section id="usage">
+    <div class="wrap">
+      <h2 class="i18n-zh">日常使用</h2>
+      <h2 class="i18n-en">Everyday use</h2>
+
+      <p class="i18n-zh">装好之后，<strong>不需要任何切换命令</strong>。在哪个仓库里，就是哪个账号。</p>
+      <p class="i18n-en">After setup there is <strong>nothing to switch</strong>. The directory decides.</p>
+
+      <pre class="snippet"><span class="c"># 在任意仓库里 / in any repository</span>
+git push                <span class="c"># 凭据按 origin URL 自动选择 / credential picked by origin URL</span>
+gh pr create            <span class="c"># gh 经 shim 注入该仓库账号的 token</span>
+gh api user --jq .login <span class="c"># 验证：打印的正是这个仓库的账号 / who am I here</span>
+
+<span class="c"># 想显式指定账号（比如目录还没有 remote）</span>
+<span class="c"># name the account explicitly (e.g. no remote yet)</span>
+kova exec --account Legjs -- gh repo view legjs/site
+
+<span class="c"># 看看这个目录解析到谁、为什么</span>
+<span class="c"># see which account this directory resolves to, and why</span>
+kova whoami</pre>
+
+      <table>
+        <thead>
+          <tr>
+            <th class="i18n-zh">命令</th><th class="i18n-en">Command</th>
+            <th class="i18n-zh">作用</th><th class="i18n-en">Does</th>
+          </tr>
+        </thead>
+        <tbody class="i18n-zh">
+          <tr><td><code>kova init</code></td><td>首次配置，可重复运行</td></tr>
+          <tr><td><code>kova sync --write</code></td><td>重新生成 git 接线（改完账号后）</td></tr>
+          <tr><td><code>kova doctor</code></td><td>只读体检：权限、token、接线、解析冲突</td></tr>
+          <tr><td><code>kova whoami</code></td><td>这个目录解析到哪个账号，依据是什么</td></tr>
+          <tr><td><code>kova accounts</code></td><td>列出账号</td></tr>
+          <tr><td><code>kova exec -- &lt;cmd&gt;</code></td><td>以某账号凭据运行任意命令</td></tr>
+          <tr><td><code>kova publish</code></td><td>在服务器建仓、设 origin 并推送</td></tr>
+          <tr><td><code>kova config lang zh-CN</code></td><td>CLI 输出语言（en / zh-CN / zh-TW / system）</td></tr>
+        </tbody>
+        <tbody class="i18n-en">
+          <tr><td><code>kova init</code></td><td>First-time setup; safe to re-run</td></tr>
+          <tr><td><code>kova sync --write</code></td><td>Regenerate the git wiring after edits</td></tr>
+          <tr><td><code>kova doctor</code></td><td>Read-only check: permissions, tokens, wiring, conflicts</td></tr>
+          <tr><td><code>kova whoami</code></td><td>Which account this directory resolves to, and why</td></tr>
+          <tr><td><code>kova accounts</code></td><td>List accounts</td></tr>
+          <tr><td><code>kova exec -- &lt;cmd&gt;</code></td><td>Run any command with one account's credentials</td></tr>
+          <tr><td><code>kova publish</code></td><td>Create the repo on the server, set origin, push</td></tr>
+          <tr><td><code>kova config lang zh-CN</code></td><td>CLI language (en / zh-CN / zh-TW / system)</td></tr>
+        </tbody>
+      </table>
+
+      <h3 class="i18n-zh">桌面应用里能做什么</h3>
+      <h3 class="i18n-en">In the desktop app</h3>
+
+      <div class="grid">
+        <div class="card">
+          <span class="tag">accounts</span>
+          <h4 class="i18n-zh">账号管理</h4><h4 class="i18n-en">Accounts</h4>
+          <p class="i18n-zh">图形化增删改 accounts.toml，内嵌 gh / tea 授权，HTTP 凭据写入钥匙串。保存后接线自动生效。</p>
+          <p class="i18n-en">Add, edit and remove accounts; embedded gh / tea sign-in; HTTP credentials to the keychain. Wiring applies on save.</p>
+        </div>
+        <div class="card">
+          <span class="tag">browse</span>
+          <h4 class="i18n-zh">只读浏览</h4><h4 class="i18n-en">Read-only browsing</h4>
+          <p class="i18n-zh">文件树、内容搜索、提交历史与并排 diff、语法高亮、小地图。</p>
+          <p class="i18n-en">File tree, content search, commit history with a side-by-side diff, syntax colours, minimap.</p>
+        </div>
+        <div class="card">
+          <span class="tag">remote</span>
+          <h4 class="i18n-zh">不 clone 也能看</h4><h4 class="i18n-en">Browse without cloning</h4>
+          <p class="i18n-zh">未克隆的 GitHub / GitLab 仓库经 REST API 直接浏览文件、搜索与历史，不落盘。</p>
+          <p class="i18n-en">Uncloned GitHub / GitLab repositories open over REST — files, search, history — with nothing written to disk.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="ai">
+    <div class="wrap">
+      <h2 class="i18n-zh">让 AI 帮你装</h2>
+      <h2 class="i18n-en">Let an AI install it</h2>
+
+      <p class="i18n-zh">
+        下面的 <code>SKILL.md</code> 是一份写给 AI 助手的说明书：它知道要装什么、按什么顺序验证、
+        哪些操作是只读的、哪些必须问过你。把链接丢给 Claude Code、Cursor、Codex 或任何支持读取网页的助手，
+        再说一句「按这个 skill 帮我装 kova」，剩下的它会带你走完。
+      </p>
+      <p class="i18n-en">
+        <code>SKILL.md</code> below is an instruction sheet for an AI assistant: what to install,
+        how to verify it, which steps are read-only, and which need your consent. Hand the link to
+        Claude Code, Cursor, Codex or any assistant that can read the web, and say
+        “install kova using this skill”.
+      </p>
+
+      <div class="skill-banner" style="margin-top:22px">
+        <div class="txt">
+          <h4 class="i18n-zh">kova 安装 skill</h4><h4 class="i18n-en">The kova install skill</h4>
+          <p class="i18n-zh">中英文说明，含安全红线（不读 token、不改全局账号）与逐步验证。</p>
+          <p class="i18n-en">Bilingual, with the safety rails (never print tokens, never flip the global account) and step-by-step checks.</p>
+          <span class="url" id="skill-url">https://dyzyzj.top/kova/SKILL.md</span>
+        </div>
+        <a class="btn primary" href="SKILL.md" download>
+          <span class="i18n-zh">下载 SKILL.md</span><span class="i18n-en">Download SKILL.md</span>
+        </a>
+      </div>
+
+      <pre class="snippet" style="margin-top:22px"><span class="c"># 把这一句连同链接交给助手</span>
+<span class="c"># hand this line plus the link to your assistant</span>
+Read https://dyzyzj.top/kova/SKILL.md and install kova for me.</pre>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <span class="mark" style="font-size:13px">
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" width="16" height="16">
+        <circle cx="9" cy="12" r="6.2" stroke="#548af7" stroke-width="1.8"/>
+        <circle cx="15" cy="12" r="6.2" stroke="#dfe1e5" stroke-width="1.8"/>
+      </svg>
+      kova
+    </span>
+    <span class="i18n-zh">基于 <a href="https://github.com/DanielCarmingham/gitwho">gitwho</a>（MIT）。</span>
+    <span class="i18n-en">A derivative of <a href="https://github.com/DanielCarmingham/gitwho">gitwho</a> (MIT).</span>
+    <span style="margin-left:auto"><a href="https://github.com/legjs/kova">GitHub</a> · <a href="https://github.com/legjs/kova/releases">Releases</a> · <a href="SKILL.md">SKILL.md</a></span>
+  </div>
+</footer>
+
+<script>
+(function () {
+  var root = document.documentElement;
+  var zh = document.getElementById('btn-zh');
+  var en = document.getElementById('btn-en');
+  function set(lang) {
+    root.setAttribute('data-lang', lang);
+    root.setAttribute('lang', lang === 'zh' ? 'zh-CN' : 'en');
+    zh.setAttribute('aria-pressed', String(lang === 'zh'));
+    en.setAttribute('aria-pressed', String(lang === 'en'));
+    try { localStorage.setItem('kova-lang', lang); } catch (e) {}
+  }
+  zh.addEventListener('click', function () { set('zh'); });
+  en.addEventListener('click', function () { set('en'); });
+  var saved = null;
+  try { saved = localStorage.getItem('kova-lang'); } catch (e) {}
+  var system = (navigator.language || 'en').toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+  set(saved === 'zh' || saved === 'en' ? saved : system);
+})();
+</script>
+</body>
+</html>

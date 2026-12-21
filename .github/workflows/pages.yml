@@ -1,0 +1,43 @@
+# The homepage and the install skill, published to the gh-pages branch.
+#
+# The gh-pages branch is shared with the release workflow: it carries the
+# Sparkle appcast and the update archives. This job overlays the site on top
+# of whatever is already there, so publishing the docs never wipes an
+# appcast a release just wrote.
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Overlay the site on the current gh-pages content
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            git fetch --depth=1 origin gh-pages
+            git archive FETCH_HEAD | tar -x -C dist
+          fi
+          cp -R site/. dist/
+          ls -la dist | head -20
+
+      - name: Publish
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: dist
+          publish_branch: gh-pages
+          force_orphan: true

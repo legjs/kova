@@ -203,7 +203,7 @@ mod tests {
         assert!(
             entries
                 .iter()
-                .any(|entry| entry.version == "v0.5.0-beta.11"),
+                .any(|entry| entry.version == "v0.5.0-beta.12"),
             "the current release has an entry"
         );
         for entry in &entries {
