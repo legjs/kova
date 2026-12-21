@@ -2,6 +2,18 @@
 
 Kova 每个版本的中文与 English 更新记录。 / Release notes for every Kova version in Chinese and English.
 
+## v0.5.0-beta.8
+
+### 中文
+- 检查更新接入 Sparkle 2：发现新版本后可自动下载、校验、安装并重启，不再跳到 GitHub 手动下载。
+- 更新包和 appcast 使用 EdDSA 签名；CI 生成签名 appcast 和二进制 delta，客户端优先下载差量，失败自动回退完整包。
+- app 包内嵌 Sparkle.framework；appcast 发布在 `gh-pages`。当前没有 Apple Developer ID/公证，这是自用级分发，其他机器首次安装仍可能受 Gatekeeper 影响。
+
+### English
+- Update checking now uses Sparkle 2: a newer release can be downloaded, verified, installed, and relaunched automatically instead of opening GitHub for a manual download.
+- Update archives and the appcast are EdDSA-signed; CI generates a signed appcast and binary deltas, and the client prefers a delta with automatic fallback to the full archive.
+- The app bundle embeds Sparkle.framework and the appcast is published on `gh-pages`. There is no Apple Developer ID/notarization yet, so this remains self-use distribution; first install on another Mac may still be affected by Gatekeeper.
+
 ## v0.5.0-beta.7
 
 ### 中文

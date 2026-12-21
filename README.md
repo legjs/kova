@@ -94,11 +94,12 @@ Kova repository: <https://github.com/legjs/kova>
 - **Menu bar item**: monochrome version of the app icon (the two overlapping
   circles), Chinese/English menus, show window, theme, settings, check for
   updates, quit.
-- **Updates**: checks GitHub Releases (including pre-releases such as
-  `v0.5.0-beta.1`) of `legjs/kova`; build-time override with
-  `KOVA_UPDATE_FEED`. Results appear in a **standalone native macOS alert**
-  (never an in-app modal); a newer version includes its changelog and can
-  open the release page.
+- **Updates**: Sparkle 2 automatic updates from the appcast on `gh-pages`
+  (EdDSA-signed archives, signed appcast, binary delta with full-archive
+  fallback), including pre-releases. The app is currently ad-hoc signed and
+  not notarized: this is self-use distribution, and first install on another
+  Mac may still be affected by Gatekeeper. A lightweight release-page check
+  remains as a fallback for unbundled builds.
 - **Changelog**: bilingual Chinese/English release notes in `CHANGELOG.md`,
   embedded in the app and viewable from Settings › About › “View changelog”.
 
@@ -134,10 +135,15 @@ cargo build --release --workspace
 # bundle kova.app (same layout as the release artifacts)
 cargo build --release -p gitwho-gui
 APP=dist/kova.app
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp target/release/gitwho-gui "$APP/Contents/MacOS/kova"
 cp gitwho-gui/resources/Info.plist "$APP/Contents/Info.plist"
 cp gitwho-gui/resources/kova.icns "$APP/Contents/Resources/kova.icns"
+# Sparkle is not linked into the Rust binary; it is loaded from the bundle.
+curl -fsSL https://github.com/sparkle-project/Sparkle/releases/download/2.11.0/Sparkle-2.11.0.tar.xz -o /tmp/Sparkle.tar.xz
+mkdir -p /tmp/sparkle && tar -xJf /tmp/Sparkle.tar.xz -C /tmp/sparkle
+cp -R /tmp/sparkle/Sparkle.framework "$APP/Contents/Frameworks/Sparkle.framework"
+codesign --force --deep --sign - "$APP/Contents/Frameworks/Sparkle.framework"
 codesign --force --deep --sign - "$APP"
 open "$APP"
 ```
@@ -154,10 +160,18 @@ The GUI's own settings live in `~/.config/gitwho/gui.toml`; the CLI uses
 
 Pushing a version tag such as `v0.5.0-beta.1` runs
 `.github/workflows/release.yml`, which builds the release binary, bundles
-`kova.app`, computes checksums and publishes a GitHub Release (marked as a
-pre-release when the tag carries a SemVer pre-release suffix). The in-app
-update check reads the same repository's releases list, so a newly published
-tag is offered by "Check for updates…" without configuration.
+`kova.app` with Sparkle, computes checksums and publishes a GitHub Release
+(marked as a pre-release when the tag carries a SemVer pre-release suffix).
+The workflow also generates a signed Sparkle appcast and binary delta
+updates, publishes them on the `gh-pages` branch, and the app's Sparkle
+updater reads `raw.githubusercontent.com/legjs/kova/gh-pages/appcast.xml`.
+
+The app is currently signed ad-hoc, not with Apple Developer ID, and is not
+notarized. That makes Sparkle updates suitable for self-use only; a first
+install on another Mac may still be affected by Gatekeeper. The EdDSA update
+signature is still enforced (public key in `Info.plist`, private key in the
+`SPARKLE_ED_PRIVATE_KEY` CI secret). Keep that secret: if it is lost, existing
+builds cannot verify future appcasts.
 
 ## License
 

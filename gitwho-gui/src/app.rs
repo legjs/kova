@@ -96,7 +96,9 @@ pub struct GitwhoApp {
     status: Option<crate::macos_status::StatusItem>,
     /// Whether the changelog popup was requested (menu bar or About page).
     changelog_requested: bool,
-    /// Whether an update check is running on its thread.
+    /// Whether Sparkle's embedding was attempted (once per run).
+    sparkle_booted: bool,
+    /// Whether an update check is running on its fallback thread.
     update_checking: bool,
     /// The running check's result arrives here; the waker wakes `update`.
     update_rx: Option<std::sync::mpsc::Receiver<crate::update_check::CheckResult>>,
@@ -138,6 +140,7 @@ impl Default for GitwhoApp {
             status_rx: None,
             status: None,
             changelog_requested: false,
+            sparkle_booted: false,
             update_checking: false,
             update_rx: None,
             update_check_requested: false,
@@ -189,6 +192,7 @@ impl GitwhoApp {
             status_rx: None,
             status: None,
             changelog_requested: false,
+            sparkle_booted: false,
             update_checking: false,
             update_rx: None,
             update_check_requested: false,
@@ -321,6 +325,13 @@ impl App for GitwhoApp {
             let (sender, receiver) = std::sync::mpsc::channel();
             self.status_rx = Some(receiver);
             self.status = crate::macos_status::spawn(sender, app.waker());
+        }
+        // Sparkle owns automatic updates when the app bundle carries its
+        // framework. A plain `cargo run` has no framework; the old
+        // release-page check remains as the fallback.
+        if !self.sparkle_booted {
+            self.sparkle_booted = true;
+            let _ = crate::macos_updates::start();
         }
         // A Dock click on macOS asks for a window back.
         if app.reopened() && app.windows().is_empty() {
@@ -495,26 +506,31 @@ impl App for GitwhoApp {
                 crate::i18n::t("确定"),
             );
         }
-        if self.update_check_requested && self.update_checking {
+        if self.update_check_requested {
             self.update_check_requested = false;
-        }
-        if self.update_check_requested && !self.update_checking {
-            self.update_check_requested = false;
-            self.update_checking = true;
-            if self.settings_dialog.open {
-                self.settings_dialog.status = Some(crate::i18n::t("检查中…").to_string());
+            if !self.update_checking {
+                if crate::macos_updates::check_for_updates().is_ok() {
+                    // Sparkle owns the update window; the About page's
+                    // "checking" line is no longer the feedback.
+                    self.settings_dialog.status = None;
+                } else {
+                    self.update_checking = true;
+                    if self.settings_dialog.open {
+                        self.settings_dialog.status = Some(crate::i18n::t("检查中…").to_string());
+                    }
+                    let (sender, receiver) = std::sync::mpsc::channel();
+                    self.update_rx = Some(receiver);
+                    let waker = app.waker();
+                    std::thread::spawn(move || {
+                        let result = crate::update_check::check(
+                            crate::update_check::current_version(),
+                            crate::update_check::DEFAULT_FEED,
+                        );
+                        let _ = sender.send(result);
+                        waker.wake();
+                    });
+                }
             }
-            let (sender, receiver) = std::sync::mpsc::channel();
-            self.update_rx = Some(receiver);
-            let waker = app.waker();
-            std::thread::spawn(move || {
-                let result = crate::update_check::check(
-                    crate::update_check::current_version(),
-                    crate::update_check::DEFAULT_FEED,
-                );
-                let _ = sender.send(result);
-                waker.wake();
-            });
         }
         // A different account selected: the previous account's preview is
         // not this account's repository, so clear it rather than showing a

@@ -22,5 +22,17 @@
 	<string>13.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>SUFeedURL</key>
+	<string>https://raw.githubusercontent.com/legjs/kova/gh-pages/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>dchSpY9Ht/BPm9PXeCb7V+/NOcQx0EGyT6v9sj6UaVk=</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUAutomaticallyUpdate</key>
+	<true/>
+	<key>SUVerifyUpdateBeforeExtraction</key>
+	<true/>
+	<key>SURequireSignedFeed</key>
+	<true/>
 </dict>
 </plist>

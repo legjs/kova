@@ -34,6 +34,15 @@ jobs:
       - name: Build release binaries
         run: cargo build --release --locked -p gitwho -p gitwho-gui
 
+      - name: Download Sparkle
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 \
+            https://github.com/sparkle-project/Sparkle/releases/download/2.11.0/Sparkle-2.11.0.tar.xz \
+            -o /tmp/Sparkle.tar.xz
+          mkdir -p /tmp/sparkle
+          tar -xJf /tmp/Sparkle.tar.xz -C /tmp/sparkle
+
       - name: Bundle kova.app and package artifacts
         run: |
           set -euo pipefail
@@ -41,20 +50,66 @@ jobs:
           if [ -z "$VERSION" ] || [ "$VERSION" = "$GITHUB_REF_NAME" ]; then
             VERSION="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
           fi
-          CORE_VERSION="${VERSION%%-*}"
           mkdir -p dist
           APP="dist/kova.app"
-          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
           cp target/release/gitwho-gui "$APP/Contents/MacOS/kova"
           cp gitwho-gui/resources/Info.plist "$APP/Contents/Info.plist"
           cp gitwho-gui/resources/kova.icns "$APP/Contents/Resources/kova.icns"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${CORE_VERSION}" "$APP/Contents/Info.plist"
+          cp -R /tmp/sparkle/Sparkle.framework "$APP/Contents/Frameworks/Sparkle.framework"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "$APP/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${GITHUB_RUN_NUMBER}" "$APP/Contents/Info.plist"
+          codesign --force --deep --sign - "$APP/Contents/Frameworks/Sparkle.framework"
           codesign --force --deep --sign - "$APP"
           ditto -c -k --keepParent "$APP" "dist/kova-${VERSION}-macos-arm64.zip"
           cp target/release/kova "dist/kova-${VERSION}-macos-arm64"
           cp target/release/kv "dist/kv-${VERSION}-macos-arm64"
           (cd dist && shasum -a 256 ./*.zip ./kova-* ./kv-* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Generate signed appcast and delta updates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ -z "$VERSION" ] || [ "$VERSION" = "$GITHUB_REF_NAME" ]; then
+            VERSION="$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)"
+          fi
+          mkdir -p updates
+          # Keep a few previous full app archives so Sparkle can build
+          # binary deltas from the versions users actually have.
+          gh release list --limit 10 --json tagName --jq '.[].tagName' |
+            while read -r tag; do
+              [ -n "$tag" ] || continue
+              [ "$tag" = "v${VERSION}" ] && continue
+              gh release download "$tag" --pattern 'kova-*-macos-arm64.zip' \
+                --dir updates --clobber || true
+            done
+          cp "dist/kova-${VERSION}-macos-arm64.zip" updates/
+          python3 - <<'PY'
+          import pathlib, re, os
+          version = os.environ.get("GITHUB_REF_NAME", "").lstrip("v")
+          text = pathlib.Path("CHANGELOG.md").read_text()
+          match = re.search(rf"## v{re.escape(version)}\n(.*?)(?=\n## |\Z)", text, re.S)
+          if match:
+              pathlib.Path(f"updates/kova-{version}-macos-arm64.md").write_text(
+                  match.group(1).strip() + "\n"
+              )
+          PY
+          printf '%s' "$SPARKLE_ED_PRIVATE_KEY" |
+            /tmp/sparkle/bin/generate_appcast --ed-key-file - \
+              --download-url-prefix "https://raw.githubusercontent.com/legjs/kova/gh-pages/" \
+              --maximum-deltas 5 updates
+          cp updates/appcast.xml "dist/appcast.xml"
+
+      - name: Publish appcast and delta updates
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: updates
+          publish_branch: gh-pages
+          force_orphan: true
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

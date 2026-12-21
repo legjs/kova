@@ -27,6 +27,7 @@ pub mod i18n;
 pub mod inspector;
 pub mod macos_dialog;
 pub mod macos_status;
+pub mod macos_updates;
 pub mod markdown;
 pub mod material_icons;
 pub mod messages;
