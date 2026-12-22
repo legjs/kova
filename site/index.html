@@ -369,15 +369,18 @@
           <div class="no">02</div>
           <div>
             <h3 class="i18n-zh">或者手动：下载应用</h3><h3 class="i18n-en">Or manually: download the app</h3>
-            <p class="i18n-zh">装好后在应用里点「登录 GitHub」添加账号——不用打开终端，也不用碰 TOML。</p>
-            <p class="i18n-en">Add accounts with the app's “Sign in to GitHub” button — no terminal, no TOML.</p>
-            <pre><span class="c"># 取最新 app 包，放进「应用程序」</span>
+            <p class="i18n-zh">账号在应用里加（点「登录 GitHub」即可，不用碰 TOML）。再跑一次 <code>kova init --write</code> 打开 git 接线——整页只有这一条命令。</p>
+            <p class="i18n-en">Add accounts in the app (a “Sign in to GitHub” button; no TOML). Run <code>kova init --write</code> once to switch the git wiring on — the only command on this page.</p>
+            <pre><span class="c"># 1. 取最新 app 包，放进「应用程序」</span>
 d=$(mktemp -d)
 gh release download --repo legjs/kova --pattern 'kova-*-macos-arm64.zip' --dir "$d"
 unzip -q "$d"/kova-*-macos-arm64.zip -d "$d"
 rm -rf /Applications/kova.app
 cp -R "$d/kova.app" /Applications/
-open /Applications/kova.app</pre>
+open /Applications/kova.app
+
+<span class="c"># 2. 打开 git 接线（一次）</span>
+brew install legjs/kova/kova && kova init --write</pre>
           </div>
         </div>
 
@@ -385,16 +388,13 @@ open /Applications/kova.app</pre>
           <div class="no">03</div>
           <div>
             <h3 class="i18n-zh">命令行（可选）</h3><h3 class="i18n-en">The CLI (optional)</h3>
-            <p class="i18n-zh">想让脚本、CI、IDE 也用同一套身份时安装。日常推拉不需要它。</p>
-            <p class="i18n-en">For scripts, CI and IDE terminals to share the same identity. Not needed for everyday pushes.</p>
+            <p class="i18n-zh">改完账号、或者想体检接线时用。日常推拉不需要它。</p>
+            <p class="i18n-en">For wiring checks and scripted setups. Not needed for everyday pushes.</p>
             <details>
               <summary class="i18n-zh">展开命令</summary><summary class="i18n-en">Show the commands</summary>
-              <pre>brew install legjs/kova/kova
-
-# 初始化（只在命令行安装时才需要）
-kova init --write
-kova sync --write
-kova doctor</pre>
+              <pre>kova doctor          # 只读体检：权限、token、接线、解析冲突
+kova whoami          # 这个目录解析到谁，依据是什么
+kova exec -- gh api user --jq .login</pre>
             </details>
           </div>
         </div>
