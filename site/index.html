@@ -226,18 +226,17 @@
     <p class="kicker i18n-zh">按仓库自动选身份</p>
     <p class="kicker i18n-en">Per-repository identity</p>
 
-    <h1 class="i18n-zh">两个终端，两个账号，<br><em>再也不需要</em> <code>gh auth switch</code>。</h1>
-    <h1 class="i18n-en">Two terminals, two accounts.<br><em>Never</em> <code>gh auth switch</code> again.</h1>
+    <h1 class="i18n-zh">多个 git 账户？<br><em>你只管用</em>，不用操心身份问题。</h1>
+    <h1 class="i18n-en">Multiple git accounts?<br><em>Just use them</em> — identity is not your problem.</h1>
 
     <p class="lede i18n-zh">
-      Kova 按每个仓库的 remote URL 自动挑选 git 身份（姓名 / 邮箱 / SSH 密钥）与 CLI 凭据。
-      账号绑定在仓库上，而不是绑定在某个全局开关上——所以同一台机器、同一时刻，
-      zulezhe 和 legjs 可以并行工作。
+      每个仓库的 remote URL 决定提交署名（姓名 / 邮箱 / SSH 密钥）和 CLI 凭据。
+      身份属于仓库，不属于你的终端——所以同一台机器、同一时刻，工作和私人账号可以并行。
     </p>
     <p class="lede i18n-en">
-      Kova picks the git identity (name / email / SSH key) and the CLI credential per
-      repository, keyed on the remote URL. An account belongs to a repository, not to a
-      global switch — so on one machine, at one moment, two accounts work side by side.
+      A repository's remote URL decides the commit author (name / email / SSH key) and the
+      CLI credential. Identity belongs to the repository, not to your terminal — so on one
+      machine, at one moment, work and personal accounts run side by side.
     </p>
 
     <div class="actions">
@@ -257,20 +256,20 @@
         <i class="dot"></i><i class="dot"></i><i class="dot"></i>
         <span>~</span>
       </div>
-      <pre><span class="c"># 终端 1 —— zulezhe 的仓库</span>
-<span class="c"># terminal 1 — zulezhe's repo</span>
-$ cd ~/work/zulezhe/app && git push
-<span class="g">✓</span> pushed as <span class="b">zulezhe</span> <span class="c">(matched origin remote)</span>
+      <pre><span class="c"># 终端 1 —— 工作仓库</span>
+<span class="c"># terminal 1 — the work repo</span>
+$ cd ~/work/acme/api && git push
+<span class="g">✓</span> pushed as <span class="b">acme-work</span> <span class="c">(matched origin remote)</span>
 
-<span class="c"># 终端 2 —— legjs 的仓库，同一时刻</span>
-<span class="c"># terminal 2 — legjs's repo, at the same moment</span>
-$ cd ~/work/legjs/site && git push
-<span class="g">✓</span> pushed as <span class="b">legjs</span> <span class="c">(matched origin remote)</span>
+<span class="c"># 终端 2 —— 私人仓库，同一时刻</span>
+<span class="c"># terminal 2 — the personal repo, same moment</span>
+$ cd ~/work/me/site && git push
+<span class="g">✓</span> pushed as <span class="b">personal</span> <span class="c">(matched origin remote)</span>
 
 <span class="c"># gh 也一样，每个进程各自注入</span>
 <span class="c"># gh too — injected per process</span>
 $ gh pr list
-<span class="y">→</span> listing PRs as <span class="b">legjs</span></pre>
+<span class="y">→</span> listing PRs as <span class="b">personal</span></pre>
     </div>
   </div>
 
@@ -284,7 +283,7 @@ $ gh pr list
           <h4 class="i18n-zh">以前</h4><h4 class="i18n-en">Before</h4>
           <ul class="i18n-zh">
             <li>gh 只有一个全局活动账号</li>
-            <li>推 a 仓库前 <code>gh auth switch --user zulezhe</code></li>
+            <li>推 a 仓库前 <code>gh auth switch --user acme-work</code></li>
             <li>推 b 仓库前再切回来</li>
             <li>两个终端共享同一个开关，会互相踩</li>
             <li>git 的提交作者和认证账号可能对不上</li>
@@ -389,28 +388,28 @@ kova init --write</pre>
       <p class="i18n-en">Edit <code>~/.config/gitwho/accounts.toml</code> with your accounts, then run it once more.</p>
 
       <pre class="snippet">[defaults]
-account = "Personal"
+account = "work"
 
 [[accounts]]
-name = "Personal"
+name = "work"
 provider = "github"
-login = "zulezhe"                        <span class="c"># gh 里的登录名 / the login gh holds</span>
-email = "me@example.com"
-match = ["github.com/zulezhe/**"]
-sshKey = "~/.ssh/id_ed25519_personal"    <span class="c"># 可选 / optional</span>
+login = "acme-work"                     <span class="c"># gh 里的登录名 / the login gh holds</span>
+email = "me@acme.example"
+match = ["github.com/acme/**"]
+sshKey = "~/.ssh/id_ed25519_work"       <span class="c"># 可选 / optional</span>
 
 [[accounts]]
-name = "Legjs"
+name = "personal"
 provider = "github"
-login = "legjs"
-email = "70557008+legjs@users.noreply.github.com"
-match = ["github.com/legjs/**"]
+login = "octo-me"
+email = "octo-me@users.noreply.github.com"
+match = ["github.com/octo-me/**"]
 
 [[accounts]]
-name = "Company"
+name = "company"
 provider = "gitlab"
-login = "wangchaoxu"
-url = "http://gitlab.internal.example"   <span class="c"># 凭据在系统钥匙串里 / keychain-backed</span></pre>
+login = "me"
+url = "http://gitlab.internal.example"  <span class="c"># 凭据在系统钥匙串里 / keychain-backed</span></pre>
 
       <pre class="snippet"><span class="c"># 应用接线：生成 gitconfig 规则、凭据 helper 与 shims</span>
 <span class="c"># apply: generate gitconfig rules, the credential helper and shims</span>
@@ -479,7 +478,7 @@ gh api user --jq .login <span class="c"># 验证：打印的正是这个仓库�
 
 <span class="c"># 想显式指定账号（比如目录还没有 remote）</span>
 <span class="c"># name the account explicitly (e.g. no remote yet)</span>
-kova exec --account Legjs -- gh repo view legjs/site
+kova exec --account personal -- gh repo view me/site
 
 <span class="c"># 看看这个目录解析到谁、为什么</span>
 <span class="c"># see which account this directory resolves to, and why</span>
