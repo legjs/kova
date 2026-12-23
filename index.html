@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kova — 多个 git 账户？你只管用</title>
+<meta name="description" content="每个仓库的 remote URL 决定提交署名与 CLI 凭据。身份属于仓库，不属于你的终端。">
+<style>
+  :root{
+    --bg:#0c1017;
+    --panel:#11151d;
+    --panel2:#171c26;
+    --line:#1f2530;
+    --line2:#2a313d;
+    --text:#f2f5f9;
+    --muted:#949ba6;
+    --dim:#666e7a;
+    --accent:#6c8cff;
+    --accent-dim:#2a3550;
+    --green:#5ddb8a;
+    --amber:#f0b429;
+    --red:#ff7a85;
+    --violet:#b78bff;
+    --mono:"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB",sans-serif;
+    --w:1120px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{scroll-behavior:smooth}
+  body{position:relative;color:var(--text);font-family:var(--sans);font-size:16px;line-height:1.6;
+       -webkit-font-smoothing:antialiased;overflow-x:hidden;
+       background-color:var(--bg);
+       background-repeat:no-repeat;
+       background-image:
+         radial-gradient(92% 30% at 50% 0%,rgba(108,140,255,.13),transparent 64%),
+         radial-gradient(64% 22% at 84% 48%,rgba(88,196,255,.05),transparent 72%),
+         radial-gradient(56% 20% at 8% 84%,rgba(183,139,255,.045),transparent 74%),
+         linear-gradient(180deg,#0f141d 0%,#0d121b 22%,#0c1018 52%,#0b0f16 100%)}
+  /* a matte film over the ink, so the dark reads as material, not as void */
+  body:after{content:"";position:absolute;inset:0;z-index:0;pointer-events:none;opacity:.045;
+    mix-blend-mode:overlay;
+    background-image:url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E")}
+  a{color:inherit;text-decoration:none}
+  code,pre{font-family:var(--mono)}
+  .wrap{max-width:var(--w);margin:0 auto;padding:0 28px}
+
+  /* ── header ── */
+  header{position:sticky;top:0;z-index:30;background:rgba(11,15,22,.72);
+         backdrop-filter:saturate(160%) blur(16px);-webkit-backdrop-filter:saturate(160%) blur(16px);
+         border-bottom:1px solid rgba(255,255,255,.05)}
+  header .wrap{display:flex;align-items:center;height:60px;gap:20px}
+  .logo{display:flex;align-items:center;gap:8px;font-weight:600;font-size:15px;letter-spacing:.02em}
+  .logo svg{width:20px;height:20px}
+  header nav{margin-left:auto;display:flex;align-items:center;gap:26px;font-size:14px;color:var(--muted)}
+  header nav a:hover{color:var(--text)}
+  .lang{display:flex;border:1px solid var(--line2);border-radius:8px;overflow:hidden;font-size:12.5px}
+  .lang button{background:none;border:0;color:var(--dim);padding:5px 10px;cursor:pointer;font:inherit}
+  .lang button[aria-pressed="true"]{background:var(--panel2);color:var(--text)}
+  .lang button+button{border-left:1px solid var(--line2)}
+
+  /* ── hero ── */
+  .hero{padding:104px 0 0;text-align:center;position:relative}
+  .hero:before{content:"";position:absolute;inset:-140px 0 auto;height:520px;pointer-events:none;
+    background:radial-gradient(58% 100% at 50% 0%,rgba(108,140,255,.16),transparent 70%)}
+  .tag{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:#a9b8ff;
+       border:1px solid rgba(108,140,255,.28);background:rgba(108,140,255,.08);
+       border-radius:999px;padding:5px 13px;margin-bottom:26px}
+  .tag i{width:5px;height:5px;border-radius:50%;background:var(--green)}
+  h1{font-size:clamp(36px,5.4vw,64px);line-height:1.1;letter-spacing:-.03em;font-weight:650;max-width:880px;margin:0 auto 24px;text-wrap:balance}
+  h1 span{color:var(--accent)}
+  .sub{font-size:18px;color:var(--muted);max-width:680px;margin:0 auto 36px;text-wrap:balance}
+
+  .ai{max-width:700px;margin:0 auto 30px;border:1px solid var(--line2);border-radius:12px;
+      background:linear-gradient(180deg,rgba(255,255,255,.03),rgba(255,255,255,0));padding:14px 16px;text-align:left}
+  .ai .row1{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+  .ai .row1 b{font-size:13px;letter-spacing:.02em}
+  .ai .row1 small{color:var(--dim);font-size:12.5px}
+  .ai .line{display:flex;align-items:center;gap:10px;background:rgba(255,255,255,.028);border:1px solid var(--line);
+            border-radius:9px;padding:10px 12px}
+  .ai .line code{flex:1;font-size:13px;color:#c9d6ff;word-break:break-word}
+  .ai .line code u{text-decoration:none;color:#fff}
+  .copy{border:1px solid var(--line2);background:var(--panel2);color:var(--muted);border-radius:7px;
+        font:inherit;font-size:12.5px;padding:6px 11px;cursor:pointer;transition:.18s;white-space:nowrap}
+  .copy:hover{color:var(--text);border-color:#3a4048}
+  .copy.ok{border-color:rgba(93,219,138,.5);color:var(--green)}
+
+  .btns{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-bottom:64px}
+  .btn{display:inline-flex;align-items:center;gap:8px;padding:11px 18px;border-radius:10px;font-size:14.5px;
+       font-weight:550;border:1px solid var(--line2);color:var(--text);background:var(--panel);transition:.18s}
+  .btn:hover{border-color:#39414c;transform:translateY(-1px)}
+  .btn.p{background:var(--accent);border-color:var(--accent);color:#0a0f1e}
+  .btn.p:hover{background:#7f9cff}
+  .btn svg{width:16px;height:16px}
+
+  /* ── mock app ── */
+  .mockwrap{position:relative;padding:0 0 40px}
+  .mockwrap:before{content:"";position:absolute;left:50%;top:6%;transform:translateX(-50%);
+    width:min(900px,92vw);height:70%;background:radial-gradient(closest-side,rgba(108,140,255,.20),transparent 78%);filter:blur(24px)}
+  .mock{position:relative;width:100%;max-width:1020px;margin:0 auto;border:1px solid #2b3340;border-radius:14px;
+        background:#0e131d;overflow:hidden;box-shadow:0 50px 120px -50px rgba(0,0,0,.95),0 0 0 1px rgba(255,255,255,.02) inset}
+  .mock-bar{display:flex;align-items:center;gap:10px;height:42px;padding:0 14px;border-bottom:1px solid #1e242e;background:#0f141c}
+  .lights{display:flex;gap:6px}
+  .lights i{width:11px;height:11px;border-radius:50%}
+  .lights i:nth-child(1){background:#ff5f57}.lights i:nth-child(2){background:#febc2e}.lights i:nth-child(3){background:#28c840}
+  .mock-seg{display:flex;gap:2px;background:#12171f;border:1px solid #242b36;border-radius:7px;padding:2px}
+  .mock-seg b{font:inherit;font-size:11px;color:var(--dim);padding:3px 9px;border-radius:5px;font-weight:500}
+  .mock-seg b.on{background:#1b2029;color:var(--text)}
+  .mock-bar .sp{flex:1}
+  .mock-acct{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted)}
+  .mock-acct i{width:6px;height:6px;border-radius:50%;background:var(--violet)}
+  .mock-body{display:grid;grid-template-columns:190px 190px minmax(0,1fr);height:430px;min-width:0}
+  .mock-side{border-right:1px solid #1b212b;padding:10px 8px;display:flex;flex-direction:column;gap:3px;background:#0d1119}
+  .mock-search{font-size:11px;color:var(--dim);border:1px solid #1e242e;border-radius:6px;padding:5px 8px;margin-bottom:8px}
+  .mock-g{font-size:10.5px;color:var(--dim);letter-spacing:.08em;text-transform:uppercase;padding:8px 6px 4px;display:flex;align-items:center;gap:6px}
+  .mock-g i{width:5px;height:5px;border-radius:50%}
+  .mock-r{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--muted);padding:5px 7px;border-radius:6px}
+  .mock-r.on{background:#1c2330;color:var(--text)}
+  .mock-r span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .mock-r em{font-style:normal;font-size:10px;color:var(--green)}
+  .mock-tree{border-right:1px solid #1b212b;padding:10px 8px;font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:1px;background:#0e121a}
+  .mock-tree .d{color:var(--dim);padding:4px 6px;display:flex;gap:6px;align-items:center}
+  .mock-tree .f{padding:4px 6px 4px 20px;border-radius:6px;display:flex;gap:6px;align-items:center}
+  .mock-tree .f.on{background:#1c2330;color:var(--text)}
+  .mock-code{display:flex;flex-direction:column;min-width:0;overflow:hidden;background:#0e121a}
+  .mock-tabs{display:flex;gap:2px;padding:8px 8px 0;border-bottom:1px solid #1b212b;font-size:11.5px}
+  .mock-tabs b{font-weight:500;color:var(--dim);padding:5px 10px;border-radius:6px 6px 0 0}
+  .mock-tabs b.on{background:#11161f;color:var(--text);border:1px solid #1b212b;border-bottom-color:#11161f;margin-bottom:-1px}
+  .mock-code .codearea{flex:1;display:flex;min-height:0;background:#11161f}
+  .gutter{width:38px;padding:12px 6px 12px 0;text-align:right;font:11.5px/1.75 var(--mono);color:#3d444e;user-select:none;background:#0f141c}
+  .src{flex:1;min-width:0;padding:12px 10px;font:11.5px/1.75 var(--mono);overflow:hidden;white-space:pre}
+  .mini{width:54px;border-left:1px solid #191f28;padding:10px 6px;display:flex;flex-direction:column;gap:2px;background:#0f141c}
+  .mini i{height:2px;border-radius:1px;display:block}
+  .mini .vp{outline:1px solid rgba(108,140,255,.45);outline-offset:1px;border-radius:2px;padding:1px 0}
+
+  /* token colours (mock) */
+  .k{color:#ff9d6b}.s{color:#a5e6a0}.c{color:#4d5561;font-style:italic}.n{color:#f0b060}.v{color:#c39bff}.fn{color:#7aa2ff}.ty{color:#67e8f9}.p{color:#7b828d}
+
+  /* ── sections ── */
+  section{padding:110px 0;border-top:1px solid rgba(255,255,255,.055)}
+  .label{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim);margin-bottom:16px}
+  h2{font-size:clamp(26px,3.2vw,40px);line-height:1.15;letter-spacing:-.02em;font-weight:620;max-width:760px;text-wrap:balance}
+  .lead{color:var(--muted);font-size:17px;max-width:600px;margin-top:16px}
+
+  .cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:48px;margin-top:56px}
+  .col svg{width:22px;height:22px;margin-bottom:14px;color:var(--accent)}
+  .col h3{font-size:16.5px;font-weight:600;margin-bottom:8px}
+  .col p{color:var(--muted);font-size:14.5px}
+
+  /* tabs */
+  .tabs{display:inline-flex;gap:4px;margin-top:34px;padding:4px;border:1px solid var(--line2);
+        border-radius:11px;background:var(--panel)}
+  .tab{border:0;background:none;font:inherit;font-size:14px;color:var(--muted);padding:8px 16px;
+       border-radius:8px;cursor:pointer;transition:.18s}
+  .tab:hover{color:var(--text)}
+  .tab.on{background:var(--panel2);color:var(--text);box-shadow:0 1px 0 rgba(255,255,255,.04) inset}
+  .panel{padding-top:26px;max-width:720px}
+  .panel p{color:var(--muted);font-size:15px;margin-bottom:18px}
+  .panel p.note{font-size:13.5px;color:var(--dim);margin:14px 0 0}
+  .line.big{background:rgba(255,255,255,.028);border:1px solid var(--line);border-radius:11px;padding:14px 16px;
+            display:flex;align-items:center;gap:12px}
+  .line.big code{flex:1;font-size:13.5px;color:#c9d6ff;word-break:break-word}
+  .line.big code u{text-decoration:none;color:#fff}
+  .dl{display:inline-flex;align-items:center;gap:9px;padding:13px 22px;border-radius:11px;
+      background:var(--accent);color:#0a0f1e;font-weight:600;font-size:15px;transition:.18s}
+  .dl:hover{background:#7f9cff}
+  .dl svg{width:18px;height:18px}
+
+  footer{border-top:1px solid rgba(255,255,255,.05);padding:44px 0 64px;color:var(--dim);font-size:13px}
+  footer .wrap{display:flex;gap:22px;flex-wrap:wrap;align-items:center}
+  footer a:hover{color:var(--text)}
+
+  .i18n-zh,.i18n-en{display:none}
+  html[data-lang="zh"] .i18n-zh{display:block}
+  html[data-lang="en"] .i18n-en{display:block}
+  html[data-lang="zh"] .i18n-en{display:none!important}
+  html[data-lang="en"] .i18n-zh{display:none!important}
+  html[data-lang="zh"] span.i18n-zh,html[data-lang="en"] span.i18n-en{display:inline}
+  html[data-lang="zh"] div.i18n-zh,html[data-lang="en"] div.i18n-en{display:block}
+
+  .fade{opacity:1}
+  html.js .fade{opacity:0;transform:translateY(14px);transition:opacity .7s cubic-bezier(.2,.7,.2,1),transform .7s cubic-bezier(.2,.7,.2,1)}
+  html.js .fade.in{opacity:1;transform:none}
+
+  @media (max-width:900px){
+    .cols{grid-template-columns:minmax(0,1fr);gap:32px}
+    .mock-body{grid-template-columns:150px minmax(0,1fr)}
+    .mock-tree{display:none}
+    .mock{height:auto}
+  }
+  @media (max-width:640px){
+    header nav a{display:none}
+    .hero{padding-top:72px}
+    h1{font-size:clamp(23px,6.4vw,30px)}
+    .mock-body{grid-template-columns:minmax(0,1fr)}
+    .mock-side{display:none}
+    .step{grid-template-columns:minmax(0,1fr);gap:6px}
+  }
+  @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}html.js .fade{opacity:1;transform:none}}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap">
+    <a class="logo" href="#top">
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <circle cx="9" cy="12" r="6" stroke="#6c8cff" stroke-width="2"/>
+        <circle cx="15" cy="12" r="6" stroke="#f2f4f6" stroke-width="2"/>
+      </svg>
+      kova
+    </a>
+    <nav>
+      <a href="#how"><span class="i18n-zh">它做什么</span><span class="i18n-en">What it does</span></a>
+      <a href="#install"><span class="i18n-zh">安装</span><span class="i18n-en">Install</span></a>
+      <a href="https://github.com/legjs/kova">GitHub</a>
+      <span class="lang" role="group" aria-label="Language">
+        <button id="b-zh" aria-pressed="true">中文</button>
+        <button id="b-en" aria-pressed="false">EN</button>
+      </span>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+
+  <div class="wrap hero">
+    <div class="tag"><i></i><span class="i18n-zh">按仓库解析身份</span><span class="i18n-en">identity, resolved per repository</span></div>
+
+    <h1 class="i18n-zh">多个 git 账户？<br><span>你只管用</span>，不用操心身份问题。</h1>
+    <h1 class="i18n-en">Multiple git accounts?<br><span>Just use them</span> — identity is not your problem.</h1>
+
+    <p class="sub i18n-zh">remote URL 决定提交署名和凭据。身份属于仓库，不属于终端。</p>
+    <p class="sub i18n-en">The remote URL decides the author and the credential. Identity belongs to the repository, not to the terminal.</p>
+
+    <div class="ai">
+      <div class="row1">
+        <b class="i18n-zh">让 AI 帮你装</b><b class="i18n-en">Let an AI install it</b>
+        <small class="i18n-zh">交给 Claude Code / Cursor / Codex</small>
+        <small class="i18n-en">hand it to Claude Code / Cursor / Codex</small>
+      </div>
+      <div class="line">
+        <code data-ai-line class="i18n-zh">Read <u>https://legjs.github.io/kova/SKILL.zh-CN.md</u> and install kova for me.</code>
+        <code data-ai-line class="i18n-en">Read <u>https://legjs.github.io/kova/SKILL.md</u> and install kova for me.</code>
+        <button class="copy" data-copy="ai"><span class="i18n-zh">复制</span><span class="i18n-en">Copy</span></button>
+      </div>
+    </div>
+
+    <div class="btns">
+      <a class="btn p" href="#install">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12M7 11l5 5 5-5M4 21h16"/></svg>
+        <span class="i18n-zh">下载应用</span><span class="i18n-en">Download the app</span>
+      </a>
+      <a class="btn" href="https://github.com/legjs/kova">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .3a12 12 0 00-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.6-1.4-1.4-1.8-1.4-1.8-1.1-.8.1-.8.1-.8 1.2.1 1.9 1.2 1.9 1.2 1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 016 0C17 4.8 18 5.1 18 5.1c.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0012 .3"/></svg>
+        <span class="i18n-zh">源码</span><span class="i18n-en">Source</span>
+      </a>
+    </div>
+  </div>
+
+  <!-- ================= MOCK ================= -->
+  <div class="wrap mockwrap">
+    <div class="mock fade" role="img" aria-label="kova.app 界面示意 / mock of kova.app">
+      <div class="mock-bar">
+        <div class="lights"><i></i><i></i><i></i></div>
+        <div class="mock-seg"><b class="on i18n-zh">文件</b><b class="on i18n-en">Files</b><b class="i18n-zh">搜索</b><b class="i18n-en">Search</b><b class="i18n-zh">历史</b><b class="i18n-en">History</b></div>
+        <div class="sp"></div>
+        <div class="mock-acct"><i></i>work · acme-work</div>
+      </div>
+      <div class="mock-body">
+        <aside class="mock-side">
+          <div class="mock-search i18n-zh">搜索仓库</div>
+          <div class="mock-search i18n-en">Search repositories</div>
+          <div class="mock-g"><i style="background:var(--violet)"></i>work</div>
+          <div class="mock-r on"><span>acme/api</span><em>✓</em></div>
+          <div class="mock-r"><span>acme/web</span></div>
+          <div class="mock-r"><span>acme/infra</span><em>✓</em></div>
+          <div class="mock-g"><i style="background:var(--amber)"></i>personal</div>
+          <div class="mock-r"><span>me/site</span><em>✓</em></div>
+          <div class="mock-r"><span>me/notes</span></div>
+        </aside>
+        <div class="mock-tree">
+          <div class="d">▾ src</div>
+          <div class="f">· main.rs</div>
+          <div class="f on">· config.rs</div>
+          <div class="f">· resolve.rs</div>
+          <div class="d">▸ tests</div>
+          <div class="f">· Cargo.toml</div>
+          <div class="f">· README.md</div>
+        </div>
+        <div class="mock-code">
+          <div class="mock-tabs"><b class="on">config.rs</b><b>README.md</b><b>resolve.rs</b></div>
+          <div class="codearea">
+            <div class="gutter">12
+13
+14
+15
+16
+17
+18
+19
+20
+21
+22</div>
+            <div class="src"><span class="c">// 每个账号声明它认领的 remote</span>
+<span class="k">pub struct</span> <span class="ty">Account</span> <span class="p">{</span>
+    <span class="k">pub</span> name<span class="p">:</span> <span class="ty">String</span><span class="p">,</span>
+    <span class="k">pub</span> provider<span class="p">:</span> <span class="ty">Provider</span><span class="p">,</span>
+    <span class="k">pub</span> login<span class="p">:</span> <span class="ty">String</span><span class="p">,</span>
+    <span class="k">pub</span> email<span class="p">:</span> <span class="ty">String</span><span class="p">,</span>
+    <span class="c">/// 例：github.com/acme/**</span>
+    <span class="k">pub</span> match_patterns<span class="p">:</span> <span class="ty">Vec</span><span class="p">&lt;</span><span class="ty">String</span><span class="p">&gt;,</span>
+<span class="p">}</span>
+
+<span class="k">fn</span> <span class="fn">resolve</span><span class="p">(</span>remote<span class="p">:</span> <span class="p">&amp;</span><span class="ty">str</span><span class="p">)</span> <span class="p">-&gt;</span> <span class="ty">Account</span> <span class="p">{</span>
+    <span class="c">// 由 URL 决定，不由目录决定</span></div>
+            <div class="mini">
+              <i style="width:60%;background:#2b3444"></i><i style="width:82%;background:#2b3444"></i>
+              <div class="vp"><i style="width:40%;background:#3b4a63"></i><i style="width:70%;background:#3b4a63"></i><i style="width:52%;background:#3b4a63"></i></div>
+              <i style="width:75%;background:#2b3444"></i><i style="width:30%;background:#2b3444"></i><i style="width:64%;background:#2b3444"></i>
+              <i style="width:48%;background:#2b3444"></i><i style="width:88%;background:#2b3444"></i><i style="width:36%;background:#2b3444"></i>
+              <i style="width:58%;background:#2b3444"></i><i style="width:72%;background:#2b3444"></i><i style="width:44%;background:#2b3444"></i>
+              <i style="width:66%;background:#2b3444"></i><i style="width:28%;background:#2b3444"></i><i style="width:80%;background:#2b3444"></i>
+              <i style="width:52%;background:#2b3444"></i><i style="width:60%;background:#2b3444"></i><i style="width:38%;background:#2b3444"></i>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= WHAT ================= -->
+  <section id="how">
+    <div class="wrap">
+      <div class="fade">
+        <p class="label i18n-zh">它做什么</p><p class="label i18n-en">What it does</p>
+        <h2 class="i18n-zh">一个键决定一切：仓库的 remote。</h2>
+        <h2 class="i18n-en">One key decides everything: the repository's remote.</h2>
+        <p class="lead i18n-zh">署名、SSH 密钥、push 用的 token、gh 以谁的身份运行——全部由它推出，所以它们不可能指向不同的人。</p>
+        <p class="lead i18n-en">Author, SSH key, push token, which identity gh runs as — all derived from it, so they cannot point at different people.</p>
+      </div>
+
+      <div class="cols">
+        <div class="col fade">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h16M4 12h10M4 17h7"/><circle cx="19" cy="17" r="2.4"/></svg>
+          <h3 class="i18n-zh">不再切换账号</h3><h3 class="i18n-en">Nothing to switch</h3>
+          <p class="i18n-zh">没有全局活动账号。两个终端、两个 IDE、两个并行脚本，各自是各自的账号。</p>
+          <p class="i18n-en">No global active account. Two terminals, two IDEs, two scripts in parallel — each its own account.</p>
+        </div>
+        <div class="col fade">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
+          <h3 class="i18n-zh">不靠目录记住你</h3><h3 class="i18n-en">The directory forgets you</h3>
+          <p class="i18n-zh">clone 到 /tmp、worktree 换个根目录、CI 临时 checkout，身份都一样正确。</p>
+          <p class="i18n-en">Cloned into /tmp, a worktree under another root, a CI checkout — the identity is still right.</p>
+        </div>
+        <div class="col fade">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7h18M3 12h18M3 17h12"/></svg>
+          <h3 class="i18n-zh">不 clone 也能看</h3><h3 class="i18n-en">Browse without cloning</h3>
+          <p class="i18n-zh">未克隆的 GitHub / GitLab 仓库经 API 直接打开：文件、搜索、历史，不落盘。</p>
+          <p class="i18n-en">Uncloned GitHub / GitLab repositories open over the API — files, search, history — nothing written to disk.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= INSTALL ================= -->
+  <section id="install">
+    <div class="wrap">
+      <div class="fade">
+        <p class="label i18n-zh">安装</p><p class="label i18n-en">Install</p>
+        <h2 class="i18n-zh">开始使用</h2>
+        <h2 class="i18n-en">Get started</h2>
+      </div>
+
+      <div class="tabs" role="tablist">
+        <button class="tab on" data-tab="ai" role="tab" aria-selected="true">
+          <span class="i18n-zh">让 AI 装</span><span class="i18n-en">Let an AI do it</span>
+        </button>
+        <button class="tab" data-tab="dl" role="tab" aria-selected="false">
+          <span class="i18n-zh">手动下载</span><span class="i18n-en">Download</span>
+        </button>
+      </div>
+
+      <div class="panel" id="p-ai">
+        <p class="i18n-zh">把这一句交给 Claude Code、Cursor、Codex 或任何能读网页的助手。它会检查环境、装好应用、把你的账号配进去并验证——你只需要在浏览器里授权一次。</p>
+        <p class="i18n-en">Hand this line to Claude Code, Cursor, Codex or any assistant that can read the web. It checks the environment, installs the app, adds your accounts and verifies them — you only authorize once in the browser.</p>
+        <div class="line big">
+          <code data-ai-line class="i18n-zh">Read <u>https://legjs.github.io/kova/SKILL.zh-CN.md</u> and install kova for me.</code>
+          <code data-ai-line class="i18n-en">Read <u>https://legjs.github.io/kova/SKILL.md</u> and install kova for me.</code>
+          <button class="copy" data-copy="ai"><span class="i18n-zh">复制</span><span class="i18n-en">Copy</span></button>
+        </div>
+      </div>
+
+      <div class="panel" id="p-dl" hidden>
+        <p class="i18n-zh">下载 macOS 应用（Apple 芯片）。解压后把 kova.app 拖进「应用程序」。首次启动若被 Gatekeeper 拦下，右键 →「打开」。</p>
+        <p class="i18n-en">The macOS app (Apple silicon). Unzip and drag kova.app to Applications. If Gatekeeper objects on first launch, right-click → Open.</p>
+        <a class="dl" href="https://github.com/legjs/kova/releases/latest">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12M7 11l5 5 5-5M4 21h16"/></svg>
+          <span class="i18n-zh">前往下载</span><span class="i18n-en">Download kova.app</span>
+        </a>
+        <p class="note i18n-zh">账号在应用里加（「登录 GitHub」按钮）。保存时 git 接线会自动打开，不需要终端。</p>
+        <p class="note i18n-en">Add accounts inside the app (“Sign in to GitHub”). Saving switches the git wiring on — no terminal needed.</p>
+      </div>
+
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <span class="logo" style="font-size:13px">
+      <svg viewBox="0 0 24 24" fill="none" width="16" height="16"><circle cx="9" cy="12" r="6" stroke="#6c8cff" stroke-width="2"/><circle cx="15" cy="12" r="6" stroke="#f2f4f6" stroke-width="2"/></svg> kova
+    </span>
+    <span class="i18n-zh">基于 <a href="https://github.com/DanielCarmingham/gitwho">gitwho</a>（MIT）。</span>
+    <span class="i18n-en">A derivative of <a href="https://github.com/DanielCarmingham/gitwho">gitwho</a> (MIT).</span>
+    <span style="margin-left:auto"><a href="https://github.com/legjs/kova">GitHub</a> · <a href="https://github.com/legjs/kova/releases">Releases</a> · <a href="https://legjs.github.io/kova/SKILL.md">SKILL.md</a> · <a href="https://legjs.github.io/kova/SKILL.zh-CN.md">SKILL.zh-CN.md</a></span>
+  </div>
+</footer>
+
+<script>
+(function(){
+  var root=document.documentElement; root.classList.add('js');
+  var zh=document.getElementById('b-zh'), en=document.getElementById('b-en');
+  function setLang(l){
+    root.setAttribute('data-lang',l); root.setAttribute('lang',l==='zh'?'zh-CN':'en');
+    zh.setAttribute('aria-pressed',String(l==='zh')); en.setAttribute('aria-pressed',String(l==='en'));
+    try{localStorage.setItem('kova-lang',l)}catch(e){}
+  }
+  zh.onclick=function(){setLang('zh')}; en.onclick=function(){setLang('en')};
+  var saved=null; try{saved=localStorage.getItem('kova-lang')}catch(e){}
+  var sys=(navigator.language||'en').toLowerCase().indexOf('zh')===0?'zh':'en';
+  setLang(saved==='zh'||saved==='en'?saved:sys);
+
+  document.querySelectorAll('.tab').forEach(function(t){
+    t.addEventListener('click',function(){
+      document.querySelectorAll('.tab').forEach(function(o){
+        o.classList.toggle('on', o===t); o.setAttribute('aria-selected',String(o===t)); });
+      document.querySelectorAll('.panel').forEach(function(p){
+        p.hidden = p.id !== 'p-'+t.dataset.tab; });
+    });
+  });
+
+  document.querySelectorAll('.copy').forEach(function(b){
+    b.addEventListener('click',function(){
+      var el = b.dataset.copy==='ai'
+        ? [].slice.call(document.querySelectorAll('[data-ai-line]')).filter(function(n){return n.offsetParent!==null})[0]
+        : document.getElementById(b.dataset.copy);
+      if(!el) return;
+      var txt=el.textContent.trim();
+      var done=function(){ b.classList.add('ok');
+        b.querySelectorAll('span').forEach(function(s){ s.dataset.o=s.textContent;
+          s.textContent = s.textContent==='复制' ? '已复制' : (s.textContent==='Copy' ? 'Copied' : s.textContent); });
+        setTimeout(function(){ b.classList.remove('ok');
+          b.querySelectorAll('span').forEach(function(s){ if(s.dataset.o) s.textContent=s.dataset.o; }); },1400); };
+      if(navigator.clipboard&&navigator.clipboard.writeText){ navigator.clipboard.writeText(txt).then(done,done); }
+      else { var t=document.createElement('textarea'); t.value=txt; document.body.appendChild(t); t.select();
+             try{document.execCommand('copy')}catch(e){} document.body.removeChild(t); done(); }
+    });
+  });
+
+  var items=[].slice.call(document.querySelectorAll('.fade'));
+  if('IntersectionObserver' in window){
+    var io=new IntersectionObserver(function(es){
+      es.forEach(function(e){ if(e.isIntersecting){ e.target.classList.add('in'); io.unobserve(e.target); } });
+    },{rootMargin:'0px 0px -10% 0px'});
+    items.forEach(function(el){io.observe(el)});
+  }
+  setTimeout(function(){ items.forEach(function(el){ el.classList.add('in'); }); },900);
+})();
+</script>
+</body>
+</html>
