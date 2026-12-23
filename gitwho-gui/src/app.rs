@@ -278,7 +278,7 @@ impl GitwhoApp {
     #[cfg(test)]
     pub(crate) fn apply_wiring_sync_for_tests(&mut self, path: &std::path::Path) {
         let _ = self;
-        let result = apply_wiring_sync(path);
+        let result = apply_wiring_sync_at(path, None);
         assert!(
             result.is_ok(),
             "the wiring sync should succeed in tests: {result:?}"
@@ -818,11 +818,28 @@ fn avatars() -> &'static std::sync::Mutex<std::collections::HashMap<String, cpui
 /// directory. The binary path baked into the credential helper is this
 /// executable, the way the CLI's own sync would resolve it.
 fn apply_wiring_sync(config_path: &std::path::Path) -> Result<String, String> {
+    apply_wiring_sync_at(config_path, user_gitconfig().as_deref())
+}
+
+/// [`apply_wiring_sync`] with the user's gitconfig named explicitly. `None`
+/// skips the include line, which is what a test wants: writing it would
+/// edit the developer's own `~/.gitconfig`.
+fn apply_wiring_sync_at(
+    config_path: &std::path::Path,
+    gitconfig: Option<&std::path::Path>,
+) -> Result<String, String> {
     let config = gitwho::config::Config::load(config_path).map_err(|error| error.to_string())?;
     let dir = config_path
         .parent()
         .map(|parent| parent.join("git"))
         .ok_or_else(|| "no directory for the accounts file".to_string())?;
+    // The generated rules are only reached if the user's gitconfig includes
+    // them. `kova init` writes that line; so does saving an account here, so
+    // the app is self-sufficient: add an account and the identity switching
+    // works, without a terminal.
+    if let Some(gitconfig) = gitconfig {
+        ensure_gitconfig_include(&dir.join("includes.gitconfig"), gitconfig)?;
+    }
     let binary = std::env::current_exe()
         .map_err(|error| error.to_string())?
         .display()
@@ -842,6 +859,61 @@ fn apply_wiring_sync(config_path: &std::path::Path) -> Result<String, String> {
             &[crate::i18n::arg(&names)],
         ))
     }
+}
+
+/// The gitconfig git actually reads: `GIT_CONFIG_GLOBAL` when it is set
+/// (git honours it over the home file), else `~/.config/git/config` when
+/// that exists, else `~/.gitconfig` -- the same order `kova init` uses.
+fn user_gitconfig() -> Option<std::path::PathBuf> {
+    if let Some(path) = std::env::var_os("GIT_CONFIG_GLOBAL") {
+        let path = std::path::PathBuf::from(path);
+        if !path.as_os_str().is_empty() {
+            return Some(path);
+        }
+    }
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    let home = std::path::PathBuf::from(home);
+    let xdg = home.join(".config/git/config");
+    Some(if xdg.exists() {
+        xdg
+    } else {
+        home.join(".gitconfig")
+    })
+}
+
+/// Appends the `[include] path = ...` line for `includes` to `gitconfig`
+/// when it is not there yet. Returns whether the file was written.
+///
+/// The markers are `kova init`'s own, so a file that already includes the
+/// generated rules through the tilde form is not given a second copy, and
+/// re-saving an account never grows the file (R8: no duplicate rules that
+/// quietly change the order git applies them in).
+fn ensure_gitconfig_include(
+    includes: &std::path::Path,
+    gitconfig: &std::path::Path,
+) -> Result<bool, String> {
+    let existing = std::fs::read_to_string(gitconfig).unwrap_or_default();
+    let snippet = match std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        Some(home) => gitwho::init::Snippet::gitconfig_include(includes, &home),
+        None => gitwho::init::Snippet::gitconfig_include(includes, includes),
+    };
+    if snippet.is_present_in(&existing) {
+        return Ok(false);
+    }
+    let mut text = existing;
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&snippet.text);
+    if let Some(parent) = gitconfig.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    // A temporary file and a rename: a crash mid-write must not leave the
+    // user's whole git configuration truncated.
+    let temporary = gitconfig.with_extension("kova-tmp");
+    std::fs::write(&temporary, text).map_err(|error| error.to_string())?;
+    std::fs::rename(&temporary, gitconfig).map_err(|error| error.to_string())?;
+    Ok(true)
 }
 
 fn check_added_account(
@@ -2008,6 +2080,54 @@ mod tests {
     /// A save in the accounts dialog applies the generated wiring: the
     /// identity files for the new account land under the accounts
     /// directory's `git/` folder without anyone opening a terminal.
+    /// The include line is written once, whatever the file looked like
+    /// before, and never twice.
+    #[test]
+    fn the_gitconfig_include_is_added_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let gitconfig = dir.path().join(".gitconfig");
+        let includes = dir.path().join("git/includes.gitconfig");
+        std::fs::write(&gitconfig, "[user]\n\tname = me").expect("write");
+
+        assert!(
+            ensure_gitconfig_include(&includes, &gitconfig).expect("first write"),
+            "the first save adds the include"
+        );
+        let text = std::fs::read_to_string(&gitconfig).expect("read");
+        assert!(
+            text.starts_with("[user]\n\tname = me\n"),
+            "the user's own lines stay, and a newline is added first: {text:?}"
+        );
+        assert!(
+            text.contains("[include]") && text.contains("includes.gitconfig"),
+            "the include is there: {text}"
+        );
+
+        assert!(
+            !ensure_gitconfig_include(&includes, &gitconfig).expect("second write"),
+            "a second save writes nothing"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&gitconfig).expect("read"),
+            text,
+            "and the file is unchanged"
+        );
+
+        // Somebody else's include is not ours: a file that includes a
+        // different directory still gets kova's line.
+        let other = dir.path().join("other.gitconfig");
+        std::fs::write(&other, "[include]\n\tpath = /somewhere/else.gitconfig\n").expect("write");
+        assert!(
+            ensure_gitconfig_include(&includes, &other).expect("write"),
+            "another include does not count as kova's"
+        );
+        let text = std::fs::read_to_string(&other).expect("read");
+        assert!(
+            text.contains("/somewhere/else.gitconfig") && text.contains("includes.gitconfig"),
+            "both includes are present: {text}"
+        );
+    }
+
     #[test]
     fn saving_an_account_applies_the_generated_wiring() {
         let (dir, path) = two_accounts();

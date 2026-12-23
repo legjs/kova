@@ -271,7 +271,7 @@ pub(crate) fn translated(lang: Lang, zh: &'static str) -> &'static str {
         "未配置 KOVA_UPDATE_FEED，检查更新会如实报告未配置" => ("KOVA_UPDATE_FEED is not configured; update checks will report that honestly", "未配置 KOVA_UPDATE_FEED，檢查更新會如實報告未配置"),
         "未配置更新源" => ("Update feed not configured", "未配置更新源"),
         "本地已不存在" => ("No longer exists locally", "本地已不存在"),
-        "本面板只报告问题，不提供修改接线入口 · 修复请在 CLI 执行 kova init / kova sync · 全流程非零退出，可进 CI" => ("This panel only reports problems and never edits wiring · fix with kova init / kova sync in the CLI · exits non-zero, suitable for CI", "本面板只報告問題，不提供修改接線入口 · 修復請在 CLI 執行 kova init / kova sync · 全流程非零退出，可進 CI"),
+        "本面板只报告问题，不修改接线 · 保存账号时接线会自动应用 · 全流程非零退出，可进 CI" => ("This panel only reports problems and never edits wiring · saving an account applies it automatically · exits non-zero, suitable for CI", "本面板只報告問題，不修改接線 · 儲存帳號時接線會自動應用 · 全流程非零退出，可進 CI"),
         "构建时配置了 KOVA_UPDATE_FEED" => ("Configured at build time via KOVA_UPDATE_FEED", "構建時配置了 KOVA_UPDATE_FEED"),
         "查找" => ("Find", "查找"),
         "查找按钮" => ("Find button", "查找按鈕"),

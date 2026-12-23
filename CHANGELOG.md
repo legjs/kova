@@ -7,12 +7,14 @@ Kova 每个版本的中文与 English 更新记录。 / Release notes for every 
 ### 中文
 - 在账号对话框保存或删除账号后，自动在后台应用生成的 git 接线（与 `kova sync --write` 同一引擎），身份 gitconfig 与凭据路由立即生效，无需再去终端执行命令；结果显示在状态栏（已应用接线：…）。
 - 新增项目主页（中英文，`site/`）：<https://legjs.github.io/kova/>，随发布一起发布到 gh-pages。
-- 新增面向 AI 助手的安装 skill：`https://legjs.github.io/kova/SKILL.md`，描述如何用 AI 安装与配置本软件。
+- 新增面向 AI 助手的安装 skill，中英文各一份：`https://legjs.github.io/kova/SKILL.md`（English）与 `https://legjs.github.io/kova/SKILL.zh-CN.md`（中文），描述如何用 AI 安装与配置本软件。
+- 在账号对话框保存账号时，若 `~/.gitconfig` 还没有 kova 的 include 行，会自动补上并重新生成接线——不必再单独跑 `kova init`。
 
 ### English
 - Saving or deleting an account in the dialog now applies the generated git wiring in the background (the same engine `kova sync --write` runs): identity gitconfig files and credential routing take effect immediately, with the outcome shown in the status line, no terminal visit needed.
 - Added the project homepage (bilingual, `site/`): <https://legjs.github.io/kova/>, published to gh-pages with every release.
-- Added an install skill for AI assistants at `https://legjs.github.io/kova/SKILL.md`, describing how to install and configure the app with an AI.
+- Added an install skill for AI assistants, one per language: `https://legjs.github.io/kova/SKILL.md` (English) and `https://legjs.github.io/kova/SKILL.zh-CN.md` (Chinese), describing how to install and configure the app with an AI.
+- Saving an account now adds the `[include]` line to `~/.gitconfig` when it is missing and regenerates the wiring, so `kova init` is no longer a separate step.
 
 ## v0.5.0-beta.11
 

@@ -89,8 +89,10 @@ pub fn render(ui: &mut Ui<'_>, view: &mut DoctorView, _config_file: Option<&Path
                 .rounded(theme.radius_lg)
                 .children(|ui| {
                     ui.icon(cpui::IconName::ShieldCheck);
-                    ui.text(crate::i18n::t("点右上角的「重新检查」检查账号配置和 git 接线是否一致。"))
-                        .muted();
+                    ui.text(crate::i18n::t(
+                        "点右上角的「重新检查」检查账号配置和 git 接线是否一致。",
+                    ))
+                    .muted();
                 });
             return;
         }
@@ -142,7 +144,9 @@ pub fn render(ui: &mut Ui<'_>, view: &mut DoctorView, _config_file: Option<&Path
         // fixes are. The prototype's last line of the doctor page.
         widgets::note(
             ui,
-            crate::i18n::t("本面板只报告问题，不提供修改接线入口 · 修复请在 CLI 执行 kova init / kova sync · 全流程非零退出，可进 CI"),
+            crate::i18n::t(
+                "本面板只报告问题，不修改接线 · 保存账号时接线会自动应用 · 全流程非零退出，可进 CI",
+            ),
         );
     });
 }

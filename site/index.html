@@ -135,19 +135,24 @@
   .col h3{font-size:16.5px;font-weight:600;margin-bottom:8px}
   .col p{color:var(--muted);font-size:14.5px}
 
-  /* steps */
-  .steps{margin-top:48px;border-top:1px solid var(--line)}
-  .step{display:grid;grid-template-columns:56px minmax(0,1fr);gap:24px;padding:28px 0;border-bottom:1px solid var(--line)}
-  .step .no{font:12px var(--mono);color:var(--dim);padding-top:3px}
-  .step h3{font-size:17px;font-weight:600;margin-bottom:6px;display:flex;align-items:center;gap:10px}
-  .step h3 .pill{font-size:11px;font-weight:500;color:var(--accent);border:1px solid rgba(108,140,255,.35);
-                 background:rgba(108,140,255,.1);border-radius:999px;padding:2px 9px}
-  .step p{color:var(--muted);font-size:14.5px;max-width:620px}
-  .step pre{min-width:0;margin-top:12px;background:#05070a;border:1px solid var(--line);border-radius:9px;padding:12px 14px;
-            font-size:12.5px;line-height:1.8;color:#c6ccd6;overflow-x:auto}
-  details{margin-top:14px;color:var(--muted);font-size:14px}
-  details summary{cursor:pointer;color:var(--dim);font-size:13.5px}
-  details[open] summary{margin-bottom:10px}
+  /* tabs */
+  .tabs{display:inline-flex;gap:4px;margin-top:34px;padding:4px;border:1px solid var(--line2);
+        border-radius:11px;background:var(--panel)}
+  .tab{border:0;background:none;font:inherit;font-size:14px;color:var(--muted);padding:8px 16px;
+       border-radius:8px;cursor:pointer;transition:.18s}
+  .tab:hover{color:var(--text)}
+  .tab.on{background:var(--panel2);color:var(--text);box-shadow:0 1px 0 rgba(255,255,255,.04) inset}
+  .panel{padding-top:26px;max-width:720px}
+  .panel p{color:var(--muted);font-size:15px;margin-bottom:18px}
+  .panel p.note{font-size:13.5px;color:var(--dim);margin:14px 0 0}
+  .line.big{background:#05070a;border:1px solid var(--line);border-radius:11px;padding:14px 16px;
+            display:flex;align-items:center;gap:12px}
+  .line.big code{flex:1;font-size:13.5px;color:#c9d6ff;word-break:break-word}
+  .line.big code u{text-decoration:none;color:#fff}
+  .dl{display:inline-flex;align-items:center;gap:9px;padding:13px 22px;border-radius:11px;
+      background:var(--accent);color:#0a0f1e;font-weight:600;font-size:15px;transition:.18s}
+  .dl:hover{background:#7f9cff}
+  .dl svg{width:18px;height:18px}
 
   footer{border-top:1px solid rgba(255,255,255,.05);padding:44px 0 64px;color:var(--dim);font-size:13px}
   footer .wrap{display:flex;gap:22px;flex-wrap:wrap;align-items:center}
@@ -223,8 +228,9 @@
         <small class="i18n-en">hand it to Claude Code / Cursor / Codex</small>
       </div>
       <div class="line">
-        <code id="ai-line">Read <u>https://legjs.github.io/kova/SKILL.md</u> and install kova for me.</code>
-        <button class="copy" data-copy="ai-line"><span class="i18n-zh">复制</span><span class="i18n-en">Copy</span></button>
+        <code data-ai-line class="i18n-zh">Read <u>https://legjs.github.io/kova/SKILL.zh-CN.md</u> and install kova for me.</code>
+        <code data-ai-line class="i18n-en">Read <u>https://legjs.github.io/kova/SKILL.md</u> and install kova for me.</code>
+        <button class="copy" data-copy="ai"><span class="i18n-zh">复制</span><span class="i18n-en">Copy</span></button>
       </div>
     </div>
 
@@ -350,55 +356,40 @@
     <div class="wrap">
       <div class="fade">
         <p class="label i18n-zh">安装</p><p class="label i18n-en">Install</p>
-        <h2 class="i18n-zh">开始使用。<br>不需要编辑配置文件。</h2>
-        <h2 class="i18n-en">Get started.<br>No config file to edit.</h2>
+        <h2 class="i18n-zh">开始使用</h2>
+        <h2 class="i18n-en">Get started</h2>
       </div>
 
-      <div class="steps">
-        <div class="step fade">
-          <div class="no">01</div>
-          <div>
-            <h3><span class="i18n-zh">让 AI 装</span><span class="i18n-en">Let an AI do it</span> <span class="pill i18n-zh">推荐</span><span class="pill i18n-en">recommended</span></h3>
-            <p class="i18n-zh">它读一份说明，自己检查环境、装好应用和命令行、把你的账号配进去，然后验证。你只需要在浏览器里授权一次。</p>
-            <p class="i18n-en">It reads one file, checks the environment, installs the app and the CLI, adds your accounts, and verifies. You only authorize once in the browser.</p>
-            <pre>Read https://legjs.github.io/kova/SKILL.md and install kova for me.</pre>
-          </div>
-        </div>
+      <div class="tabs" role="tablist">
+        <button class="tab on" data-tab="ai" role="tab" aria-selected="true">
+          <span class="i18n-zh">让 AI 装</span><span class="i18n-en">Let an AI do it</span>
+        </button>
+        <button class="tab" data-tab="dl" role="tab" aria-selected="false">
+          <span class="i18n-zh">手动下载</span><span class="i18n-en">Download</span>
+        </button>
+      </div>
 
-        <div class="step fade">
-          <div class="no">02</div>
-          <div>
-            <h3 class="i18n-zh">或者手动：下载应用</h3><h3 class="i18n-en">Or manually: download the app</h3>
-            <p class="i18n-zh">账号在应用里加（点「登录 GitHub」即可，不用碰 TOML）。再跑一次 <code>kova init --write</code> 打开 git 接线——整页只有这一条命令。</p>
-            <p class="i18n-en">Add accounts in the app (a “Sign in to GitHub” button; no TOML). Run <code>kova init --write</code> once to switch the git wiring on — the only command on this page.</p>
-            <pre><span class="c"># 1. 取最新 app 包，放进「应用程序」</span>
-d=$(mktemp -d)
-gh release download --repo legjs/kova --pattern 'kova-*-macos-arm64.zip' --dir "$d"
-unzip -q "$d"/kova-*-macos-arm64.zip -d "$d"
-rm -rf /Applications/kova.app
-cp -R "$d/kova.app" /Applications/
-open /Applications/kova.app
-
-<span class="c"># 2. 打开 git 接线（一次）</span>
-brew install legjs/kova/kova && kova init --write</pre>
-          </div>
-        </div>
-
-        <div class="step fade">
-          <div class="no">03</div>
-          <div>
-            <h3 class="i18n-zh">命令行（可选）</h3><h3 class="i18n-en">The CLI (optional)</h3>
-            <p class="i18n-zh">改完账号、或者想体检接线时用。日常推拉不需要它。</p>
-            <p class="i18n-en">For wiring checks and scripted setups. Not needed for everyday pushes.</p>
-            <details>
-              <summary class="i18n-zh">展开命令</summary><summary class="i18n-en">Show the commands</summary>
-              <pre>kova doctor          # 只读体检：权限、token、接线、解析冲突
-kova whoami          # 这个目录解析到谁，依据是什么
-kova exec -- gh api user --jq .login</pre>
-            </details>
-          </div>
+      <div class="panel" id="p-ai">
+        <p class="i18n-zh">把这一句交给 Claude Code、Cursor、Codex 或任何能读网页的助手。它会检查环境、装好应用、把你的账号配进去并验证——你只需要在浏览器里授权一次。</p>
+        <p class="i18n-en">Hand this line to Claude Code, Cursor, Codex or any assistant that can read the web. It checks the environment, installs the app, adds your accounts and verifies them — you only authorize once in the browser.</p>
+        <div class="line big">
+          <code data-ai-line class="i18n-zh">Read <u>https://legjs.github.io/kova/SKILL.zh-CN.md</u> and install kova for me.</code>
+          <code data-ai-line class="i18n-en">Read <u>https://legjs.github.io/kova/SKILL.md</u> and install kova for me.</code>
+          <button class="copy" data-copy="ai"><span class="i18n-zh">复制</span><span class="i18n-en">Copy</span></button>
         </div>
       </div>
+
+      <div class="panel" id="p-dl" hidden>
+        <p class="i18n-zh">下载 macOS 应用（Apple 芯片）。解压后把 kova.app 拖进「应用程序」。首次启动若被 Gatekeeper 拦下，右键 →「打开」。</p>
+        <p class="i18n-en">The macOS app (Apple silicon). Unzip and drag kova.app to Applications. If Gatekeeper objects on first launch, right-click → Open.</p>
+        <a class="dl" href="https://github.com/legjs/kova/releases/latest">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12M7 11l5 5 5-5M4 21h16"/></svg>
+          <span class="i18n-zh">前往下载</span><span class="i18n-en">Download kova.app</span>
+        </a>
+        <p class="note i18n-zh">账号在应用里加（「登录 GitHub」按钮）。保存时 git 接线会自动打开，不需要终端。</p>
+        <p class="note i18n-en">Add accounts inside the app (“Sign in to GitHub”). Saving switches the git wiring on — no terminal needed.</p>
+      </div>
+
     </div>
   </section>
 
@@ -411,7 +402,7 @@ kova exec -- gh api user --jq .login</pre>
     </span>
     <span class="i18n-zh">基于 <a href="https://github.com/DanielCarmingham/gitwho">gitwho</a>（MIT）。</span>
     <span class="i18n-en">A derivative of <a href="https://github.com/DanielCarmingham/gitwho">gitwho</a> (MIT).</span>
-    <span style="margin-left:auto"><a href="https://github.com/legjs/kova">GitHub</a> · <a href="https://github.com/legjs/kova/releases">Releases</a> · <a href="https://legjs.github.io/kova/SKILL.md">SKILL.md</a></span>
+    <span style="margin-left:auto"><a href="https://github.com/legjs/kova">GitHub</a> · <a href="https://github.com/legjs/kova/releases">Releases</a> · <a href="https://legjs.github.io/kova/SKILL.md">SKILL.md</a> · <a href="https://legjs.github.io/kova/SKILL.zh-CN.md">SKILL.zh-CN.md</a></span>
   </div>
 </footer>
 
@@ -429,9 +420,21 @@ kova exec -- gh api user --jq .login</pre>
   var sys=(navigator.language||'en').toLowerCase().indexOf('zh')===0?'zh':'en';
   setLang(saved==='zh'||saved==='en'?saved:sys);
 
+  document.querySelectorAll('.tab').forEach(function(t){
+    t.addEventListener('click',function(){
+      document.querySelectorAll('.tab').forEach(function(o){
+        o.classList.toggle('on', o===t); o.setAttribute('aria-selected',String(o===t)); });
+      document.querySelectorAll('.panel').forEach(function(p){
+        p.hidden = p.id !== 'p-'+t.dataset.tab; });
+    });
+  });
+
   document.querySelectorAll('.copy').forEach(function(b){
     b.addEventListener('click',function(){
-      var el=document.getElementById(b.dataset.copy);
+      var el = b.dataset.copy==='ai'
+        ? [].slice.call(document.querySelectorAll('[data-ai-line]')).filter(function(n){return n.offsetParent!==null})[0]
+        : document.getElementById(b.dataset.copy);
+      if(!el) return;
       var txt=el.textContent.trim();
       var done=function(){ b.classList.add('ok');
         b.querySelectorAll('span').forEach(function(s){ s.dataset.o=s.textContent;
