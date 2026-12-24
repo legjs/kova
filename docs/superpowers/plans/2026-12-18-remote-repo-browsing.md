@@ -6,7 +6,7 @@
 
 **Architecture:** Keep rendering/highlighting/tabs/history UI, replace `FilesView`'s local-path keying with repo-relative paths, and add a provider-agnostic REST backend (`remote_http` / `remote_auth` / `remote_repo`) driven by one background worker thread per open remote repository. Local repositories keep their synchronous filesystem/git path.
 
-**Tech Stack:** Rust, CPUI 0.2 pinned, `reqwest` blocking + `serde_json` (existing), `gitwho` library for config/token/Runner, offscreen CPUI tests.
+**Tech Stack:** Rust, CPUI 0.2 pinned, `reqwest` blocking + `serde_json` (existing), `kova` library for config/token/Runner, offscreen CPUI tests.
 
 **Spec:** `docs/superpowers/specs/2026-12-18-remote-repo-browsing-design.md`
 
@@ -33,34 +33,34 @@
 
 ## File Structure
 
-- Create `gitwho-gui/src/remote_http.rs` — request/response structs, `HttpTransport` trait, real `ReqwestTransport`, `RemoteError` classification/redaction helpers.
-- Create `gitwho-gui/src/remote_auth.rs` — GitHub token reader, reusable `GitlabSession` (keychain secret → PAT → OAuth password grant Bearer → Basic fallback).
-- Create `gitwho-gui/src/remote_repo.rs` — provider-agnostic types, `RemoteBackend` trait, GitHub/GitLab implementations (metadata/tree/file/search/commits/commit detail), URL encoding, payload parsers, remote tree flattening.
-- Create `gitwho-gui/src/remote_session.rs` — background worker thread, request/event channel, optional `Waker`, production/test transports.
-- Modify `gitwho-gui/src/model.rs` — GitLab listing uses shared `GitlabSession`; drop duplicated keychain/OAuth helpers.
-- Modify `gitwho-gui/src/files.rs` — relative-path local APIs, shared `content_from_bytes`, line finding helper; keep `FileContent`/limits.
-- Modify `gitwho-gui/src/files_view.rs` — relative-path keys, Local/Remote data source, remote loading/error states, remote header/search/history integration, hide local-only controls.
-- Modify `gitwho-gui/src/history.rs` — `Commit` stats/detail/truncated fields and lazy-detail helpers; local parsing unchanged.
-- Modify `gitwho-gui/src/repos_view.rs` — `OpenRepo` return, card click opens remote browse for uncloned GitHub/GitLab; clone button/Gitea flow preserved.
-- Modify `gitwho-gui/src/app.rs` — handle `OpenRepo::Remote`, poll remote session events in `update`, pass config path/waker.
-- Modify `gitwho-gui/src/lib.rs` — register new modules.
-- Modify `gitwho-gui/src/i18n.rs` — new visible strings in all three languages.
-- Modify `README.md`, `CHANGELOG.md`, `Cargo.toml`, `gitwho-gui/Cargo.toml`, `Cargo.lock` — feature docs/changelog/version at the end.
+- Create `kova-gui/src/remote_http.rs` — request/response structs, `HttpTransport` trait, real `ReqwestTransport`, `RemoteError` classification/redaction helpers.
+- Create `kova-gui/src/remote_auth.rs` — GitHub token reader, reusable `GitlabSession` (keychain secret → PAT → OAuth password grant Bearer → Basic fallback).
+- Create `kova-gui/src/remote_repo.rs` — provider-agnostic types, `RemoteBackend` trait, GitHub/GitLab implementations (metadata/tree/file/search/commits/commit detail), URL encoding, payload parsers, remote tree flattening.
+- Create `kova-gui/src/remote_session.rs` — background worker thread, request/event channel, optional `Waker`, production/test transports.
+- Modify `kova-gui/src/model.rs` — GitLab listing uses shared `GitlabSession`; drop duplicated keychain/OAuth helpers.
+- Modify `kova-gui/src/files.rs` — relative-path local APIs, shared `content_from_bytes`, line finding helper; keep `FileContent`/limits.
+- Modify `kova-gui/src/files_view.rs` — relative-path keys, Local/Remote data source, remote loading/error states, remote header/search/history integration, hide local-only controls.
+- Modify `kova-gui/src/history.rs` — `Commit` stats/detail/truncated fields and lazy-detail helpers; local parsing unchanged.
+- Modify `kova-gui/src/repos_view.rs` — `OpenRepo` return, card click opens remote browse for uncloned GitHub/GitLab; clone button/Gitea flow preserved.
+- Modify `kova-gui/src/app.rs` — handle `OpenRepo::Remote`, poll remote session events in `update`, pass config path/waker.
+- Modify `kova-gui/src/lib.rs` — register new modules.
+- Modify `kova-gui/src/i18n.rs` — new visible strings in all three languages.
+- Modify `README.md`, `CHANGELOG.md`, `Cargo.toml`, `kova-gui/Cargo.toml`, `Cargo.lock` — feature docs/changelog/version at the end.
 
 ---
 
 ### Task 1: Remote HTTP, Auth, and Provider Backend
 
 **Files:**
-- Create: `gitwho-gui/src/remote_http.rs`
-- Create: `gitwho-gui/src/remote_auth.rs`
-- Create: `gitwho-gui/src/remote_repo.rs`
-- Modify: `gitwho-gui/src/files.rs` (extract `content_from_bytes` from `read_file`, no API behavior change)
-- Modify: `gitwho-gui/src/model.rs` (replace `keychain_secret`/`gitlab_oauth_token`/inline auth in `list_gitlab_group` with `GitlabSession`)
-- Modify: `gitwho-gui/src/lib.rs` (add `pub mod remote_auth; pub mod remote_http; pub mod remote_repo;`)
+- Create: `kova-gui/src/remote_http.rs`
+- Create: `kova-gui/src/remote_auth.rs`
+- Create: `kova-gui/src/remote_repo.rs`
+- Modify: `kova-gui/src/files.rs` (extract `content_from_bytes` from `read_file`, no API behavior change)
+- Modify: `kova-gui/src/model.rs` (replace `keychain_secret`/`gitlab_oauth_token`/inline auth in `list_gitlab_group` with `GitlabSession`)
+- Modify: `kova-gui/src/lib.rs` (add `pub mod remote_auth; pub mod remote_http; pub mod remote_repo;`)
 
 **Interfaces:**
-- Consumes: `gitwho::config::Account`, `gitwho::sources::{Runner, token, ProcessRunner}`, `crate::history::ChangedFile`, `crate::files::{FileContent, MAX_BYTES, MAX_LINES}`.
+- Consumes: `kova::config::Account`, `kova::sources::{Runner, token, ProcessRunner}`, `crate::history::ChangedFile`, `crate::files::{FileContent, MAX_BYTES, MAX_LINES}`.
 - Produces:
   ```rust
   // remote_http.rs
@@ -87,11 +87,11 @@
   pub fn redact(text: &str, secrets: &[&str]) -> String;
 
   // remote_auth.rs
-  pub fn github_token(account: &gitwho::config::Account, runner: &dyn gitwho::sources::Runner)
+  pub fn github_token(account: &kova::config::Account, runner: &dyn kova::sources::Runner)
       -> Result<String, RemoteError>;
   pub struct GitlabSession { /* scheme, host, login, secret, auth mode, transport */ }
   impl GitlabSession {
-      pub fn open(account: &gitwho::config::Account, runner: &dyn gitwho::sources::Runner,
+      pub fn open(account: &kova::config::Account, runner: &dyn kova::sources::Runner,
           http: std::sync::Arc<dyn HttpTransport>) -> Result<Self, RemoteError>;
       /// API path starts with `/projects...`; adds `/api/v4` and auth itself.
       pub fn get(&mut self, api_path: &str, query: &[(&str, &str)],
@@ -117,11 +117,11 @@
       fn commits(&mut self, meta: &RemoteMeta, limit: usize) -> Result<Vec<RemoteCommit>, RemoteError>;
       fn commit_detail(&mut self, meta: &RemoteMeta, sha: &str) -> Result<RemoteCommitDetail, RemoteError>;
   }
-  pub fn github_backend(account: &gitwho::config::Account, full_name: &str,
-      runner: &dyn gitwho::sources::Runner, http: std::sync::Arc<dyn HttpTransport>)
+  pub fn github_backend(account: &kova::config::Account, full_name: &str,
+      runner: &dyn kova::sources::Runner, http: std::sync::Arc<dyn HttpTransport>)
       -> Result<Box<dyn RemoteBackend>, RemoteError>;
-  pub fn gitlab_backend(account: &gitwho::config::Account, full_name: &str,
-      runner: &dyn gitwho::sources::Runner, http: std::sync::Arc<dyn HttpTransport>)
+  pub fn gitlab_backend(account: &kova::config::Account, full_name: &str,
+      runner: &dyn kova::sources::Runner, http: std::sync::Arc<dyn HttpTransport>)
       -> Result<Box<dyn RemoteBackend>, RemoteError>;
   ```
 - `files::content_from_bytes(bytes: &[u8], truncated: bool) -> FileContent`: shared by `read_file` and remote `file`; returns `Binary` if NUL in first 1024 bytes, else up to `MAX_LINES` lines with `truncated || more_lines`.
@@ -136,7 +136,7 @@ Add inline `#[cfg(test)]` tests with a scripted `FakeTransport` (records request
 
 - [ ] **Step 2: Run the new tests to verify they fail**
 
-Run: `nice -n 10 cargo test -p gitwho-gui remote_ -- --test-threads=4`
+Run: `nice -n 10 cargo test -p kova-gui remote_ -- --test-threads=4`
 Expected: compile errors / FAIL for missing modules/functions.
 
 - [ ] **Step 3: Implement `remote_http.rs`, `remote_auth.rs`, `remote_repo.rs`, and shared `content_from_bytes`**
@@ -151,7 +151,7 @@ Decisions fixed by the spec:
 
 - [ ] **Step 4: Run Task 1 tests + existing model tests**
 
-Run: `nice -n 10 cargo test -p gitwho-gui remote_ model::tests -- --test-threads=4`
+Run: `nice -n 10 cargo test -p kova-gui remote_ model::tests -- --test-threads=4`
 Expected: PASS; `cargo fmt --all --check` clean.
 
 - [ ] **Step 5: Commit**
@@ -166,9 +166,9 @@ jj new
 ### Task 2: Repo-Relative Paths and Local Source Refactor
 
 **Files:**
-- Modify: `gitwho-gui/src/files.rs`
-- Modify: `gitwho-gui/src/files_view.rs`
-- Modify: `gitwho-gui/src/app.rs` (if callers/tests use path helpers)
+- Modify: `kova-gui/src/files.rs`
+- Modify: `kova-gui/src/files_view.rs`
+- Modify: `kova-gui/src/app.rs` (if callers/tests use path helpers)
 - Test: inline tests in `files.rs`, `files_view.rs`, `markdown.rs` (update callers)
 
 **Interfaces:**
@@ -198,7 +198,7 @@ Add tests:
   - Existing local `files_view` tests updated to compare relative paths; add `local_file_open_reads_relative_tab_path`.
 - [ ] **Step 2: Run tests to verify failure**
 
-Run: `nice -n 10 cargo test -p gitwho-gui files::tests files_view:: -- --test-threads=4`
+Run: `nice -n 10 cargo test -p kova-gui files::tests files_view:: -- --test-threads=4`
 Expected: compile errors for changed fields/assertions, then fails until refactor.
 
 - [ ] **Step 3: Implement relative paths in `files.rs` and `files_view.rs`**
@@ -212,7 +212,7 @@ Convert all tree/tab/fold/search/status keys to relative `/` strings; local file
 
 - [ ] **Step 4: Run full GUI suite regression**
 
-Run: `nice -n 10 cargo test -p gitwho-gui -- --test-threads=4`
+Run: `nice -n 10 cargo test -p kova-gui -- --test-threads=4`
 Expected: all existing tests pass (adjusted for relative paths), fmt clean.
 
 - [ ] **Step 5: Commit**
@@ -227,15 +227,15 @@ jj new
 ### Task 3: Remote Session, File Tree/Preview, and Card Entry
 
 **Files:**
-- Create: `gitwho-gui/src/remote_session.rs`
-- Modify: `gitwho-gui/src/lib.rs`
-- Modify: `gitwho-gui/src/files_view.rs`
-- Modify: `gitwho-gui/src/repos_view.rs`
-- Modify: `gitwho-gui/src/app.rs`
-- Modify: `gitwho-gui/src/i18n.rs` (new visible strings)
+- Create: `kova-gui/src/remote_session.rs`
+- Modify: `kova-gui/src/lib.rs`
+- Modify: `kova-gui/src/files_view.rs`
+- Modify: `kova-gui/src/repos_view.rs`
+- Modify: `kova-gui/src/app.rs`
+- Modify: `kova-gui/src/i18n.rs` (new visible strings)
 
 **Interfaces:**
-- Consumes: Task 1 backend/auth/http types, Task 2 relative-path `files` APIs, `gitwho::config::Config`, `Waker`.
+- Consumes: Task 1 backend/auth/http types, Task 2 relative-path `files` APIs, `kova::config::Config`, `Waker`.
 - Produces:
   ```rust
   // remote_session.rs
@@ -295,7 +295,7 @@ Add inline tests (fake `HttpTransport`, no network/waker needed):
   - `files_view::tests::local_open_still_sets_local_ready_content`.
 - [ ] **Step 2: Run new tests to verify failure**
 
-Run: `nice -n 10 cargo test -p gitwho-gui remote_session::tests files_view::tests::remote_ repos_view::tests::uncloned -- --test-threads=4`
+Run: `nice -n 10 cargo test -p kova-gui remote_session::tests files_view::tests::remote_ repos_view::tests::uncloned -- --test-threads=4`
 Expected: compile errors for missing types/methods (TDD fail).
 
 - [ ] **Step 3: Implement remote session and remote file browsing**
@@ -317,7 +317,7 @@ Expected: compile errors for missing types/methods (TDD fail).
 
 - [ ] **Step 4: Run Task 3 tests + full GUI suite**
 
-Run: `nice -n 10 cargo test -p gitwho-gui -- --test-threads=4`
+Run: `nice -n 10 cargo test -p kova-gui -- --test-threads=4`
 Expected: all pass; `cargo fmt --all --check` clean.
 
 - [ ] **Step 5: Commit**
@@ -332,8 +332,8 @@ jj new
 ### Task 4: Remote Content Search UI
 
 **Files:**
-- Modify: `gitwho-gui/src/files_view.rs`
-- Modify: `gitwho-gui/src/i18n.rs`
+- Modify: `kova-gui/src/files_view.rs`
+- Modify: `kova-gui/src/i18n.rs`
 - Test: inline tests in `files_view.rs` / `remote_repo.rs`
 
 **Interfaces:**
@@ -353,7 +353,7 @@ Add tests:
   - `stale_remote_search_result_is_ignored_after_query_change`: submit "a", submit "b" before first event; apply stale "a" result after "b" started → ignored; only "b" result appears.
 - [ ] **Step 2: Run tests to verify failure**
 
-Run: `nice -n 10 cargo test -p gitwho-gui remote_search_ github_search_without -- --test-threads=4`
+Run: `nice -n 10 cargo test -p kova-gui remote_search_ github_search_without -- --test-threads=4`
 Expected: FAIL (missing methods/fields/UI text).
 
 - [ ] **Step 3: Implement remote search UI**
@@ -365,7 +365,7 @@ Expected: FAIL (missing methods/fields/UI text).
 
 - [ ] **Step 4: Run tests + format**
 
-Run: `nice -n 10 cargo test -p gitwho-gui remote_search_ github_search_without stale_remote_search -- --test-threads=4`
+Run: `nice -n 10 cargo test -p kova-gui remote_search_ github_search_without stale_remote_search -- --test-threads=4`
 Expected: PASS; fmt clean.
 
 - [ ] **Step 5: Commit**
@@ -380,9 +380,9 @@ jj new
 ### Task 5: Remote Commit History and Lazy Diff
 
 **Files:**
-- Modify: `gitwho-gui/src/history.rs`
-- Modify: `gitwho-gui/src/files_view.rs`
-- Modify: `gitwho-gui/src/i18n.rs`
+- Modify: `kova-gui/src/history.rs`
+- Modify: `kova-gui/src/files_view.rs`
+- Modify: `kova-gui/src/i18n.rs`
 - Test: inline tests in `history.rs`, `files_view.rs`
 
 **Interfaces:**
@@ -420,7 +420,7 @@ Add tests:
   - `local_history_still_uses_sync_git_and_loads_files`: existing local history tests pass after struct field updates.
 - [ ] **Step 2: Run tests to verify failure**
 
-Run: `nice -n 10 cargo test -p gitwho-gui remote_history_ github_commit_list history::tests::commit_stats -- --test-threads=4`
+Run: `nice -n 10 cargo test -p kova-gui remote_history_ github_commit_list history::tests::commit_stats -- --test-threads=4`
 Expected: compile failures / FAIL.
 
 - [ ] **Step 3: Implement remote history**
@@ -434,7 +434,7 @@ Expected: compile failures / FAIL.
 
 - [ ] **Step 4: Run Task 5 tests + full GUI suite**
 
-Run: `nice -n 10 cargo test -p gitwho-gui -- --test-threads=4`
+Run: `nice -n 10 cargo test -p kova-gui -- --test-threads=4`
 Expected: PASS; fmt clean.
 
 - [ ] **Step 5: Commit**
@@ -449,9 +449,9 @@ jj new
 ### Task 6: Final Integration, Docs, and Verification
 
 **Files:**
-- Modify: `gitwho-gui/src/i18n.rs` (add/verify every new UI string in En/ZhCn/ZhTw)
+- Modify: `kova-gui/src/i18n.rs` (add/verify every new UI string in En/ZhCn/ZhTw)
 - Modify: `README.md`, `CHANGELOG.md`
-- Modify: `Cargo.toml`, `gitwho-gui/Cargo.toml`, `Cargo.lock` (version `0.5.0-beta.6`)
+- Modify: `Cargo.toml`, `kova-gui/Cargo.toml`, `Cargo.lock` (version `0.5.0-beta.6`)
 - Test: full workspace + manual smoke checklist
 
 **Interfaces:**
@@ -460,13 +460,13 @@ jj new
 
 - [ ] **Step 1: Add missing i18n rows and verify translation fallback test**
 
-Add any remaining remote strings to `i18n.rs`; add a test asserting key remote labels translate to English and Traditional Chinese (e.g. "远程" → "Remote"/"遠端", "此服务器不支持内容搜索", "仅显示前 {} 条结果"). Run `nice -n 10 cargo test -p gitwho-gui i18n::tests -- --test-threads=4` → PASS.
+Add any remaining remote strings to `i18n.rs`; add a test asserting key remote labels translate to English and Traditional Chinese (e.g. "远程" → "Remote"/"遠端", "此服务器不支持内容搜索", "仅显示前 {} 条结果"). Run `nice -n 10 cargo test -p kova-gui i18n::tests -- --test-threads=4` → PASS.
 
 - [ ] **Step 2: Update README and CHANGELOG and bump version**
 
   - README features: uncloned GitHub/GitLab repos open read-only via REST (files/README/preview/search/history; no clone); note Gitea remote not supported and default branch only.
   - CHANGELOG add bilingual `## v0.5.0-beta.6` entry summarizing remote browsing and limitations.
-  - Bump workspace root + `gitwho-gui/Cargo.toml` version to `0.5.0-beta.6` (let Cargo update `Cargo.lock`).
+  - Bump workspace root + `kova-gui/Cargo.toml` version to `0.5.0-beta.6` (let Cargo update `Cargo.lock`).
 
 - [ ] **Step 3: Run full verification**
 
@@ -482,7 +482,7 @@ Expected: all tests pass (existing 671+ plus new tests), clippy 0 warnings, fmt 
 
   - Build app; open an uncloned GitHub private repo and a company GitLab repo (GitLab 16.8.1): verify tree, README, file preview, search query, history list, select commit → files/diff; switch away/back; verify no new clone directory in workspace/home and no `git clone` child process.
   - Check errors: invalid/expired account token shows auth error; offline shows network error; provide a fake/derived unsupported search response and confirm explicit message; verify no token appears in app status/error text.
-  - Confirm `~/.config/gitwho/repos.cache` unchanged in format (remote content not written to disk).
+  - Confirm `~/.config/kova/repos.cache` unchanged in format (remote content not written to disk).
 
 - [ ] **Step 5: Commit and report**
 

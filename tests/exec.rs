@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
-use gitwho::config::Config;
-use gitwho::exec::{plan_cleared, plan_env};
-use gitwho::sources::{Captured, MapRunner};
+use kova::config::Config;
+use kova::exec::{plan_cleared, plan_env};
+use kova::sources::{Captured, MapRunner};
 
 const ACCOUNTS: &str = r#"
     [defaults]
@@ -59,7 +59,7 @@ fn tools() -> MapRunner {
     ]))
 }
 
-fn set_of(plan: &gitwho::exec::EnvPlan) -> Vec<(&str, &str)> {
+fn set_of(plan: &kova::exec::EnvPlan) -> Vec<(&str, &str)> {
     plan.set
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))

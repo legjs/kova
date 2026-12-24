@@ -33,7 +33,7 @@ fn main() {
             None => format!("{version}-dev"),
         }
     };
-    println!("cargo:rustc-env=GITWHO_VERSION={full}");
+    println!("cargo:rustc-env=KOVA_VERSION={full}");
 }
 
 fn watch_head(root: &Path) {

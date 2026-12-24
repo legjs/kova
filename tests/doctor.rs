@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use gitwho::config::Config;
-use gitwho::doctor::{self, GitWiring, Level, Store};
-use gitwho::sources::{Captured, MapRunner};
+use kova::config::Config;
+use kova::doctor::{self, GitWiring, Level, Store};
+use kova::sources::{Captured, MapRunner};
 use tempfile::TempDir;
 
 const ACCOUNTS: &str = r#"
@@ -65,8 +65,8 @@ fn stocked_runner() -> MapRunner {
 
 fn healthy_wiring() -> GitWiring {
     GitWiring {
-        credential_helpers: vec!["gitwho credential".to_string()],
-        github_helper: Some("gitwho credential".to_string()),
+        credential_helpers: vec!["kova credential".to_string()],
+        github_helper: Some("kova credential".to_string()),
         use_http_path: Some(true),
         ..GitWiring::default()
     }
@@ -133,7 +133,7 @@ fn permission_problems(findings: &[doctor::Finding]) -> Vec<&doctor::Finding> {
 /// ask.
 fn run_with(
     config: &Config,
-    runner: &dyn gitwho::sources::Runner,
+    runner: &dyn kova::sources::Runner,
     ambient: &BTreeMap<String, String>,
     wiring: &GitWiring,
 ) -> Vec<doctor::Finding> {
@@ -185,8 +185,8 @@ fn github_without_use_http_path_is_a_problem() {
     // account resolves identically -- the failure would be silent and total.
     let config = Config::parse(ACCOUNTS).unwrap();
     let wiring = GitWiring {
-        credential_helpers: vec!["gitwho credential".to_string()],
-        github_helper: Some("gitwho credential".to_string()),
+        credential_helpers: vec!["kova credential".to_string()],
+        github_helper: Some("kova credential".to_string()),
         use_http_path: Some(false),
         ..GitWiring::default()
     };
@@ -204,7 +204,7 @@ fn github_without_use_http_path_is_a_problem() {
 }
 
 #[test]
-fn a_credential_helper_that_is_not_gitwho_is_a_problem() {
+fn a_credential_helper_that_is_not_kova_is_a_problem() {
     let config = Config::parse(ACCOUNTS).unwrap();
     let wiring = GitWiring {
         credential_helpers: vec!["manager".to_string()],
@@ -347,13 +347,13 @@ fn a_variable_shared_by_several_accounts_is_reported_once() {
 }
 
 #[test]
-fn a_url_scoped_helper_bypassing_gitwho_is_a_problem() {
+fn a_url_scoped_helper_bypassing_kova_is_a_problem() {
     // This machine's actual state: the global helper could be perfect, but
     // `[credential "https://github.com"]` overrides it outright, so github.com
     // is served by `gh auth git-credential` instead.
     let config = Config::parse(ACCOUNTS).unwrap();
     let wiring = GitWiring {
-        credential_helpers: vec!["gitwho credential".to_string()],
+        credential_helpers: vec!["kova credential".to_string()],
         github_helper: Some("!/opt/homebrew/bin/gh auth git-credential".to_string()),
         use_http_path: Some(true),
         ..GitWiring::default()
@@ -495,7 +495,7 @@ fn a_group_or_world_readable_accounts_toml_is_a_problem() {
     );
 }
 
-/// `doctor` reports and `sync` fixes -- but nothing in gitwho fixes a mode,
+/// `doctor` reports and `sync` fixes -- but nothing in kova fixes a mode,
 /// and `accounts.toml` arrives by hand from the example. A finding that names
 /// the stake without the remedy is one the operator learns to read past, which
 /// is how the redirect vector this check exists for would later go unnoticed.
@@ -622,7 +622,7 @@ fn remotes_owned_by_two_accounts_are_reported_with_the_one_that_wins() {
         "the winning account must be named as the one that decides: {}",
         finding.message
     );
-    // The fix is the global order gitwho already owns, not a per-repo pin.
+    // The fix is the global order kova already owns, not a per-repo pin.
     assert!(
         finding.message.contains("[[accounts]]") && finding.message.contains("kova sync --write"),
         "the finding must say how to change which account decides: {}",

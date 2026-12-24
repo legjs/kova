@@ -1,4 +1,4 @@
-# gitwho GUI 重设计：CPUI 路线
+# kova GUI 重设计：CPUI 路线
 
 日期：2026-12-09
 状态：已批准（用户确认按原型实现，第一版只做 macOS）
@@ -14,7 +14,7 @@
 
 用户对现有 GPUI + gpuikit 实现不满意，两点：
 
-1. **体积**：release 版 `gitwho-gui` 12MB（GPUI 的 Metal 渲染器 + 字体排版 + 图像解码全静态链进去）。
+1. **体积**：release 版 `kova-gui` 12MB（GPUI 的 Metal 渲染器 + 字体排版 + 图像解码全静态链进去）。
 2. **界面样式**：gpuikit 的组件观感不达标。
 
 同时用户明确排除汇编（不现实）、评估过 Go + Viva（1.6MB，但要重写领域逻辑或加 JSON 桥、双语言）。
@@ -31,7 +31,7 @@ CPUI 纯 CPU 渲染、无 GPU context；`hello` 示例构建出 2MB 可执行文
 
 ## 决策与取舍
 
-- **换框架，不换语言，不重写领域逻辑。** `gitwho` crate（5332 行 + 280 测试）一行不动；`gitwho-gui` 保留"纯逻辑层 + 视图层"的分离，`config_edit`（toml_edit 注释保留、冲突检测、原子写）一行不动。
+- **换框架，不换语言，不重写领域逻辑。** `kova` crate（5332 行 + 280 测试）一行不动；`kova-gui` 保留"纯逻辑层 + 视图层"的分离，`config_edit`（toml_edit 注释保留、冲突检测、原子写）一行不动。
 - **保留已验证的 GUI 领域逻辑。** 上一个 GPUI 实现里这些成果是**框架无关的**，换框架后照搬：
   - `config_edit.rs`：decor 保留的字段编辑、absent vs empty 区分、原子写、冲突检测
   - `accounts_panel.rs` 的 `load_accounts` / `save_accounts` / `AccountRow`（`Option<Vec<String>>` 语义）
@@ -61,7 +61,7 @@ CPUI 纯 CPU 渲染、无 GPU context；`hello` 示例构建出 2MB 可执行文
 
 ```
 ┌────────────────────────────────────────────────────────────────────┐
-│  ⌘ gitwho          [ ● Resolved ]  [ ● Unmatched ]  [ ● Default ]  │  ← 状态徽标（右）
+│  ⌘ kova          [ ● Resolved ]  [ ● Unmatched ]  [ ● Default ]  │  ← 状态徽标（右）
 ├──────────────┬─────────────────────────────────────────────────────┤
 │              │  ┌───────────────────────────────────────────────┐  │
 │  ACCOUNTS    │  │  Personal                              github   │  │
@@ -90,7 +90,7 @@ CPUI 纯 CPU 渲染、无 GPU context；`hello` 示例构建出 2MB 可执行文
 
 ### 左侧导航（140px）
 
-垂直列表：标题 `gitwho`（小号、弱化），下面三项 Accounts / Resolve / Doctor。
+垂直列表：标题 `kova`（小号、弱化），下面三项 Accounts / Resolve / Doctor。
 
 - 选中项：左侧 2px 强调色竖条 + 文字变亮 + 浅色底
 - 未选中：文字弱化，无底色

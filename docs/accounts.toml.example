@@ -1,18 +1,18 @@
-# Starting point for ~/.config/gitwho/accounts.toml.
+# Starting point for ~/.config/kova/accounts.toml.
 #
 # Replace every value below. The three accounts are archetypes, not defaults:
 # a personal account, a work account told apart by organisation rather than by
 # host, and a self-hosted Gitea/Forgejo account that uses ssh and https at once.
 #
 # Contains no secrets, and never needs any. Each account names the login its
-# provider's CLI holds (`gh` or `tea`); gitwho asks that CLI for the token when
+# provider's CLI holds (`gh` or `tea`); kova asks that CLI for the token when
 # it is needed. That is what lets this file be committed to a dotfiles repo.
 #
 # Copy it into place with mode 0600:
 #
-#     mkdir -p ~/.config/gitwho && chmod 700 ~/.config/gitwho
-#     cp docs/accounts.toml.example ~/.config/gitwho/accounts.toml
-#     chmod 600 ~/.config/gitwho/accounts.toml
+#     mkdir -p ~/.config/kova && chmod 700 ~/.config/kova
+#     cp docs/accounts.toml.example ~/.config/kova/accounts.toml
+#     chmod 600 ~/.config/kova/accounts.toml
 #
 # The chmod is not hygiene, it is the point. This file is a redirect vector:
 # whoever can write it can add a `match` pattern for a host they control and be
@@ -76,7 +76,7 @@ paths = ["~/src/work/"]
 # GITEA_ACCESS_TOKEN + GITEA_HOST for gitea-mcp, all from this one account.
 #
 # tea hands out the first login it holds for a server whatever user is asked
-# for, so gitwho requires exactly one tea login for `url`, belonging to `login`.
+# for, so kova requires exactly one tea login for `url`, belonging to `login`.
 # Two accounts on one Gitea server are therefore not supported.
 
 [[accounts]]

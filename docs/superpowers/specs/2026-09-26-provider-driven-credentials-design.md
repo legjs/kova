@@ -6,7 +6,7 @@ Status: approved design, not yet implemented. Target release: 0.3.0 (breaks the
 ## Why
 
 An account's `env` list currently mixes three different things in one syntax: a
-bare name (fetch from gitwho's store), `NAME=value` (a literal), and
+bare name (fetch from kova's store), `NAME=value` (a literal), and
 `{ var, from, user }` (fetch from another tool). Knowing which variable names a
 tool reads is left to the user, and it has already gone wrong twice:
 
@@ -18,7 +18,7 @@ tool reads is left to the user, and it has already gone wrong twice:
   one account serving both tools would have to store the same token twice under
   two names, and rotation could leave them disagreeing without a word.
 
-Knowing which variables each tool reads is gitwho's job. The account should say
+Knowing which variables each tool reads is kova's job. The account should say
 what it *is*: its provider, its server where one is needed, and which login
 holds its token.
 
@@ -29,7 +29,7 @@ holds its token.
    extra variables: a tool the table does not know needs a code change and a
    test.
 2. **Tokens come only from the provider's own CLI.** `gh` for GitHub, `tea` for
-   Gitea/Forgejo. gitwho stores no secret, and its secret store is removed.
+   Gitea/Forgejo. kova stores no secret, and its secret store is removed.
 3. **Old configs fail loudly** with an error naming the removed field. There is
    no automatic converter; the one existing config is converted by hand.
 
@@ -61,7 +61,7 @@ paths    = ["~/src/selfhosted/"]
 
 - `provider`: `github` | `gitea` | `forgejo` (alias of `gitea`). Anything else
   is a parse error.
-- `login`: required on every account. It is the login gitwho asks the provider's
+- `login`: required on every account. It is the login kova asks the provider's
   CLI for; the account `name` stays a label. Deliberately not called `user`:
   next to `gitName` and `email` that reads as git's `user.name`, which it has
   nothing to do with.
@@ -92,7 +92,7 @@ Sources: `gh help environment` (gh 2.101.0); the `github-mcp-server` and
 `gitea-mcp` READMEs; `tea`'s `GetLoginByEnvVar` plus the fake-host measurement.
 
 **Always cleared** by `exec`, independent of the config: every variable above,
-plus fallbacks gitwho never sets but tools still read — `GITHUB_TOKEN` (gh's
+plus fallbacks kova never sets but tools still read — `GITHUB_TOKEN` (gh's
 fallback for `GH_TOKEN`), `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`.
 `tea` also falls back to `GH_TOKEN` when `GITEA_TOKEN` is empty, which the fixed
 list covers.
@@ -103,7 +103,7 @@ One function: account in, token or error out. The value is never printed;
 `doctor` shows fingerprints only.
 
 - **github:** `gh auth token --user <login> --hostname github.com`, through the
-  existing runner, which already skips gitwho's own shim directories.
+  existing runner, which already skips kova's own shim directories.
 - **gitea:**
   1. `tea login ls -o json`. It returns `name`, `url`, `ssh_host`, `user`,
      `default` and never a token (verified with fake logins).
@@ -115,7 +115,7 @@ One function: account in, token or error out. The value is never printed;
   The guard exists because `tea login helper get` returns the *first* login for
   a host, ignoring both the requested username and the login marked default
   (measured with two fake logins on one host). Consequence: **two accounts on
-  one Gitea server are not supported**; gitwho refuses rather than guess.
+  one Gitea server are not supported**; kova refuses rather than guess.
 - Empty output, a missing CLI, or a non-zero exit is an error. Nothing falls
   back to another source or another account (R8).
 
@@ -185,7 +185,7 @@ One function: account in, token or error out. The value is never printed;
 - DESIGN.md: rewrite R6 and R10; drop the "age identity" row from the
   terminology table; rewrite "What this protects" for tokens held by `gh`
   (macOS keychain) and `tea` (its own `credentials.json.enc`, key in the
-  keychain). gitwho no longer decrypts anything. Record the `tea` findings above
+  keychain). kova no longer decrypts anything. Record the `tea` findings above
   with version and date.
 
 ## Testing
@@ -218,8 +218,8 @@ Two commits, each building and passing on its own:
 ## Rollout on the author's machine
 
 1. Confirm `tea`'s login for the Gitea account is the right one: `tea whoami`
-   with no gitwho variables set.
-2. Convert `~/.config/gitwho/accounts.toml` by hand.
-3. `gitwho doctor`, then `gh` and `tea` through the shims, and an https
+   with no kova variables set.
+2. Convert `~/.config/kova/accounts.toml` by hand.
+3. `kova doctor`, then `gh` and `tea` through the shims, and an https
    `git ls-remote` for each provider.
 4. Only then delete `secrets.age` and `identity.key`, by hand.

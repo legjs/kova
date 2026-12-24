@@ -62,14 +62,14 @@ impl Fixture {
         Some(log.lines().map(str::to_string).collect())
     }
 
-    /// `gitwho` with git's config isolated, so the developer's own
+    /// `kova` with git's config isolated, so the developer's own
     /// `core.editor` can never be what a test observes.
-    fn gitwho(&self, args: &[&str]) -> Command {
+    fn kova(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_kova"));
         cmd.args(args)
             .current_dir(self.dir.path())
-            .env("GITWHO_CONFIG", self.config())
-            .env("GITWHO_GIT_DIR", self.dir.path().join("git"))
+            .env("KOVA_CONFIG", self.config())
+            .env("KOVA_GIT_DIR", self.dir.path().join("git"))
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("VISUAL")
@@ -79,7 +79,7 @@ impl Fixture {
     }
 
     fn edit(&self, editor: &str, configure: impl FnOnce(&mut Command)) -> (Output, String, String) {
-        let mut cmd = self.gitwho(&["config", "edit"]);
+        let mut cmd = self.kova(&["config", "edit"]);
         cmd.env("GIT_EDITOR", editor);
         configure(&mut cmd);
         let out = cmd.output().unwrap();
@@ -145,7 +145,7 @@ fn says_to_run_sync_when_the_generated_rules_no_longer_match() {
 fn stays_quiet_about_sync_when_the_rules_are_current() {
     let f = Fixture::new();
     f.write_config(ACCOUNTS);
-    let synced = f.gitwho(&["sync", "--write"]).output().unwrap();
+    let synced = f.kova(&["sync", "--write"]).output().unwrap();
     assert!(synced.status.success(), "{synced:?}");
 
     let (out, stdout, stderr) = f.edit(&f.editor(), |_| {});
@@ -204,7 +204,7 @@ fn names_the_file_when_git_has_no_editor_to_offer() {
     f.write_config(ACCOUNTS);
 
     let out = f
-        .gitwho(&["config", "edit"])
+        .kova(&["config", "edit"])
         .env_remove("GIT_EDITOR")
         .env("TERM", "dumb")
         .output()

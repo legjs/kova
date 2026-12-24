@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
-use gitwho::config::Config;
-use gitwho::credential::{respond, Request};
-use gitwho::sources::{Captured, MapRunner};
+use kova::config::Config;
+use kova::credential::{respond, Request};
+use kova::sources::{Captured, MapRunner};
 
 const ACCOUNTS: &str = r#"
     [defaults]
@@ -174,7 +174,7 @@ fn an_unmatched_remote_does_not_release_a_token_either() {
 
 /// Forgejo checks the username against the token's owner; GitHub ignores it.
 #[test]
-fn the_username_is_the_accounts_login_not_its_gitwho_name() {
+fn the_username_is_the_accounts_login_not_its_kova_name() {
     let config = Config::parse(ACCOUNTS).unwrap();
     let request = Request::parse("protocol=https\nhost=github.com\npath=WorkOrg/thing.git\n");
     let credential = respond(&config, &tools(), &request, None).unwrap();

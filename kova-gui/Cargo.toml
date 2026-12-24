@@ -1,9 +1,9 @@
 [package]
-name = "gitwho-gui"
+name = "kova-gui"
 version = "0.5.0-beta.12"
 edition = "2021"
 # Not published: this is a desktop app, not a library. `publish = false` also
-# keeps `cargo publish` in this workspace unambiguous -- only `gitwho` is
+# keeps `cargo publish` in this workspace unambiguous -- only `kova` is
 # publishable -- and keeps `dist` (whose `members = ["cargo:."]` spans the whole
 # cargo workspace) from pulling this crate into the release matrix, where it
 # would fail for want of a `repository`/`description`/`homepage`.
@@ -19,7 +19,7 @@ rust-version = "1.89"
 # megabytes of binary. Pinned exactly: 0.2.0 is the version this GUI was
 # written against, and the API is not yet stable across releases.
 cpui = { version = "=0.2.0", features = ["jpeg"] }
-gitwho = { path = ".." }
+kova = { path = ".." }
 # syntect is the file preview's highlighter, and two-face is its syntax
 # set: syntect's own dump holds 75 languages (no TOML, no TypeScript,
 # no Swift, no Kotlin, no Dockerfile), two-face's holds 228. Both use

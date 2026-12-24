@@ -1,6 +1,6 @@
 //! The app's visual identity: the macOS-light tokens of the prototype.
 //!
-//! `docs/gitwho原型.html` is the single source of truth for the interface's
+//! `docs/kova原型.html` is the single source of truth for the interface's
 //! look, and this module is its token table in Rust: the greys of its
 //! surfaces, its three text strengths, and its four semantic colours. When
 //! the prototype changes, this changes with it -- not a panel deciding its

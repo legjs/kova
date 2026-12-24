@@ -651,7 +651,7 @@ fn about_page(ui: &mut Ui<'_>, dialog: &mut SettingsDialog) {
         "kova",
         crate::i18n::t("多账号 git 身份与凭据管理（本地 GitLab / GitHub）"),
         |ui| {
-            ui.text(format!("v{}", gitwho::VERSION)).muted().text_sm();
+            ui.text(format!("v{}", kova::VERSION)).muted().text_sm();
         },
     );
     row(

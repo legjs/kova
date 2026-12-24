@@ -1,5 +1,5 @@
-use gitwho::config::Config;
-use gitwho::resolve::{resolve_url, Reason};
+use kova::config::Config;
+use kova::resolve::{resolve_url, Reason};
 
 /// Mirrors the real shape: two accounts on the same host, distinguished only
 /// by org (R3).

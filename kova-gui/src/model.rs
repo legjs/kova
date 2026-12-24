@@ -29,10 +29,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use gitwho::config::Config;
-use gitwho::doctor::{self, GitWiring, Level, Store};
-use gitwho::resolve::{resolve_repo, Reason};
-use gitwho::sources::{ProcessRunner, Runner};
+use kova::config::Config;
+use kova::doctor::{self, GitWiring, Level, Store};
+use kova::resolve::{resolve_repo, Reason};
+use kova::sources::{ProcessRunner, Runner};
 use toml_edit::Item;
 
 use crate::config_edit::{load_document, parse_document, save_document, update_account_fields};
@@ -52,7 +52,7 @@ const UNSAVED_CHANGES_RELOAD: &str = "unsaved changes: save or discard them befo
 ///
 /// `matches` and `paths` are `Option<Vec<String>>` rather than `Vec<String>`
 /// because the two states mean different things and the difference is not
-/// recoverable from the parsed config: `gitwho::config::Account` declares both
+/// recoverable from the parsed config: `kova::config::Account` declares both
 /// with `#[serde(default)]`, so a key that was never written and a key written
 /// as `[]` both arrive as an empty `Vec`.
 ///
@@ -532,7 +532,7 @@ fn baseline_declares(baseline: &str, name: &str) -> bool {
 /// differ: `Account` declares them `#[serde(default)]`, so a key that was
 /// never written arrives as an empty `Vec` exactly like `match = []` does.
 fn row_from_account(
-    account: &gitwho::config::Account,
+    account: &kova::config::Account,
     table: Option<&toml_edit::Table>,
 ) -> AccountRow {
     let has_match = table.is_some_and(|table| table.contains_key("match"));
@@ -688,7 +688,7 @@ pub struct PatternError {
 /// `match` patterns are matched against `host/path` of a remote URL, so every
 /// spelling the library derives from a pattern must parse -- the library
 /// matches against the *forms* of the pattern, not the pattern itself (see
-/// `gitwho::resolve::url_forms`).
+/// `kova::resolve::url_forms`).
 ///
 /// `paths` are directory prefixes, not globs: the library compares them as
 /// path prefixes, so a glob character in one is not an error but a literal.
@@ -709,7 +709,7 @@ pub fn check_patterns(row: &AccountRow) -> Vec<PatternError> {
 /// whose derived forms do not would still fail at resolve time.
 fn pattern_error(field: &'static str, pattern: &str) -> Option<PatternError> {
     let mut reason = None;
-    for form in std::iter::once(pattern.to_string()).chain(gitwho::resolve::url_forms(pattern)) {
+    for form in std::iter::once(pattern.to_string()).chain(kova::resolve::url_forms(pattern)) {
         if let Err(error) = globset::Glob::new(&form) {
             reason = Some(error.to_string());
             break;
@@ -813,7 +813,7 @@ pub fn resolve_dir(config: &Config, dir: &Path) -> ResolveOutcome {
 /// account -- `Unmatched` and `Default` -- say different things about it, but
 /// the difference is the *basis*, not the outcome: both are refused by the
 /// credential helper, because neither named an account (see
-/// `gitwho::resolve::Reason::identifies_an_account`), and what differs is
+/// `kova::resolve::Reason::identifies_an_account`), and what differs is
 /// what was looked at. `Unmatched` looked at a remote and found nobody
 /// claiming it -- which is also what a forgotten pattern looks like.
 /// `Default` looked at everything and found nothing: no remote, no path
@@ -843,7 +843,7 @@ pub fn resolve_status_label(outcome: &ResolveOutcome) -> (&'static str, &'static
 /// The library's own type is used rather than a copy: the panel's decisions
 /// are the library's answers, formatted for a screen, and a second shape
 /// would be a second thing to keep in step (R8).
-pub type RepoRow = gitwho::repos::Repo;
+pub type RepoRow = kova::repos::Repo;
 
 /// One account's repositories, as the panel holds them.
 #[derive(Debug, Clone)]
@@ -874,7 +874,7 @@ pub struct ReposState {
 /// The repositories of every account in the config.
 ///
 /// The listing is done with the library's own function, so the panel and
-/// `gitwho repos` answer the same question the same way. The runner is a
+/// `kova repos` answer the same question the same way. The runner is a
 /// parameter so a test can answer without a network (R8).
 pub fn list_repos(config: &Config, runner: &dyn Runner) -> ReposState {
     list_repos_with_local(config, runner, &[])
@@ -939,7 +939,7 @@ pub fn parse_gitlab_projects(body: &str, account: &str) -> Result<Vec<RepoRow>, 
 /// `glab` here): the HTTP credential saved in the keychain is the
 /// Personal Access Token (or the account password on some servers).
 pub fn list_gitlab_group(
-    account: &gitwho::config::Account,
+    account: &kova::config::Account,
     runner: &dyn Runner,
 ) -> Result<RepoGroup, String> {
     let mut session = crate::remote_auth::GitlabSession::open(
@@ -991,24 +991,24 @@ pub fn list_gitlab_group(
 pub fn list_repos_with_local(
     config: &Config,
     runner: &dyn Runner,
-    local: &[gitwho::local::LocalRepo],
+    local: &[kova::local::LocalRepo],
 ) -> ReposState {
     let mut state = ReposState::default();
 
     for account in &config.accounts {
-        if account.provider == gitwho::provider::Provider::Gitlab {
+        if account.provider == kova::provider::Provider::Gitlab {
             match list_gitlab_group(account, runner) {
                 Ok(mut group) => {
-                    gitwho::repos::mark_repos(&mut group.repos, local);
+                    kova::repos::mark_repos(&mut group.repos, local);
                     state.groups.push(group);
                 }
                 Err(error) => state.failures.push((account.name.clone(), error)),
             }
             continue;
         }
-        match gitwho::repos::list(account, runner) {
+        match kova::repos::list(account, runner) {
             Ok(mut listed) => {
-                gitwho::repos::mark_local(&mut listed, local);
+                kova::repos::mark_local(&mut listed, local);
                 state.groups.push(RepoGroup {
                     account: listed.account,
                     provider: listed.provider.name().to_string(),
@@ -1029,8 +1029,8 @@ pub fn list_repos_with_local(
 ///
 /// The scan is the library's, so the panel and the command cannot disagree
 /// about what counts as a local repository.
-pub fn scan_local(config: &Config) -> Vec<gitwho::local::LocalRepo> {
-    let mut roots = gitwho::local::roots_for(config);
+pub fn scan_local(config: &Config) -> Vec<kova::local::LocalRepo> {
+    let mut roots = kova::local::roots_for(config);
     // Common workspace folders are scanned too: a clone made in
     // ~/workspace (or ~/Projects, ~/src …) is a local clone even when no
     // account lists that directory in `paths`.
@@ -1043,10 +1043,10 @@ pub fn scan_local(config: &Config) -> Vec<gitwho::local::LocalRepo> {
             }
         }
     }
-    gitwho::local::scan(
+    kova::local::scan(
         &roots,
-        &gitwho::local::Limits::default(),
-        &gitwho::local::GitRemotes,
+        &kova::local::Limits::default(),
+        &kova::local::GitRemotes,
     )
 }
 
@@ -1055,7 +1055,7 @@ pub fn list_repos_for(
     config: &Config,
     name: &str,
     runner: &dyn Runner,
-    local: &[gitwho::local::LocalRepo],
+    local: &[kova::local::LocalRepo],
 ) -> Result<RepoGroup, String> {
     let account = config.account(name).ok_or_else(|| {
         crate::i18n::fill(
@@ -1064,14 +1064,14 @@ pub fn list_repos_for(
         )
     })?;
 
-    if account.provider == gitwho::provider::Provider::Gitlab {
+    if account.provider == kova::provider::Provider::Gitlab {
         let mut group = list_gitlab_group(account, runner)?;
-        gitwho::repos::mark_repos(&mut group.repos, local);
+        kova::repos::mark_repos(&mut group.repos, local);
         return Ok(group);
     }
-    gitwho::repos::list(account, runner)
+    kova::repos::list(account, runner)
         .map(|mut listed| {
-            gitwho::repos::mark_local(&mut listed, local);
+            kova::repos::mark_local(&mut listed, local);
             RepoGroup {
                 account: listed.account,
                 provider: listed.provider.name().to_string(),
@@ -1159,7 +1159,7 @@ pub fn run_doctor(repo_dir: Option<&Path>) -> DoctorState {
 /// The check, against a given config file.
 ///
 /// The config path is an argument so the check can be pointed at a fixture
-/// instead of at the machine's own `~/.config/gitwho/accounts.toml`. A test
+/// instead of at the machine's own `~/.config/kova/accounts.toml`. A test
 /// that read the real file would be testing the user's account file, and
 /// would be measuring whatever that file happens to say today.
 ///
@@ -1177,7 +1177,7 @@ pub fn run_doctor_at(config_file: &Path, repo_dir: Option<&Path>) -> DoctorState
 /// the CLI's `doctor_report` reads it. The alternative -- no directory at all
 /// -- left the repo-identity check permanently inert: with no remotes and no
 /// identity read, `check_repo_identity` returned early every time, so the
-/// panel's report was quietly weaker than `gitwho doctor` in a shell, with
+/// panel's report was quietly weaker than `kova doctor` in a shell, with
 /// nothing on screen saying so (R8).
 fn repo_dir_or_cwd(repo_dir: Option<&Path>, cwd: Option<&Path>) -> Option<PathBuf> {
     repo_dir
@@ -1199,18 +1199,18 @@ fn run_doctor_in(repo_dir: Option<&Path>, config_file: &Path) -> DoctorState {
         .collect();
 
     let wiring = GitWiring {
-        credential_helpers: gitwho::git::credential_helpers(),
-        github_helper: gitwho::git::credential_helper_for("https://github.com"),
-        use_http_path: gitwho::git::use_http_path_for_github(),
+        credential_helpers: kova::git::credential_helpers(),
+        github_helper: kova::git::credential_helper_for("https://github.com"),
+        use_http_path: kova::git::use_http_path_for_github(),
         // Where the panel was asked to look decides which repository it can say
         // anything about.
         remotes: repo_dir
             .as_ref()
-            .map(|dir| gitwho::git::remotes(dir))
+            .map(|dir| kova::git::remotes(dir))
             .unwrap_or_default(),
         identity_pinned: repo_dir
             .as_ref()
-            .is_some_and(|dir| gitwho::git::identity_pinned(dir)),
+            .is_some_and(|dir| kova::git::identity_pinned(dir)),
     };
 
     let store = Store {
@@ -1285,18 +1285,18 @@ pub fn level_label(level: Level) -> &'static str {
 /// first.
 pub const LEVELS: [Level; 3] = [Level::Problem, Level::Warn, Level::Ok];
 
-/// The config path, honouring `GITWHO_CONFIG` exactly as the CLI does.
+/// The config path, honouring `KOVA_CONFIG` exactly as the CLI does.
 fn config_path() -> Result<PathBuf, String> {
-    if let Some(path) = std::env::var_os("GITWHO_CONFIG") {
+    if let Some(path) = std::env::var_os("KOVA_CONFIG") {
         return Ok(PathBuf::from(path));
     }
-    let dir = gitwho::paths::config_dir(&gitwho::paths::from_process, gitwho::paths::Layout::HOST)
+    let dir = kova::paths::config_dir(&kova::paths::from_process, kova::paths::Layout::HOST)
         .map_err(|error| error.to_string())?;
     Ok(dir.join("accounts.toml"))
 }
 
-/// A runner that will not re-enter gitwho through its own shims. The shim
-/// directory sits at the front of `PATH` and its `gh` runs `gitwho exec`, so
+/// A runner that will not re-enter kova through its own shims. The shim
+/// directory sits at the front of `PATH` and its `gh` runs `kova exec`, so
 /// resolving `gh` normally from inside the GUI would loop on a configured
 /// machine.
 fn runner() -> ProcessRunner {
@@ -1309,7 +1309,7 @@ fn runner() -> ProcessRunner {
 fn shim_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|home| PathBuf::from(home).join(".local/share/gitwho/shims"))
+        .map(|home| PathBuf::from(home).join(".local/share/kova/shims"))
 }
 
 /// Fetches the avatar of a GitHub login, as a decoded bitmap.
@@ -1343,7 +1343,7 @@ mod tests {
 
     use std::collections::HashMap;
 
-    use gitwho::sources::{Captured, MapRunner};
+    use kova::sources::{Captured, MapRunner};
 
     // ------------------------------------------------------------------
     // Repos
@@ -2807,8 +2807,8 @@ match = ["example.com/acme/**"]
 
     fn healthy_wiring() -> GitWiring {
         GitWiring {
-            credential_helpers: vec!["gitwho credential".to_string()],
-            github_helper: Some("gitwho credential".to_string()),
+            credential_helpers: vec!["kova credential".to_string()],
+            github_helper: Some("kova credential".to_string()),
             use_http_path: Some(true),
             ..GitWiring::default()
         }
@@ -2915,7 +2915,7 @@ match = ["example.com/acme/**"]
 
     /// A missing or broken config must surface as a problem finding through the
     /// public [`run_doctor`], not a blank panel that looks like a clean bill of
-    /// health (R8). Pointing `GITWHO_CONFIG` at invalid TOML makes the load
+    /// health (R8). Pointing `KOVA_CONFIG` at invalid TOML makes the load
     /// fail before any token is read, so no external program is spawned.
     ///
     /// `std::env::set_var` is unsafe in Rust 2024; this crate is edition
@@ -2930,8 +2930,8 @@ match = ["example.com/acme/**"]
         impl Drop for EnvGuard {
             fn drop(&mut self) {
                 match self.previous.take() {
-                    Some(value) => std::env::set_var("GITWHO_CONFIG", value),
-                    None => std::env::remove_var("GITWHO_CONFIG"),
+                    Some(value) => std::env::set_var("KOVA_CONFIG", value),
+                    None => std::env::remove_var("KOVA_CONFIG"),
                 }
             }
         }
@@ -2941,9 +2941,9 @@ match = ["example.com/acme/**"]
         std::fs::write(&broken, b"this is not = = valid toml").unwrap();
 
         let _guard = EnvGuard {
-            previous: std::env::var_os("GITWHO_CONFIG"),
+            previous: std::env::var_os("KOVA_CONFIG"),
         };
-        std::env::set_var("GITWHO_CONFIG", &broken);
+        std::env::set_var("KOVA_CONFIG", &broken);
 
         let state = run_doctor(None);
 
@@ -2959,7 +2959,7 @@ match = ["example.com/acme/**"]
     /// The env-var route is process-global, so a second test using it would
     /// race with the first for the variable. The path route touches nothing
     /// outside the test's own temporary directory, so the machine's own
-    /// `~/.config/gitwho/accounts.toml` is never read.
+    /// `~/.config/kova/accounts.toml` is never read.
     #[test]
     fn run_doctor_at_reports_a_config_it_cannot_load() {
         let dir = tempfile::tempdir().expect("a temp dir");
@@ -2976,7 +2976,7 @@ match = ["example.com/acme/**"]
 
     /// The injected path is the one that is read -- not the machine's own.
     ///
-    /// A test that read the real `~/.config/gitwho/accounts.toml` would be
+    /// A test that read the real `~/.config/kova/accounts.toml` would be
     /// measuring whatever the user's own file happens to say today, and would
     /// pass or fail with the user's account file rather than with the code.
     #[test]
@@ -3003,7 +3003,7 @@ match = ["example.com/acme/**"]
     ///
     /// The old code read no remotes and no identity when no directory was
     /// given, so `check_repo_identity` returned early every time and the
-    /// panel's report was quietly weaker than `gitwho doctor` in a shell --
+    /// panel's report was quietly weaker than `kova doctor` in a shell --
     /// with nothing on screen saying so (R8).
     #[test]
     fn no_directory_given_means_the_working_directory() {

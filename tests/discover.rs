@@ -7,8 +7,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use gitwho::discover::{gh_logins, render, scan, Limits, Logins, Org, Remotes, Scan};
-use gitwho::sources::{Captured, MapRunner};
+use kova::discover::{gh_logins, render, scan, Limits, Logins, Org, Remotes, Scan};
+use kova::sources::{Captured, MapRunner};
 
 /// Answers from a fixed map of directory to origin URL. A directory with no
 /// entry is a repository with no remote, which is a case in its own right.
@@ -64,11 +64,11 @@ impl Tree {
         self
     }
 
-    fn scan(&self) -> gitwho::discover::Scan {
+    fn scan(&self) -> kova::discover::Scan {
         self.scan_with(&Limits::default())
     }
 
-    fn scan_with(&self, limits: &Limits) -> gitwho::discover::Scan {
+    fn scan_with(&self, limits: &Limits) -> kova::discover::Scan {
         let remotes = FakeRemotes {
             urls: self.urls.clone(),
         };
@@ -284,7 +284,7 @@ fn the_proposal_parses_once_the_placeholders_are_filled_in() {
         .replace("gitName = \"REPLACE-ME\"", "gitName = \"A Person\"")
         .replace("email = \"REPLACE-ME\"", "email = \"someone@example.com\"");
 
-    let config = gitwho::config::Config::parse(&filled)
+    let config = kova::config::Config::parse(&filled)
         .unwrap_or_else(|e| panic!("proposal did not parse: {e}\n---\n{filled}"));
 
     assert_eq!(config.accounts.len(), 2);
@@ -509,9 +509,9 @@ fn scan_of(host: &str, org: &str, repos: usize) -> Scan {
 #[test]
 fn a_proposed_account_parses_once_its_placeholders_are_filled() {
     let scan = scan_of("github.com", "acme-corp", 3);
-    let text = gitwho::discover::render(&scan, &[], &Default::default(), &[])
+    let text = kova::discover::render(&scan, &[], &Default::default(), &[])
         .replace("REPLACE-ME", "acme-corp");
-    let config = gitwho::config::Config::parse(&text).unwrap();
+    let config = kova::config::Config::parse(&text).unwrap();
     assert_eq!(config.accounts[0].login, "acme-corp");
 }
 
@@ -519,7 +519,7 @@ fn a_proposed_account_parses_once_its_placeholders_are_filled() {
 fn a_gitea_org_is_proposed_with_a_url_and_the_tea_logins_for_it() {
     let scan = scan_of("git.example.net", "acme", 3);
     let tea = vec![("https://git.example.net".to_string(), "you".to_string())];
-    let text = gitwho::discover::render(&scan, &[], &Default::default(), &tea);
+    let text = kova::discover::render(&scan, &[], &Default::default(), &tea);
     assert!(text.contains("provider = \"gitea\""), "{text}");
     assert!(text.contains("url = \"https://git.example.net\""), "{text}");
     assert!(text.contains("tea holds: you"), "{text}");
@@ -530,7 +530,7 @@ fn a_gitea_org_is_proposed_with_a_url_and_the_tea_logins_for_it() {
 #[test]
 fn an_unsupported_provider_is_proposed_commented_out() {
     let scan = scan_of("gitlab.com", "acme", 3);
-    let text = gitwho::discover::render(&scan, &[], &Default::default(), &[]);
+    let text = kova::discover::render(&scan, &[], &Default::default(), &[]);
     assert!(
         text.contains("# kova does not support gitlab.com"),
         "{text}"
@@ -559,7 +559,7 @@ fn a_tea_login_is_offered_by_host_and_its_url_proposed() {
         "https://Git.Example.net/forgejo/".to_string(),
         "you".to_string(),
     )];
-    let text = gitwho::discover::render(&scan, &[], &Default::default(), &tea);
+    let text = kova::discover::render(&scan, &[], &Default::default(), &tea);
     assert!(text.contains("tea holds: you"), "{text}");
     assert!(
         text.contains("url = \"https://Git.Example.net/forgejo\""),
@@ -567,7 +567,7 @@ fn a_tea_login_is_offered_by_host_and_its_url_proposed() {
     );
 }
 
-/// tea cannot be told which of two logins on one server to use, and gitwho
+/// tea cannot be told which of two logins on one server to use, and kova
 /// refuses rather than guess; the proposal should say so up front.
 #[test]
 fn two_tea_logins_on_one_host_are_flagged_as_unsupported() {
@@ -579,7 +579,7 @@ fn two_tea_logins_on_one_host_are_flagged_as_unsupported() {
             "bob".to_string(),
         ),
     ];
-    let text = gitwho::discover::render(&scan, &[], &Default::default(), &tea);
+    let text = kova::discover::render(&scan, &[], &Default::default(), &tea);
     assert!(text.contains("alice") && text.contains("bob"), "{text}");
     assert!(text.contains("one tea login per server"), "{text}");
 }

@@ -1,4 +1,4 @@
-use gitwho::config::Config;
+use kova::config::Config;
 
 /// The example file is the first thing anyone copies, and `deny_unknown_fields`
 /// means one renamed field turns it into a parse error on someone's first run.
@@ -21,7 +21,7 @@ fn the_shipped_example_config_parses() {
 
     // It carries no values, only logins -- the property that lets it be
     // committed (R10).
-    use gitwho::provider::Provider;
+    use kova::provider::Provider;
     assert!(config
         .accounts
         .iter()
@@ -169,10 +169,7 @@ fn a_forgejo_account_parses_as_gitea() {
         "{HEAD}provider = \"forgejo\"\nlogin = \"a\"\nurl = \"https://git.example.net\"\n"
     ))
     .unwrap();
-    assert_eq!(
-        config.accounts[0].provider,
-        gitwho::provider::Provider::Gitea
-    );
+    assert_eq!(config.accounts[0].provider, kova::provider::Provider::Gitea);
     assert_eq!(
         config.accounts[0].url.as_deref(),
         Some("https://git.example.net")
@@ -212,9 +209,8 @@ fn a_removed_field_points_at_the_upgrade_instructions() {
         "{HEAD}provider = \"github\"\nlogin = \"a\"\ngitCredential = \"GH_TOKEN\"\n"
     ));
     assert!(
-        message.contains(
-            "https://github.com/DanielCarmingham/gitwho/blob/main/docs/INSTALL.md#upgrading-from-02"
-        ),
+        message
+            .contains("https://github.com/legjs/kova/blob/main/docs/INSTALL.md#upgrading-from-02"),
         "{message}"
     );
 }
@@ -225,7 +221,7 @@ fn a_leftover_secret_backend_says_to_remove_the_keychain_entries_too() {
         "[defaults]\naccount = \"A\"\nsecretBackend = \"keychain\"\n\n[[accounts]]\nname = \"A\"\nprovider = \"github\"\nlogin = \"a\"\nemail = \"a@example.com\"\n",
     );
     assert!(
-        message.contains("keychain") && message.contains("service `gitwho`"),
+        message.contains("keychain") && message.contains("remove any keychain entries"),
         "{message}"
     );
 }

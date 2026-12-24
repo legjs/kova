@@ -1,12 +1,12 @@
 [workspace]
-members = ["", "gitwho-gui"]
+members = ["", "kova-gui"]
 resolver = "2"
 
 [package]
-name = "gitwho"
+name = "kova"
 version = "0.5.0-beta.12"
 edition = "2021"
-description = "Kova: multi-account git identity and credential manager with a macOS desktop GUI (based on gitwho)"
+description = "Kova: multi-account git identity and credential manager with a macOS desktop GUI"
 license = "MIT"
 repository = "https://github.com/legjs/kova"
 # A Homebrew formula without a homepage fails `brew audit`.
@@ -41,7 +41,7 @@ pkg-fmt = "txz"
 bin-dir = "{ name }-{ target }/{ bin }{ binary-ext }"
 
 [lib]
-name = "gitwho"
+name = "kova"
 path = "src/lib.rs"
 
 [[bin]]
@@ -53,12 +53,6 @@ path = "src/main.rs"
 [[bin]]
 name = "kv"
 path = "src/kv_compat.rs"
-
-# Kept as a compatibility alias for existing scripts and generated configs;
-# new installs and all generated wiring use `kova`.
-[[bin]]
-name = "gitwho"
-path = "src/gitwho_compat.rs"
 
 # `dist` builds release artifacts with `--profile dist`, so this must exist or
 # every build job fails with "profile `dist` is not defined". Nothing local

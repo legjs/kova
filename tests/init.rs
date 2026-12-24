@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use gitwho::init::{self, Applied, Snippet};
+use kova::init::{self, Applied, Snippet};
 
 mod common;
 use common::FakeTools;
@@ -11,7 +11,7 @@ fn home() -> &'static Path {
 
 fn includes() -> Snippet {
     Snippet::gitconfig_include(
-        Path::new("/home/someone/.config/gitwho/git/includes.gitconfig"),
+        Path::new("/home/someone/.config/kova/git/includes.gitconfig"),
         home(),
     )
 }
@@ -24,7 +24,7 @@ fn the_gitconfig_snippet_is_an_include_naming_the_generated_file() {
     assert!(
         snippet
             .text
-            .contains("path = ~/.config/gitwho/git/includes.gitconfig"),
+            .contains("path = ~/.config/kova/git/includes.gitconfig"),
         "git expands a leading ~ in include.path, so no username is needed; got: {}",
         snippet.text
     );
@@ -42,9 +42,9 @@ fn an_include_added_by_hand_counts_as_already_present() {
     let snippet = includes();
 
     for hand_written in [
-        "[include]\n    path = /home/someone/.config/gitwho/git/includes.gitconfig\n",
-        "[include]\n    path = ~/.config/gitwho/git/includes.gitconfig\n",
-        "[include]\n\tpath = \"~/.config/gitwho/git/includes.gitconfig\"\n",
+        "[include]\n    path = /home/someone/.config/kova/git/includes.gitconfig\n",
+        "[include]\n    path = ~/.config/kova/git/includes.gitconfig\n",
+        "[include]\n\tpath = \"~/.config/kova/git/includes.gitconfig\"\n",
     ] {
         assert!(
             snippet.is_present_in(hand_written),
@@ -63,7 +63,7 @@ fn an_unrelated_gitconfig_does_not_count_as_wired() {
 }
 
 /// A different store directory is a different install, not the same one. This
-/// is what makes `GITWHO_CONFIG`-based testing safe: a temp-dir run must not
+/// is what makes `KOVA_CONFIG`-based testing safe: a temp-dir run must not
 /// see the real machine's wiring as already done.
 #[test]
 fn a_different_store_directory_is_not_the_same_wiring() {
@@ -75,19 +75,17 @@ fn a_different_store_directory_is_not_the_same_wiring() {
 
 #[test]
 fn a_store_outside_home_is_included_by_its_full_path() {
-    let snippet = Snippet::gitconfig_include(Path::new("/opt/gitwho/includes.gitconfig"), home());
+    let snippet = Snippet::gitconfig_include(Path::new("/opt/kova/includes.gitconfig"), home());
 
     assert!(
-        snippet
-            .text
-            .contains("path = /opt/gitwho/includes.gitconfig"),
+        snippet.text.contains("path = /opt/kova/includes.gitconfig"),
         "got: {}",
         snippet.text
     );
 }
 
 fn default_shims() -> Snippet {
-    Snippet::path_export(Path::new("/home/someone/.local/share/gitwho/shims"), home())
+    Snippet::path_export(Path::new("/home/someone/.local/share/kova/shims"), home())
 }
 
 #[test]
@@ -97,7 +95,7 @@ fn the_path_snippet_prepends_the_shim_directory() {
     assert!(
         snippet
             .text
-            .contains("\"$HOME/.local/share/gitwho/shims:$PATH\""),
+            .contains("\"$HOME/.local/share/kova/shims:$PATH\""),
         "the shim dir must come first, or the real gh wins; got: {}",
         snippet.text
     );
@@ -112,7 +110,7 @@ fn the_path_snippet_prepends_the_shim_directory() {
 }
 
 /// A dotfiles repo shared across machines cannot carry `/Users/<name>`, so the
-/// line gitwho writes must not either.
+/// line kova writes must not either.
 #[test]
 fn the_path_snippet_does_not_spell_out_the_home_directory() {
     let snippet = default_shims();
@@ -125,17 +123,17 @@ fn the_path_snippet_does_not_spell_out_the_home_directory() {
 }
 
 /// The duplicate that prompted this: a line written by hand, or by an older
-/// gitwho, names the same directory through a different spelling of HOME.
+/// kova, names the same directory through a different spelling of HOME.
 #[test]
 fn a_path_line_naming_home_any_common_way_counts_as_already_present() {
     let snippet = default_shims();
 
     for line in [
-        "export PATH=\"/home/someone/.local/share/gitwho/shims:$PATH\"\n",
-        "export PATH=\"$HOME/.local/share/gitwho/shims:$PATH\"\n",
-        "export PATH=\"${HOME}/.local/share/gitwho/shims:$PATH\"\n",
-        "export PATH=~/.local/share/gitwho/shims:$PATH\n",
-        "path=($HOME/.local/share/gitwho/shims $path)\n",
+        "export PATH=\"/home/someone/.local/share/kova/shims:$PATH\"\n",
+        "export PATH=\"$HOME/.local/share/kova/shims:$PATH\"\n",
+        "export PATH=\"${HOME}/.local/share/kova/shims:$PATH\"\n",
+        "export PATH=~/.local/share/kova/shims:$PATH\n",
+        "path=($HOME/.local/share/kova/shims $path)\n",
     ] {
         assert!(
             snippet.is_present_in(line),
@@ -242,7 +240,7 @@ fn a_missing_file_is_reported_rather_than_created() {
     assert!(!rc.exists(), "ensure must not conjure a shell rc file");
 }
 
-// --- The `gitwho init` command, end to end -----------------------------------
+// --- The `kova init` command, end to end -----------------------------------
 //
 // A throwaway HOME, so these exercise the real decisions about where the
 // gitconfig and the shell rc file live -- which the pure functions above cannot
@@ -259,7 +257,7 @@ fn fresh_home() -> tempfile::TempDir {
     home
 }
 
-fn gitwho(home: &Path, args: &[&str], path: &str) -> std::process::Output {
+fn kova(home: &Path, args: &[&str], path: &str) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_kova"))
         .args(args)
         .env("HOME", home)
@@ -267,8 +265,8 @@ fn gitwho(home: &Path, args: &[&str], path: &str) -> std::process::Output {
         .env("PATH", path)
         // Not inherited: a developer machine has these set, and a test that
         // silently used the real store would be both wrong and dangerous.
-        .env_remove("GITWHO_CONFIG")
-        .env_remove("GITWHO_GIT_DIR")
+        .env_remove("KOVA_CONFIG")
+        .env_remove("KOVA_GIT_DIR")
         // Either one points git's global config away from the fake HOME, and
         // `init` asks git whether that config already includes the rules.
         .env_remove("GIT_CONFIG_GLOBAL")
@@ -285,7 +283,7 @@ fn stdout(out: &std::process::Output) -> String {
 fn a_dry_run_on_a_virgin_machine_writes_nothing() {
     let home = fresh_home();
 
-    let out = gitwho(
+    let out = kova(
         home.path(),
         &["init"],
         &std::env::var("PATH").unwrap_or_default(),
@@ -295,7 +293,7 @@ fn a_dry_run_on_a_virgin_machine_writes_nothing() {
     assert!(out.status.success(), "a dry run is not a failure: {text}");
     assert!(text.contains("would create"), "got:\n{text}");
     assert!(
-        !home.path().join(".config/gitwho/accounts.toml").exists(),
+        !home.path().join(".config/kova/accounts.toml").exists(),
         "a dry run must not create the config"
     );
     assert_eq!(
@@ -312,7 +310,7 @@ fn a_dry_run_on_a_virgin_machine_writes_nothing() {
 fn the_first_write_scaffolds_the_config_and_stops() {
     let home = fresh_home();
 
-    let out = gitwho(
+    let out = kova(
         home.path(),
         &["init", "--write"],
         &std::env::var("PATH").unwrap_or_default(),
@@ -324,10 +322,10 @@ fn the_first_write_scaffolds_the_config_and_stops() {
         "an unfinished setup must exit non-zero; got:\n{text}"
     );
 
-    let config = home.path().join(".config/gitwho/accounts.toml");
+    let config = home.path().join(".config/kova/accounts.toml");
     assert!(config.exists(), "the config should have been scaffolded");
     assert!(
-        !home.path().join(".config/gitwho/git").exists(),
+        !home.path().join(".config/kova/git").exists(),
         "no rules should be generated from a template of placeholders"
     );
     assert!(
@@ -347,7 +345,7 @@ fn the_scaffolded_store_and_config_are_owner_only() {
     use std::os::unix::fs::PermissionsExt;
 
     let home = fresh_home();
-    gitwho(
+    kova(
         home.path(),
         &["init", "--write"],
         &std::env::var("PATH").unwrap_or_default(),
@@ -355,26 +353,23 @@ fn the_scaffolded_store_and_config_are_owner_only() {
 
     let mode = |p: std::path::PathBuf| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
 
-    assert_eq!(mode(home.path().join(".config/gitwho")), 0o700);
-    assert_eq!(
-        mode(home.path().join(".config/gitwho/accounts.toml")),
-        0o600
-    );
+    assert_eq!(mode(home.path().join(".config/kova")), 0o700);
+    assert_eq!(mode(home.path().join(".config/kova/accounts.toml")), 0o600);
 }
 
 /// What the scaffold hands you must be usable as-is. If the shipped template
-/// did not parse, the second `init` would fail on a file gitwho itself wrote.
+/// did not parse, the second `init` would fail on a file kova itself wrote.
 #[test]
-fn the_scaffolded_config_is_one_gitwho_can_read_back() {
+fn the_scaffolded_config_is_one_kova_can_read_back() {
     let home = fresh_home();
-    gitwho(
+    kova(
         home.path(),
         &["init", "--write"],
         &std::env::var("PATH").unwrap_or_default(),
     );
 
-    let text = std::fs::read_to_string(home.path().join(".config/gitwho/accounts.toml")).unwrap();
-    gitwho::config::Config::parse(&text).expect("the scaffolded config must parse");
+    let text = std::fs::read_to_string(home.path().join(".config/kova/accounts.toml")).unwrap();
+    kova::config::Config::parse(&text).expect("the scaffolded config must parse");
 }
 
 /// The whole promise of `init`: run it again after adding an account and it
@@ -384,10 +379,10 @@ fn the_scaffolded_config_is_one_gitwho_can_read_back() {
 fn a_completed_setup_re_runs_without_duplicating_anything() {
     let home = fresh_home();
     let path = std::env::var("PATH").unwrap_or_default();
-    gitwho(home.path(), &["init", "--write"], &path);
+    kova(home.path(), &["init", "--write"], &path);
     let fakes = complete_setup(home.path());
 
-    let first = gitwho(home.path(), &["init", "--write"], &fakes.path());
+    let first = kova(home.path(), &["init", "--write"], &fakes.path());
     assert!(
         first.status.success(),
         "a completed setup should pass doctor; got:\n{}",
@@ -403,7 +398,7 @@ fn a_completed_setup_re_runs_without_duplicating_anything() {
     );
     assert!(zshrc.contains("# existing content"));
 
-    let second = gitwho(home.path(), &["init", "--write"], &fakes.path());
+    let second = kova(home.path(), &["init", "--write"], &fakes.path());
     let text = stdout(&second);
 
     assert!(
@@ -425,16 +420,16 @@ fn a_completed_setup_re_runs_without_duplicating_anything() {
 #[test]
 fn a_shim_path_line_already_written_with_home_is_not_added_again() {
     let home = fresh_home();
-    let zshrc = "export PATH=\"$HOME/.local/share/gitwho/shims:$PATH\"\n";
+    let zshrc = "export PATH=\"$HOME/.local/share/kova/shims:$PATH\"\n";
     std::fs::write(home.path().join(".zshrc"), zshrc).unwrap();
-    gitwho(
+    kova(
         home.path(),
         &["init", "--write"],
         &std::env::var("PATH").unwrap_or_default(),
     );
     let fakes = complete_setup(home.path());
 
-    let out = gitwho(home.path(), &["init", "--write"], &fakes.path());
+    let out = kova(home.path(), &["init", "--write"], &fakes.path());
 
     assert_eq!(
         std::fs::read_to_string(home.path().join(".zshrc")).unwrap(),
@@ -454,17 +449,17 @@ fn an_include_reached_through_another_included_file_is_not_added_again() {
     std::fs::write(home.path().join(".gitconfig"), gitconfig).unwrap();
     std::fs::write(
         home.path().join(".gitconfig-common"),
-        "[include]\n    path = ~/.config/gitwho/git/includes.gitconfig\n",
+        "[include]\n    path = ~/.config/kova/git/includes.gitconfig\n",
     )
     .unwrap();
-    gitwho(
+    kova(
         home.path(),
         &["init", "--write"],
         &std::env::var("PATH").unwrap_or_default(),
     );
     let fakes = complete_setup(home.path());
 
-    let out = gitwho(home.path(), &["init", "--write"], &fakes.path());
+    let out = kova(home.path(), &["init", "--write"], &fakes.path());
     let text = stdout(&out);
 
     assert_eq!(
@@ -483,7 +478,7 @@ fn an_include_reached_through_another_included_file_is_not_added_again() {
 /// `doctor` fails, correctly.
 fn complete_setup(home: &Path) -> FakeTools {
     std::fs::write(
-        home.join(".config/gitwho/accounts.toml"),
+        home.join(".config/kova/accounts.toml"),
         r#"
 [defaults]
 account = "Personal"
@@ -505,25 +500,25 @@ match = ["github.com/someone/**"]
 }
 
 /// The dist shell installer writes its receipt to
-/// `${XDG_CONFIG_HOME:-~/.config}/gitwho/` -- gitwho's own store directory --
-/// with a plain `mkdir -p`, so a `022` umask leaves it `0755` before gitwho has
+/// `${XDG_CONFIG_HOME:-~/.config}/kova/` -- kova's own store directory --
+/// with a plain `mkdir -p`, so a `022` umask leaves it `0755` before kova has
 /// ever run. Found by running the real installer in a Linux container: the
 /// documented install, followed by `init`, failed `doctor` on permissions
-/// gitwho never set.
+/// kova never set.
 #[cfg(unix)]
 #[test]
 fn init_tightens_a_store_directory_someone_else_created() {
     use std::os::unix::fs::PermissionsExt;
 
     let home = fresh_home();
-    let store = home.path().join(".config/gitwho");
+    let store = home.path().join(".config/kova");
 
     // Exactly what the installer leaves behind.
     std::fs::create_dir_all(&store).unwrap();
     std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::write(store.join("gitwho-receipt.json"), "{}").unwrap();
+    std::fs::write(store.join("kova-receipt.json"), "{}").unwrap();
 
-    let out = gitwho(
+    let out = kova(
         home.path(),
         &["init", "--write"],
         &std::env::var("PATH").unwrap_or_default(),
@@ -540,9 +535,9 @@ fn init_tightens_a_store_directory_someone_else_created() {
         "and should have said so rather than fixing it silently; got:\n{text}"
     );
 
-    // The receipt is not ours, and removing it would break `gitwho-update`.
+    // The receipt is not ours, and removing it would break `kova-update`.
     assert!(
-        store.join("gitwho-receipt.json").exists(),
+        store.join("kova-receipt.json").exists(),
         "init must not delete the installer's receipt"
     );
 }
@@ -554,11 +549,11 @@ fn a_dry_run_does_not_tighten_anything() {
     use std::os::unix::fs::PermissionsExt;
 
     let home = fresh_home();
-    let store = home.path().join(".config/gitwho");
+    let store = home.path().join(".config/kova");
     std::fs::create_dir_all(&store).unwrap();
     std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    let out = gitwho(
+    let out = kova(
         home.path(),
         &["init"],
         &std::env::var("PATH").unwrap_or_default(),

@@ -1,4 +1,4 @@
-use gitwho::provider::{always_cleared, Provider, Value};
+use kova::provider::{always_cleared, Provider, Value};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -73,7 +73,7 @@ fn the_cli_that_holds_each_providers_token() {
     );
 }
 
-/// Fallbacks are read by tools but never set by gitwho: gh reads GITHUB_TOKEN
+/// Fallbacks are read by tools but never set by kova: gh reads GITHUB_TOKEN
 /// when GH_TOKEN is empty, so a stray one in the shell would answer for the
 /// wrong account unless it is cleared.
 #[test]

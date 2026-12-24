@@ -39,7 +39,7 @@ impl Finding {
     }
 }
 
-/// The parts of git's configuration that decide whether gitwho is reachable.
+/// The parts of git's configuration that decide whether kova is reachable.
 #[derive(Debug, Default)]
 pub struct GitWiring {
     /// The `credential.helper` values in effect globally, resets already
@@ -154,7 +154,7 @@ fn check_permissions(store: &Store, findings: &mut Vec<Finding>) {
 
     for (path, want, stake_en, stake_zh) in expected {
         let stake = crate::cli_i18n::t(stake_en, stake_zh);
-        // Symlinks are followed on purpose: the target is what gitwho
+        // Symlinks are followed on purpose: the target is what kova
         // actually reads. One pointing into a world-writable directory is a
         // residual gap this does not close.
         let meta = match std::fs::metadata(path) {
@@ -187,7 +187,7 @@ fn check_permissions(store: &Store, findings: &mut Vec<Finding>) {
             findings.push(Finding::new(
                 Level::Problem,
                 "permissions",
-                // With the remedy, because nothing in gitwho applies one:
+                // With the remedy, because nothing in kova applies one:
                 // `doctor` reports and `sync` writes gitconfig, and
                 // `accounts.toml` arrives by hand from the example. A finding
                 // naming only the stake is one an operator learns to read past.
@@ -347,12 +347,7 @@ fn check_tokens(config: &Config, runner: &dyn Runner, findings: &mut Vec<Finding
             // put there by the user's own http auth. Check that an entry
             // exists -- attributes only: the lookup never asks for the
             // value (-g/-w would print or prompt for the password).
-            let host = account
-                .url
-                .as_deref()
-                .map(|url| url.split_once("://").map_or(url, |(_, rest)| rest))
-                .and_then(|rest| rest.split('/').next())
-                .unwrap_or_default();
+            let host = account.host();
             let lookup = runner.run(
                 "security",
                 &[
@@ -424,16 +419,14 @@ fn check_ambient(env: &BTreeMap<String, String>, findings: &mut Vec<Finding>) {
     }
 }
 
-/// Whether a credential helper line points at this tool. The legacy
-/// `gitwho` name is accepted so an old install keeps passing doctor, while
-/// newly generated wiring uses `kova`.
+/// Whether a credential helper line points at this tool.
 fn mentions_helper(helper: &str) -> bool {
-    helper.contains("kova") || helper.contains("gitwho")
+    helper.contains("kova")
 }
 
 fn check_git_wiring(git: &GitWiring, findings: &mut Vec<Finding>) {
     // What github.com resolves to is the question that decides whether
-    // gitwho is reached at all, because a URL-scoped section wins outright.
+    // kova is reached at all, because a URL-scoped section wins outright.
     match &git.github_helper {
         Some(helper) if mentions_helper(helper) => {}
         Some(helper) => findings.push(Finding::new(

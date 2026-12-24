@@ -97,7 +97,7 @@ kova --version
 | `paths` | 可选：只对还没有 remote 的目录生效 |
 
 装了应用的话，也可以直接在应用里加账号（账号面板有内嵌的「登录 GitHub」和
-GitLab token 输入框），应用自己写 `~/.config/gitwho/accounts.toml`。
+GitLab token 输入框），应用自己写 `~/.config/kova/accounts.toml`。
 
 ## 5. 应用接线
 
@@ -105,11 +105,11 @@ GitLab token 输入框），应用自己写 `~/.config/gitwho/accounts.toml`。
 用命令行时：
 
 ```sh
-kova init --write     # 首次：创建 ~/.config/gitwho 并写入 include 行
+kova init --write     # 首次：创建 ~/.config/kova 并写入 include 行
 kova sync --write     # 之后：重新生成规则
 ```
 
-只会写 kova 自己的 `~/.config/gitwho/git/` 目录，绝不改写手写的 gitconfig。
+只会写 kova 自己的 `~/.config/kova/git/` 目录，绝不改写手写的 gitconfig。
 
 ## 6. 验证（必须做，并给出输出）
 
@@ -164,7 +164,7 @@ git config user.email       # 账号 A 的邮箱
 | `gh is not installed` | 用 GitHub 账号但没装 gh | `brew install gh && gh auth login` |
 | `whoami` 报 "no account claims this remote" | `match` 没覆盖这个 URL | 修正 `match`，再 `kova sync --write` |
 | `whoami` 报 "no basis" | 目录没有 remote 且 `paths` 没命中 | 加 `paths`，或改用 `kova exec --account <name>` |
-| `gh` 用的是错误账号 | 终端绕过了 shim（IDE 内置终端常见） | 用 `kova exec -- gh …`，或确认 `which gh` 指向 `~/.local/share/gitwho/shims/gh` |
+| `gh` 用的是错误账号 | 终端绕过了 shim（IDE 内置终端常见） | 用 `kova exec -- gh …`，或确认 `which gh` 指向 `~/.local/share/kova/shims/gh` |
 | 提交作者不对 | git 规则没应用 | `kova sync --write`，再复核 `git config user.email` |
 | 两个账号声明了同一 URL | 解析冲突（会拒绝而不是乱选） | 收窄其中一条 `match` |
 | `kova.app` 被 Gatekeeper 拦下 | ad-hoc 签名、未公证 | 右键 → 打开；不要用 `xattr -d` |

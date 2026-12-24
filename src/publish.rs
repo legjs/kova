@@ -1,4 +1,4 @@
-//! The decisions behind `gitwho publish`: which account creates the
+//! The decisions behind `kova publish`: which account creates the
 //! repository, whether the commits may be pushed as it, what to ask the
 //! server, and which of its URLs becomes `origin`.
 //!

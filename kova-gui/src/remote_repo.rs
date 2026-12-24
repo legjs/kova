@@ -918,9 +918,9 @@ pub fn find_readme_in_entries(entries: &[RemoteTreeEntry]) -> Option<String> {
 }
 
 pub fn github_backend(
-    account: &gitwho::config::Account,
+    account: &kova::config::Account,
     full_name: &str,
-    runner: &dyn gitwho::sources::Runner,
+    runner: &dyn kova::sources::Runner,
     http: Arc<dyn HttpTransport>,
 ) -> Result<Box<dyn RemoteBackend>, RemoteError> {
     let token = github_token(account, runner)?;
@@ -932,9 +932,9 @@ pub fn github_backend(
 }
 
 pub fn gitlab_backend(
-    account: &gitwho::config::Account,
+    account: &kova::config::Account,
     full_name: &str,
-    runner: &dyn gitwho::sources::Runner,
+    runner: &dyn kova::sources::Runner,
     http: Arc<dyn HttpTransport>,
 ) -> Result<Box<dyn RemoteBackend>, RemoteError> {
     let session = GitlabSession::open(account, runner, http)?;
@@ -950,9 +950,9 @@ mod tests {
     use std::collections::{HashMap, VecDeque};
     use std::sync::{Arc, Mutex};
 
-    use gitwho::config::Account;
-    use gitwho::provider::Provider;
-    use gitwho::sources::{Captured, MapRunner};
+    use kova::config::Account;
+    use kova::provider::Provider;
+    use kova::sources::{Captured, MapRunner};
 
     use crate::files::FileContent;
     use crate::remote_http::{HttpRequest, HttpResponse, RemoteErrorKind};

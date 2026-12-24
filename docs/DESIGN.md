@@ -1,6 +1,6 @@
 # Design
 
-Why gitwho is shaped the way it is, and the measurements that decided it.
+Why kova is shaped the way it is, and the measurements that decided it.
 
 Everything under "Evidence" was run, not assumed. Where a result depends on a
 tool's version, the version is given. All of it was measured on macOS with
@@ -184,15 +184,15 @@ get wrong.
 
 Every token is read from `gh` or `tea` **per invocation** rather than kept: no
 second copy exists to disagree with the one the CLI holds, and rotation or
-revocation is visible on the next call rather than leaving gitwho holding a
+revocation is visible on the next call rather than leaving kova holding a
 credential that is present, decryptable and wrong. **A provider's CLI that
 cannot answer is an error, never a fallback** — not to another source, and not
 to another account (R8).
 
 ### Why there used to be a secret store, and why there no longer is
 
-Through 0.2, gitwho kept its own age-encrypted file and read tokens out of it.
-That store is gone as of 0.3: `gh` and `tea` already hold every token gitwho
+Through 0.2, kova kept its own age-encrypted file and read tokens out of it.
+That store is gone as of 0.3: `gh` and `tea` already hold every token kova
 needs, keeping a second copy meant it could disagree with the one the CLI
 holds, and reading it on demand rather than caching it is what makes rotation
 and revocation visible on the next call instead of silently stale (R6, R8).
@@ -219,10 +219,10 @@ Neither finding is about `gh` or `tea`'s own storage: `gh` keeps its token in
 the macOS keychain under its own signed identity, and `tea` keeps its tokens in
 `credentials.json.enc` with the key in the keychain — both were built and
 signed by someone else, so the ACL and signing problems above are theirs to
-have already solved, not gitwho's.
+have already solved, not kova's.
 
-**Resolving `gh` normally re-enters gitwho.** The shim directory leads `PATH`
-and its `gh` runs `gitwho exec -- /real/gh`, so asking `gh` for a token calls
+**Resolving `gh` normally re-enters kova.** The shim directory leads `PATH`
+and its `gh` runs `kova exec -- /real/gh`, so asking `gh` for a token calls
 itself. The runner skips its own shim directories. This still matters with the
 store gone, because it is exactly how `exec` gets a GitHub token today.
 
@@ -230,27 +230,27 @@ store gone, because it is exactly how `exec` gets a GitHub token today.
 
 ## What this protects, and what it does not
 
-Worth being blunt, because "gitwho decides who gets logged in" invites an
+Worth being blunt, because "kova decides who gets logged in" invites an
 assumption it does not earn.
 
-gitwho holds no secret of its own. A token lives in `gh`'s keychain entry, or
+kova holds no secret of its own. A token lives in `gh`'s keychain entry, or
 in `tea`'s `credentials.json.enc` with its key in the keychain — both owned by
 you, both readable by anything running as you. Anything running as your user
-can ask for the same token gitwho would get, exactly the way gitwho asks:
+can ask for the same token kova would get, exactly the way kova asks:
 
 ```sh
 gh auth token --hostname github.com --user <login>
 ```
 
-That is no harder than what gitwho itself does to answer a credential request,
-so **against code running as your user, gitwho is not an improvement on asking
+That is no harder than what kova itself does to answer a credential request,
+so **against code running as your user, kova is not an improvement on asking
 `gh` or `tea` directly, and must not be described as one.**
 
-What gitwho changes is exposure over time: a token is fetched by the one
+What kova changes is exposure over time: a token is fetched by the one
 process that needs it, for one invocation, rather than sitting in the ambient
 environment where every process you launch for the whole session inherits it.
 That is the property that matters day to day, and it holds whether the token
-came from `gh`, from `tea`, or — through 0.2 — from gitwho's own store.
+came from `gh`, from `tea`, or — through 0.2 — from kova's own store.
 
 ---
 
@@ -260,7 +260,7 @@ Five entry points into one resolver. Nothing shares mutable global state.
 
 ```
                     ┌──────────────────────────┐
-                    │  ~/.config/gitwho/       │
+                    │  ~/.config/kova/       │
                     │      accounts.toml       │  ← the only file you edit
                     └───────────┬──────────────┘
                                 │
@@ -286,7 +286,7 @@ Five entry points into one resolver. Nothing shares mutable global state.
 
 **Why this shape.** Git transport is handled entirely by the credential helper
 (finding 3), so it never needs the environment. CLIs and MCP servers are
-processes gitwho launches, so `exec` scopes credentials to exactly one process.
+processes kova launches, so `exec` scopes credentials to exactly one process.
 Identity is static config, so `sync` generates it once. That leaves *nothing*
 requiring an ambient token — which kills the exposure at the root rather than
 re-triggering it more often.
@@ -297,7 +297,7 @@ behaviour matches the installed git's own config resolution, and one
 
 `init` sits above all of this and adds no capability of its own — it calls the
 same entry points in the order the setup guide gives, and owns only the two
-lines that live in files gitwho does not control. Keeping it a pure
+lines that live in files kova does not control. Keeping it a pure
 orchestrator is what makes it safe to re-run.
 
 ---
@@ -348,7 +348,7 @@ the failure this tool was built to prevent.
 
 ## Listing the repositories
 
-`gitwho repos` lists the repositories each account can reach. It is the
+`kova repos` lists the repositories each account can reach. It is the
 browsing half of the tool, and it is the one place where several accounts are
 used at once -- so it is where the per-invocation rule is easiest to get
 wrong.
@@ -360,10 +360,24 @@ own. Nothing global is changed: no `gh auth switch`, no rewritten
 token lives only as long as the listing that needed it (R9). This is the same
 shape as `exec`, which is what makes it ordinary rather than a special case.
 
-**The token comes from the CLI that holds it.** As everywhere else in gitwho,
+**The token comes from the CLI that holds it.** As everywhere else in kova,
 the token is read from `gh` or `tea` per invocation and handed straight
 back, so there is no second copy that could disagree with the one the CLI
-holds (R10). gitwho stores none.
+holds (R10). kova stores none.
+
+**GitLab has no CLI, so it gets two processes of its own.** Nothing is
+invented for a provider that has none (R7): the credential is whatever the
+user's own http auth left with git -- asked for with `git credential fill`,
+the same entry the clone that stored it used -- and the request is one
+`curl` per page of `/api/v4/projects?membership=true`. A personal access
+token answers `PRIVATE-TOKEN` directly; a password, which is what a clone
+leaves in the keychain, is not accepted by `/api/v4` at all, so it is traded
+for an OAuth token (`POST /oauth/token`, resource-owner grant) exactly as the
+GUI's connect dialog already trades it. The secret reaches `curl` on stdin,
+never on a command line: argv is readable by every other process on the
+machine (R10). Only a refusal is traded -- a timeout is reported as a
+timeout, because blaming the credential for a dead network is wrong in the
+one message a user acts on (R8).
 
 **A refusal is an error, not an empty list.** An account with no
 repositories and an account whose provider refused are different facts, and
@@ -377,12 +391,13 @@ side asks for `/user/repos`, which includes the organisations the account
 belongs to; `gh repo list` would list only the repositories it owns.
 Measured with gh 2.97.0 against the author's own accounts: 63 owned against
 82 reachable, the difference being three organisations. The Gitea side asks
-`tea repos list`, which lists what the login can reach.
+`tea repos list`, which lists what the login can reach. The GitLab side asks
+for `membership=true`, which is the same question.
 
 **A provider's complaint may quote the token it was given.** `gh` has been
 seen to answer "token gho_... rejected", and an error message is the place a
 token is most likely to be copied into a terminal, a log or a bug report. The
-token gitwho injected is removed from the message before it is shown (R10).
+token kova injected is removed from the message before it is shown (R10).
 
 ### Which of them are already here
 
@@ -399,7 +414,7 @@ that is the wrong-and-quiet failure this project exists to prevent (R8).
 **Every spelling of a URL gives the same answer.** A repository is cloned
 over ssh and listed over https, so the two are recognised as the same
 repository: the comparison is on the normalised URL, which is the form
-`resolve::normalize` produces and every other part of gitwho already uses.
+`resolve::normalize` produces and every other part of kova already uses.
 
 **A local repository of somewhere else is left out.** A fork, a third-party
 clone, or a server this account cannot see: it is not one of the account's
@@ -443,7 +458,7 @@ throughout the source.
   working-but-incorrect account. Wrong-and-quiet is worse than broken-and-loud.
 - **R9 — No global mutable state.** Credential selection is per-process or
   per-invocation. No `gh auth switch`-style process-wide active account.
-- **R10 — Secrets never enter this repo, and gitwho stores none.**
+- **R10 — Secrets never enter this repo, and kova stores none.**
   `accounts.toml` names logins, the CLIs hold tokens. `accounts.toml` is
   designed to live in a dotfiles repo.
 - **R11 — No token leakage across accounts.** Entering a Gitea repo does not
@@ -460,7 +475,7 @@ throughout the source.
   dotfiles repo plus re-entered tokens. Anything that cannot be committed is
   documented as a manual step rather than discovered.
 - **R15 — Cheap.** Resolution runs on every CLI invocation and every git
-  transport operation. gitwho's own share — parsing `accounts.toml` and
+  transport operation. kova's own share — parsing `accounts.toml` and
   matching remotes — is held to single-digit-to-low-double-digit milliseconds.
   There are no stored values to read any more. The real cost is the token
   fetch on top of that, paid on every https git operation and every `exec`:
@@ -527,11 +542,11 @@ the second is the one to act on.
   global, deterministic and already how it behaves.
 
   So it is controlled in one place: move the `[[accounts]]` block that should
-  decide below the other and run `gitwho sync --write`. `whoami` and `doctor`
+  decide below the other and run `kova sync --write`. `whoami` and `doctor`
   name the deciding account in such a repo and say exactly that. A repo that
   already pins its own identity locally (`user.email` or `include.path`) is
   still respected, since local config beats every included global rule, but
-  gitwho never writes one.
+  kova never writes one.
 
 - **A GUI application launched outside a shell** — an editor started from the
   Dock — inherits no shim `PATH` and no environment. Git identity and git

@@ -1,6 +1,6 @@
 //! Reading an account's token from the CLI that already holds it.
 //!
-//! There is no second copy: gh and tea keep the token, and gitwho asks for it
+//! There is no second copy: gh and tea keep the token, and kova asks for it
 //! per invocation. A copy goes stale the moment the original is rotated, and a
 //! stale credential is present, plausible and wrong -- the failure R8 refuses.
 //!
@@ -48,7 +48,7 @@ pub trait Runner {
     ///
     /// This is how a command is given exactly one account's credentials: the
     /// variables the account's provider reads are set, and every other one
-    /// gitwho manages is removed first, so a token the shell exported cannot
+    /// kova manages is removed first, so a token the shell exported cannot
     /// stand in for the login that was asked for (R11).
     fn run_with_env(
         &self,
@@ -56,29 +56,53 @@ pub trait Runner {
         args: &[&str],
         env: &std::collections::BTreeMap<String, String>,
     ) -> std::io::Result<Option<Captured>>;
+
+    /// Run with `input` on stdin *and* `env` set.
+    ///
+    /// Both at once, because `git credential fill` needs both: the request
+    /// goes on stdin, and `GIT_TERMINAL_PROMPT=0` has to be in its
+    /// environment or a helper that would prompt turns a listing into a wait
+    /// for a terminal that is not there.
+    ///
+    /// The default refuses rather than dropping one of the two: a runner
+    /// that answered without the environment would hand back a credential
+    /// from somewhere else, which is wrong rather than absent (R8).
+    fn run_with_env_input(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &std::collections::BTreeMap<String, String>,
+        input: &str,
+    ) -> std::io::Result<Option<Captured>> {
+        let _ = (program, args, env, input);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "this runner cannot supply stdin and an environment together",
+        ))
+    }
 }
 
 /// Set in the environment of every command [`ProcessRunner`] starts.
 ///
-/// A shim gitwho does not know to skip -- one installed with `--dir`, or a
-/// user's own wrapper -- routes a token fetch back into `gitwho exec`, which
+/// A shim kova does not know to skip -- one installed with `--dir`, or a
+/// user's own wrapper -- routes a token fetch back into `kova exec`, which
 /// sees this and runs the command without fetching another token.
-pub const FETCHING_TOKEN: &str = "GITWHO_FETCHING_TOKEN";
+pub const FETCHING_TOKEN: &str = "KOVA_FETCHING_TOKEN";
 
-/// Runs commands for real, resolving them past gitwho's own shims.
+/// Runs commands for real, resolving them past kova's own shims.
 ///
 /// That last part is not a refinement, it is the difference between working and
-/// looping. gitwho installs a shim directory at the front of `PATH`, and the
-/// `gh` shim runs `gitwho exec -- /real/gh` -- so a naive `Command::new("gh")`
-/// from inside the credential helper re-enters gitwho, which resolves an
+/// looping. kova installs a shim directory at the front of `PATH`, and the
+/// `gh` shim runs `kova exec -- /real/gh` -- so a naive `Command::new("gh")`
+/// from inside the credential helper re-enters kova, which resolves an
 /// account, which asks for a token, which runs `gh`. Found by running this
 /// against a real machine rather than by reading the code.
 pub struct ProcessRunner {
-    /// Directories to skip when resolving a program name, because gitwho put
+    /// Directories to skip when resolving a program name, because kova put
     /// wrappers in them.
     shim_dirs: Vec<std::path::PathBuf>,
     /// Variables to remove from the child's environment before spawning, so
-    /// an ambient credential can never stand in for the login gitwho asked
+    /// an ambient credential can never stand in for the login kova asked
     /// for (R8).
     clearing: Vec<String>,
     /// Whose conventions a bare program name is resolved by. A parameter, not
@@ -99,7 +123,7 @@ impl ProcessRunner {
         }
     }
 
-    /// A runner that refuses to find a program inside one of gitwho's own shim
+    /// A runner that refuses to find a program inside one of kova's own shim
     /// directories.
     pub fn skipping(shim_dirs: Vec<std::path::PathBuf>) -> Self {
         Self {
@@ -204,6 +228,16 @@ impl Runner for ProcessRunner {
         env: &std::collections::BTreeMap<String, String>,
     ) -> std::io::Result<Option<Captured>> {
         self.spawn(program, args, None, Some(env))
+    }
+
+    fn run_with_env_input(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &std::collections::BTreeMap<String, String>,
+        input: &str,
+    ) -> std::io::Result<Option<Captured>> {
+        self.spawn(program, args, Some(input), Some(env))
     }
 }
 
@@ -439,6 +473,16 @@ impl Runner for MapRunner {
         env: &std::collections::BTreeMap<String, String>,
     ) -> std::io::Result<Option<Captured>> {
         self.answer(program, args, None, Some(env))
+    }
+
+    fn run_with_env_input(
+        &self,
+        program: &str,
+        args: &[&str],
+        env: &std::collections::BTreeMap<String, String>,
+        input: &str,
+    ) -> std::io::Result<Option<Captured>> {
+        self.answer(program, args, Some(input), Some(env))
     }
 }
 

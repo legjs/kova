@@ -1,6 +1,6 @@
 //! Stand-ins for `gh` and `tea`, for tests that run the real binary.
 //!
-//! Each answers the questions gitwho asks — a login's token, for tea which
+//! Each answers the questions kova asks — a login's token, for tea which
 //! logins exist, and an `api -X …` call — from files in a temp directory. Any other
 //! invocation reports which variables it was handed, never their values (R10).
 

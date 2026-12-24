@@ -3,7 +3,7 @@
 目标：把「外部安装/登录 gh/tea、钥匙串里存 HTTP 密码」变成软件内可完成的操作，
 同时不把密码/token 写进仓库或 accounts.toml（R10）。
 
-## Task P1 凭据状态与钥匙串操作（`gitwho-gui/src/credentials.rs`）
+## Task P1 凭据状态与钥匙串操作（`kova-gui/src/credentials.rs`）
 
 - `CommandRun` trait（注入命令执行，测试用 FakeRun；生产 `ProcessRun` 给 PATH
   补 `~/.cargo/bin:/opt/homebrew/bin:/usr/local/bin`）。

@@ -9,8 +9,8 @@
 use std::path::Path;
 use std::process::Command;
 
-use gitwho::config::Config;
-use gitwho::sync;
+use kova::config::Config;
+use kova::sync;
 
 const ACCOUNTS: &str = r#"
     [defaults]
@@ -41,7 +41,7 @@ fn email_for(remote_url: &str) -> Option<String> {
     let generated = dir.path().join("generated");
     std::fs::create_dir_all(&generated).unwrap();
 
-    let plan = sync::plan(&config, &generated, "/nowhere/gitwho");
+    let plan = sync::plan(&config, &generated, "/nowhere/kova");
     for file in &plan.files {
         std::fs::create_dir_all(file.path.parent().unwrap()).unwrap();
         std::fs::write(&file.path, &file.contents).unwrap();

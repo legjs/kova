@@ -1,4 +1,4 @@
-use gitwho::git::effective_helpers;
+use kova::git::effective_helpers;
 
 /// An empty `credential.helper` value clears everything configured before it.
 /// This machine's stack relies on that: Xcode's bundled gitconfig contributes
@@ -43,7 +43,7 @@ mod repo_facts {
     use std::path::Path;
     use std::process::Command;
 
-    use gitwho::git::{identity_pinned, remotes};
+    use kova::git::{identity_pinned, remotes};
 
     /// Hermetic: the developer's own global and system gitconfig are switched
     /// off, so nothing here depends on the machine it runs on.

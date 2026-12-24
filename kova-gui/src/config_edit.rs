@@ -80,7 +80,7 @@ pub fn set_defaults(
 /// item therefore deletes the comment written above the field and the one
 /// trailing it on the same line, and collapses the blank-line spacing between
 /// fields -- silently, because the file still parses and still means the same
-/// thing to gitwho.
+/// thing to kova.
 ///
 /// So an existing key is mutated in place instead: the old value's decor is
 /// carried over to the new one, which keeps both the leading comment and the
@@ -174,7 +174,7 @@ pub fn insert_account(
     array.push(table);
 
     let text = doc.to_string();
-    gitwho::config::Config::parse(&text).map_err(|error| error.to_string())?;
+    kova::config::Config::parse(&text).map_err(|error| error.to_string())?;
 
     let written = doc.to_string();
     save_document(&doc, path, baseline).map_err(crate::model::edit_error)?;
@@ -480,7 +480,7 @@ match = [\"example.com/acme/**\"]
             &[("login", toml_edit::value("acme-other"))],
         )
         .expect("update");
-        let config = gitwho::config::Config::parse(&doc.to_string()).expect("parse");
+        let config = kova::config::Config::parse(&doc.to_string()).expect("parse");
         assert_eq!(config.accounts[0].login, "acme-other");
     }
 
@@ -503,7 +503,7 @@ match = [\"example.com/acme/**\"]
         .expect("update");
         let out = doc.to_string();
         assert!(out.contains("gitName = \"Acme\""), "field not added: {out}");
-        gitwho::config::Config::parse(&out).expect("still parses");
+        kova::config::Config::parse(&out).expect("still parses");
     }
 
     #[test]
@@ -598,7 +598,7 @@ match = [\"example.com/acme/**\"]
             "pre-existing defaults content lost: {out}"
         );
         assert!(out.contains("gitName = \"Acme\""));
-        gitwho::config::Config::parse(&out).expect("still parses");
+        kova::config::Config::parse(&out).expect("still parses");
     }
 
     /// The same rule as for an account field, applied to `[defaults]`: a

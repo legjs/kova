@@ -1,15 +1,15 @@
-# gitwho GUI 历史面板：只读提交图谱（参考 Tower 界面）
+# kova GUI 历史面板：只读提交图谱（参考 Tower 界面）
 
 日期：2026-12-11
 状态：待批准
-前置：spike 已完成，代码在 `../gitwho-graph-spike/`（一次性验证代码，不进本仓库）
+前置：spike 已完成，代码在 `../kova-graph-spike/`（一次性验证代码，不进本仓库）
 
 ## 意图
 
 用户要求参考 Tower 的界面，在 GUI 里**浏览**仓库提交历史。范围明确砍掉：
 **只读**。不做 stage、commit、push/pull、分支/stash 操作、merge/rebase、
 冲突解决、undo、PR 集成、LFS、submodule——这些是 Git 客户端的功能，
-gitwho 不是 Git 客户端，这个面板也不把它变成一个。
+kova 不是 Git 客户端，这个面板也不把它变成一个。
 
 定位：历史浏览是「仓库」面板的自然下钻。仓库面板回答"这个仓库在哪、
 归哪个账号"，历史视图回答"这个仓库里都有什么"。与 R12 的只读哲学一致，
@@ -36,7 +36,7 @@ gitwho 不是 Git 客户端，这个面板也不把它变成一个。
 
 - **静默截断历史**（R8）：加载超过上限时必须在界面上明示。
 - 图谱画错但不报错：车道算法的每类边（直行/汇入/分出）都要有单测钉住。
-- lib 的解析热路径变慢（R15）：本面板不进 `gitwho` crate。
+- lib 的解析热路径变慢（R15）：本面板不进 `kova` crate。
 
 ## 约束
 
@@ -50,7 +50,7 @@ gitwho 不是 Git 客户端，这个面板也不把它变成一个。
 
 | 仓库 | 提交数 | 泳道 | avg | p95 | max | 60fps 预算 |
 |---|---|---|---|---|---|---|
-| gitwho 本仓库 | 267 | 11 | 0.48ms | 0.65ms | 0.71ms | 16.7ms |
+| kova 本仓库 | 267 | 11 | 0.48ms | 0.65ms | 0.71ms | 16.7ms |
 | 合成 deep（主线+侧支合并） | 58,315 | 4 | 0.59ms | 0.65ms | 0.93ms | 16.7ms |
 | 合成 wide（30 分支轮转） | 5,000 | 30 | 0.71ms | 0.79ms | 1.04ms | 16.7ms |
 
@@ -80,7 +80,7 @@ gitwho 不是 Git 客户端，这个面板也不把它变成一个。
 
 ## 设计
 
-### 数据层：`gitwho-gui/src/history.rs`（纯逻辑，可单测）
+### 数据层：`kova-gui/src/history.rs`（纯逻辑，可单测）
 
 - `load(path) -> History`：shell 出
   `git -C <path> log --all --date-order --pretty=format:%H%x01%P%x01%an%x01%aI%x01%s%x01%D`，
@@ -96,7 +96,7 @@ gitwho 不是 Git 客户端，这个面板也不把它变成一个。
   `git show --stat --format= <hash>` 和 `git show --pretty=format: <hash>`，
   不在 `load` 里全量取（58k 提交的 diff 不能一次进内存）。
 
-### 视图层：`gitwho-gui/src/history_view.rs`
+### 视图层：`kova-gui/src/history_view.rs`
 
 - 布局：标题栏（仓库名、提交数、截断提示、搜索框、返回按钮）+
   左侧图谱列表（虚拟列表，行高 26px，每行 canvas 画图谱段）+
@@ -110,13 +110,13 @@ gitwho 不是 Git 客户端，这个面板也不把它变成一个。
 - 空仓库与加载失败：空仓库显示“空仓库，没有提交”；`git log` 失败
   （不是仓库、损坏）显示错误并保留返回入口，不静默（R8）。
 - 入口：仓库面板 `local_path` 存在的卡片上加「历史」按钮；
-  `GitwhoApp` 的 `Page` 枚举加 `History` 变体（不在左侧导航里，
+  `KovaApp` 的 `Page` 枚举加 `History` 变体（不在左侧导航里，
   只能从仓库面板进入，返回即回仓库面板）。
 
 ### 与 lib 的关系
 
-**不动 `gitwho` crate。** 图谱加载、布局、`git show` 全部在
-`gitwho-gui` 内，shell 出 git 与 lib 现有做法一致但互不依赖。
+**不动 `kova` crate。** 图谱加载、布局、`git show` 全部在
+`kova-gui` 内，shell 出 git 与 lib 现有做法一致但互不依赖。
 
 ### 测试
 

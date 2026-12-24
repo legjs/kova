@@ -281,7 +281,7 @@ pub fn load(path: Option<&Path>) -> AccountsView {
 /// never a token. A login an account already declares is not a suggestion:
 /// the point is to notice a login that has nowhere to go.
 pub fn undeclared_gh_logins(state: &model::AccountsState) -> Vec<String> {
-    let logins = gitwho::discover::gh_logins(&gitwho::sources::ProcessRunner::unshimmed());
+    let logins = kova::discover::gh_logins(&kova::sources::ProcessRunner::unshimmed());
     match logins.by_host.get("github.com") {
         Some(names) => undeclared_among(names, state),
         None => Vec::new(),

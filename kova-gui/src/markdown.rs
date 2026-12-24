@@ -894,7 +894,7 @@ mod tests {
     #[test]
     fn a_readme_parses_into_its_blocks() {
         let lines = vec![
-            "# gitwho".to_string(),
+            "# kova".to_string(),
             String::new(),
             "Pick the right git identity. **Automatically.**".to_string(),
             String::new(),
@@ -904,13 +904,13 @@ mod tests {
             "> a quote".to_string(),
             String::new(),
             "```toml".to_string(),
-            "name = \"gitwho\"".to_string(),
+            "name = \"kova\"".to_string(),
             "```".to_string(),
         ];
         assert_eq!(
             parse(&lines),
             vec![
-                Block::Heading(1, "gitwho".to_string()),
+                Block::Heading(1, "kova".to_string()),
                 Block::Paragraph("Pick the right git identity. **Automatically.**".to_string()),
                 Block::ListItem {
                     level: 0,
@@ -925,7 +925,7 @@ mod tests {
                     text: "two".to_string(),
                 },
                 Block::Quote("a quote".to_string()),
-                Block::Code("toml".to_string(), vec!["name = \"gitwho\"".to_string()]),
+                Block::Code("toml".to_string(), vec!["name = \"kova\"".to_string()]),
             ]
         );
     }

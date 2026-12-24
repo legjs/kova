@@ -1,8 +1,8 @@
-//! Where gitwho keeps its own files.
+//! Where kova keeps its own files.
 //!
 //! Split out of `main.rs` so the answer can be tested against an injected
 //! environment. The bug this replaces defaulted a missing `HOME` to an empty
-//! path, which made every location *relative* -- gitwho would read
+//! path, which made every location *relative* -- kova would read
 //! `accounts.toml` out of whatever directory it was invoked from. A config
 //! anyone can drop into a working tree decides which host is handed which
 //! token, so that is a redirect vector, not just a porting gap (R8).
@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 pub enum PathError {
     #[error(
         "none of {} is set, so there is no home directory to put kova's files \
-         under; set one, or point GITWHO_CONFIG at an explicit path",
+         under; set one, or point KOVA_CONFIG at an explicit path",
         .consulted.join(", ")
     )]
     NoHome {
@@ -52,7 +52,7 @@ impl Layout {
 ///
 /// A function rather than a map of the whole environment, because building one
 /// means decoding every variable in it: `std::env::vars` panics on a single
-/// non-Unicode entry, and gitwho runs inside whatever environment git or a
+/// non-Unicode entry, and kova runs inside whatever environment git or a
 /// shell happened to have. Only the names below are ever read.
 pub type Lookup<'a> = dyn Fn(&str) -> Option<OsString> + 'a;
 
@@ -61,7 +61,7 @@ pub fn from_process(var: &str) -> Option<OsString> {
     std::env::var_os(var)
 }
 
-/// gitwho's own directory, derived from the environment it is handed.
+/// kova's own directory, derived from the environment it is handed.
 ///
 /// Values are taken in a stated order -- `APPDATA` (Windows layout only), then
 /// `HOME`, then `USERPROFILE` -- rather than guessed from the platform, so a
@@ -72,7 +72,7 @@ pub fn config_dir(env: &Lookup<'_>, layout: Layout) -> Result<PathBuf, PathError
     // platform. Unverified: there is no Windows machine to measure on.
     if layout == Layout::Windows {
         if let Some(appdata) = present(env, "APPDATA") {
-            return Ok(PathBuf::from(appdata).join("gitwho"));
+            return Ok(PathBuf::from(appdata).join("kova"));
         }
     }
 
@@ -82,7 +82,7 @@ pub fn config_dir(env: &Lookup<'_>, layout: Layout) -> Result<PathBuf, PathError
             consulted: consulted(layout),
         })?;
 
-    Ok(PathBuf::from(home).join(".config").join("gitwho"))
+    Ok(PathBuf::from(home).join(".config").join("kova"))
 }
 
 /// What this layout would have read, in the order it would have read it.
@@ -101,7 +101,7 @@ fn consulted(layout: Layout) -> Vec<&'static str> {
 ///
 /// `None` when neither is set, or when the one that is set is empty: an
 /// empty `HOME=` is a shell clearing the variable, and treating that as a
-/// directory name would put gitwho's files in a directory called by the
+/// directory name would put kova's files in a directory called by the
 /// empty string (R8).
 pub fn home_dir(env: &Lookup<'_>) -> Option<PathBuf> {
     present(env, "HOME")
@@ -120,7 +120,7 @@ pub fn home_dir(env: &Lookup<'_>) -> Option<PathBuf> {
 ///
 /// `None` for anything that needs no expansion, or that cannot be expanded:
 /// a path with no tilde, a `~` that is not at the start, `~anotheruser`
-/// (whose home gitwho cannot know), and any path when there is no home
+/// (whose home kova cannot know), and any path when there is no home
 /// directory to expand into. The caller keeps the original path in that case,
 /// which is the right answer for a path that was never a tilde.
 pub fn expand_tilde(path: &Path, env: &Lookup<'_>) -> Option<PathBuf> {
@@ -144,18 +144,17 @@ pub fn expand_tilde(path: &Path, env: &Lookup<'_>) -> Option<PathBuf> {
 /// The executable path generated wiring should bake in.
 ///
 /// `kova` is the canonical command. When invoked through the short `kv`
-/// alias or the legacy `gitwho` compatibility binary, a sibling `kova`
-/// binary is preferred so regenerated gitconfig, shims and MCP wrappers
-/// point at `kova` instead of baking an alias in by accident. If no sibling
-/// exists (an old install that only has `gitwho`, or a lone `kv`), the
+/// alias, a sibling `kova` binary is preferred so regenerated gitconfig,
+/// shims and MCP wrappers point at `kova` instead of baking the alias in by
+/// accident. If no sibling exists (an install that only has `kv`), the
 /// invoked path is kept so the wiring still works.
 pub fn preferred_executable(exe: &Path) -> PathBuf {
     let Some(name) = exe.file_name().and_then(|name| name.to_str()) else {
         return exe.to_path_buf();
     };
     let sibling_name = match name {
-        "kv" | "gitwho" => "kova",
-        "kv.exe" | "gitwho.exe" => "kova.exe",
+        "kv" => "kova",
+        "kv.exe" => "kova.exe",
         _ => return exe.to_path_buf(),
     };
     let sibling = exe.with_file_name(sibling_name);

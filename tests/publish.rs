@@ -1,4 +1,4 @@
-//! `gitwho publish`: create the repository, point `origin` at it, push.
+//! `kova publish`: create the repository, point `origin` at it, push.
 
 mod common;
 
@@ -6,8 +6,8 @@ use std::path::Path;
 use std::process::Command;
 
 use common::FakeTools;
-use gitwho::config::Config;
-use gitwho::publish::{
+use kova::config::Config;
+use kova::publish::{
     author_fix, choose_account, create_args, foreign_authors, parse_created, transport, Transport,
 };
 
@@ -209,7 +209,7 @@ fn ssh_is_the_default_only_for_an_account_with_a_key() {
 
 #[test]
 fn a_remote_for_a_second_account_names_the_later_declared_as_deciding() {
-    use gitwho::publish::deciding_account;
+    use kova::publish::deciding_account;
     let config = config_claiming(Path::new("/nonexistent"));
     let origin = vec![(
         "origin".to_string(),
@@ -300,7 +300,7 @@ impl Fixture {
             .arg("publish")
             .args(args)
             .current_dir(self.repo.path())
-            .env("GITWHO_CONFIG", self.config.path().join("accounts.toml"))
+            .env("KOVA_CONFIG", self.config.path().join("accounts.toml"))
             .env("PATH", self.fakes.path())
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_SYSTEM", "/dev/null")
@@ -352,7 +352,7 @@ fn it_creates_the_repository_sets_origin_and_pushes() {
     assert_eq!(fixture.fakes.api_saw_token("gh"), Some(true));
 
     assert_eq!(
-        gitwho::git::origin_url(fixture.repo.path()).as_deref(),
+        kova::git::origin_url(fixture.repo.path()).as_deref(),
         Some(fixture.server.path().display().to_string().as_str())
     );
     let pushed = Command::new("git")
@@ -380,7 +380,7 @@ fn a_commit_by_another_author_stops_it_before_anything_is_created() {
         None,
         "a repository was created"
     );
-    assert_eq!(gitwho::git::origin_url(fixture.repo.path()), None);
+    assert_eq!(kova::git::origin_url(fixture.repo.path()), None);
 }
 
 #[test]
@@ -419,7 +419,7 @@ fn a_repository_that_already_has_an_origin_is_left_alone() {
     assert_eq!(fixture.fakes.api_args("gh"), None);
 }
 
-/// Once the server has the repository, gitwho never deletes it; it says where
+/// Once the server has the repository, kova never deletes it; it says where
 /// it is and how to finish.
 #[test]
 fn a_failed_push_after_creation_says_the_repository_exists_and_how_to_retry() {
@@ -470,7 +470,7 @@ fn a_gitea_account_publishes_through_tea_over_ssh() {
     assert_eq!(fixture.fakes.api_saw_token("tea"), Some(true));
     assert_eq!(fixture.fakes.api_args("gh"), None, "gh was asked instead");
     assert_eq!(
-        gitwho::git::origin_url(fixture.repo.path()).as_deref(),
+        kova::git::origin_url(fixture.repo.path()).as_deref(),
         Some(fixture.server.path().display().to_string().as_str()),
         "origin should be the ssh_url for an account with an sshKey"
     );

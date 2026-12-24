@@ -44,7 +44,7 @@ type CredentialProbe = (
 ///
 /// Everything the interface shows is derived from this, so a frame can be
 /// rebuilt from scratch at any time -- which is what the offscreen tests do.
-pub struct GitwhoApp {
+pub struct KovaApp {
     /// Whether the sidebar is collapsed away.
     nav_collapsed: bool,
     /// The accounts, as data: the sidebar's account switcher reads them,
@@ -124,9 +124,9 @@ pub(crate) enum AppRequest {
     OpenSettings,
 }
 
-impl Default for GitwhoApp {
+impl Default for KovaApp {
     fn default() -> Self {
-        GitwhoApp {
+        KovaApp {
             nav_collapsed: false,
             accounts: AccountsView::new(None),
             doctor: DoctorView::new(),
@@ -161,14 +161,14 @@ impl Default for GitwhoApp {
     }
 }
 
-impl GitwhoApp {
+impl KovaApp {
     /// The app, reading the accounts file at `path`.
-    pub fn with_accounts_path(path: Option<PathBuf>) -> GitwhoApp {
+    pub fn with_accounts_path(path: Option<PathBuf>) -> KovaApp {
         let settings = crate::settings::Settings::path_for(path.as_deref())
             .map(|settings_path| crate::settings::Settings::load(&settings_path))
             .unwrap_or_default();
         let appearance = settings.appearance.unwrap_or(Appearance::System);
-        GitwhoApp {
+        KovaApp {
             nav_collapsed: false,
             accounts: AccountsView::new(path.as_deref()),
             doctor: DoctorView::new(),
@@ -361,7 +361,7 @@ impl GitwhoApp {
     }
 }
 
-impl App for GitwhoApp {
+impl App for KovaApp {
     /// Runs before frames: keeps the waker for background jobs, and takes
     /// the clone's news -- progress into the card that shows it, a finished
     /// clone into the browser.
@@ -638,7 +638,7 @@ impl App for GitwhoApp {
             let waker = app.waker();
             std::thread::spawn(move || {
                 let Some(path) = path else { return };
-                let Ok(config) = gitwho::config::Config::load(&path) else {
+                let Ok(config) = kova::config::Config::load(&path) else {
                     return;
                 };
                 // A GUI app's PATH is the system's bare one -- /usr/bin and
@@ -663,7 +663,7 @@ impl App for GitwhoApp {
                         format!("{}:{}", addition.display(), path_env.to_string_lossy()).into();
                 }
                 std::env::set_var("PATH", path_env);
-                let runner = gitwho::sources::ProcessRunner::unshimmed();
+                let runner = kova::sources::ProcessRunner::unshimmed();
                 let mut fetched: Vec<(String, cpui::Bitmap)> = Vec::new();
                 for account in &config.accounts {
                     if let Some(avatar) = model::fetch_avatar(&account.login, &runner) {
@@ -828,7 +828,7 @@ fn apply_wiring_sync_at(
     config_path: &std::path::Path,
     gitconfig: Option<&std::path::Path>,
 ) -> Result<String, String> {
-    let config = gitwho::config::Config::load(config_path).map_err(|error| error.to_string())?;
+    let config = kova::config::Config::load(config_path).map_err(|error| error.to_string())?;
     let dir = config_path
         .parent()
         .map(|parent| parent.join("git"))
@@ -844,8 +844,8 @@ fn apply_wiring_sync_at(
         .map_err(|error| error.to_string())?
         .display()
         .to_string();
-    let plan = gitwho::sync::plan(&config, &dir, &binary);
-    let changed = gitwho::sync::apply(&plan).map_err(|error| error.to_string())?;
+    let plan = kova::sync::plan(&config, &dir, &binary);
+    let changed = kova::sync::apply(&plan).map_err(|error| error.to_string())?;
     let names = changed
         .iter()
         .map(|path| path.display().to_string())
@@ -894,8 +894,8 @@ fn ensure_gitconfig_include(
 ) -> Result<bool, String> {
     let existing = std::fs::read_to_string(gitconfig).unwrap_or_default();
     let snippet = match std::env::var_os("HOME").map(std::path::PathBuf::from) {
-        Some(home) => gitwho::init::Snippet::gitconfig_include(includes, &home),
-        None => gitwho::init::Snippet::gitconfig_include(includes, includes),
+        Some(home) => kova::init::Snippet::gitconfig_include(includes, &home),
+        None => kova::init::Snippet::gitconfig_include(includes, includes),
     };
     if snippet.is_present_in(&existing) {
         return Ok(false);
@@ -927,7 +927,7 @@ fn check_added_account(
         let Some(config) = config else {
             return Err(crate::i18n::t("没有可用的账号配置文件").to_string());
         };
-        let config = gitwho::config::Config::load(config)
+        let config = kova::config::Config::load(config)
             .map_err(|error| crate::messages::config_error(&error.to_string()))?;
         let account = config
             .accounts
@@ -939,7 +939,7 @@ fn check_added_account(
                     &[crate::i18n::arg(&name)],
                 )
             })?;
-        let runner = gitwho::sources::ProcessRunner::unshimmed();
+        let runner = kova::sources::ProcessRunner::unshimmed();
         let group = crate::model::list_gitlab_group(account, &runner)?;
         return Ok(crate::i18n::fill(
             crate::i18n::t("检查通过：{} 个仓库"),
@@ -976,7 +976,7 @@ fn repo_full_name(path: &std::path::Path) -> String {
 /// The window's traffic lights are the system's -- the app draws none of
 /// its own. The bar keeps clear of them via the title bar insets and
 /// drags the window as a title bar should.
-fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
+fn render_title_bar(ui: &mut Ui<'_>, app: &mut KovaApp) {
     let theme = ui.theme();
 
     let bar = ui.title_bar_insets();
@@ -1064,17 +1064,17 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                                 let problems = state
                                     .findings
                                     .iter()
-                                    .filter(|f| f.level == gitwho::doctor::Level::Problem)
+                                    .filter(|f| f.level == kova::doctor::Level::Problem)
                                     .count();
                                 let warnings = state
                                     .findings
                                     .iter()
-                                    .filter(|f| f.level == gitwho::doctor::Level::Warn)
+                                    .filter(|f| f.level == kova::doctor::Level::Warn)
                                     .count();
                                 let oks = state
                                     .findings
                                     .iter()
-                                    .filter(|f| f.level == gitwho::doctor::Level::Ok)
+                                    .filter(|f| f.level == kova::doctor::Level::Ok)
                                     .count();
                                 ui.row().gap(16).children(|ui| {
                                     for (label, count, colour) in [
@@ -1092,8 +1092,8 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
                                     }
                                 });
                                 for finding in &state.findings {
-                                    if finding.level == gitwho::doctor::Level::Problem
-                                        || finding.level == gitwho::doctor::Level::Warn
+                                    if finding.level == kova::doctor::Level::Problem
+                                        || finding.level == kova::doctor::Level::Warn
                                     {
                                         ui.row().gap(6).items_start().children(|ui| {
                                             let colour =
@@ -1212,7 +1212,7 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
 /// Collapsed, it eases away to nothing: the toolbar's icon is the way
 /// back, and nothing of the list is left peeking (a half-width sidebar of
 /// truncated names is neither collapsed nor usable, R8).
-fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
+fn render_sidebar(ui: &mut Ui<'_>, app: &mut KovaApp) {
     let theme = ui.theme();
 
     let slide = cpui::Motion::new(0.22).cubic_bezier(0.2, 0.0, 0.0, 1.0);
@@ -1465,7 +1465,7 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
 /// The account at the sidebar's foot: the avatar, the name, and the menu
 /// that switches -- one identity at a time, because one listing is one
 /// account's view of the world (R9).
-fn render_account(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
+fn render_account(ui: &mut Ui<'_>, app: &mut KovaApp) {
     let theme = ui.theme();
 
     let current = app.current_account();
@@ -1564,7 +1564,7 @@ fn render_account(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
 
 /// The main area: the repository's own view -- its files, its history --
 /// or the invitation to pick one when nothing is open.
-fn render_main(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
+fn render_main(ui: &mut Ui<'_>, app: &mut KovaApp) {
     let theme = ui.theme();
     ui.column()
         .w_fill()
@@ -1590,7 +1590,7 @@ fn render_main(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
 /// shown greyed rather than hidden, because "it was here yesterday" is
 /// information too, and clicking it says what happened instead of doing
 /// nothing (R8).
-fn render_recent(ui: &mut Ui<'_>, app: &mut GitwhoApp) {
+fn render_recent(ui: &mut Ui<'_>, app: &mut KovaApp) {
     let theme = ui.theme();
     let recent = app.repos.recent.clone();
     ui.column().w_fill().h_fill().p(24).gap(12).children(|ui| {
@@ -1720,7 +1720,7 @@ fn main_options() -> Options {
 /// for the window back.
 /// A GUI app's PATH is the bare system one: Homebrew's gh/tea (and the
 /// cargo bin) are not on it. Add them once at startup so repository
-/// listing, avatars and `gitwho doctor` see the same tools a shell does.
+/// listing, avatars and `kova doctor` see the same tools a shell does.
 fn ensure_tool_path() {
     let mut path = std::env::var("PATH").unwrap_or_default();
     let mut additions = vec![
@@ -1741,7 +1741,7 @@ fn ensure_tool_path() {
 
 pub fn run() -> Result<(), cpui::Error> {
     ensure_tool_path();
-    let app = GitwhoApp::with_accounts_path(accounts_path());
+    let app = KovaApp::with_accounts_path(accounts_path());
     // The saved language, or the system locale when none is saved: the
     // interface follows the OS language at startup (Chinese locales get
     // Chinese, everything else English).
@@ -1756,13 +1756,13 @@ pub fn repos_cache_path(config: Option<&std::path::Path>) -> Option<PathBuf> {
     Some(dir.join("repos.cache"))
 }
 
-/// The accounts path, honouring `GITWHO_CONFIG` exactly as the CLI does.
+/// The accounts path, honouring `KOVA_CONFIG` exactly as the CLI does.
 fn accounts_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("GITWHO_CONFIG") {
+    if let Some(path) = std::env::var_os("KOVA_CONFIG") {
         return Some(PathBuf::from(path));
     }
-    let dir = gitwho::paths::config_dir(&gitwho::paths::from_process, gitwho::paths::Layout::HOST)
-        .ok()?;
+    let dir =
+        kova::paths::config_dir(&kova::paths::from_process, kova::paths::Layout::HOST).ok()?;
     Some(dir.join("accounts.toml"))
 }
 
@@ -1784,8 +1784,8 @@ mod tests {
     }
 
     /// The app with a listing of two local repositories under Personal.
-    fn listed_app(path: PathBuf) -> GitwhoApp {
-        let mut app = GitwhoApp::with_accounts_path(Some(path));
+    fn listed_app(path: PathBuf) -> KovaApp {
+        let mut app = KovaApp::with_accounts_path(Some(path));
         app.repos.state.listed = true;
         app.repos.state.groups.push(crate::model::RepoGroup {
             account: "Personal".to_string(),
@@ -1825,7 +1825,7 @@ mod tests {
     fn the_window_renders_offscreen() {
         let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
-        let mut app = GitwhoApp::default();
+        let mut app = KovaApp::default();
         let output = ctx.frame(&mut target, &mut app);
         assert!(output.drawn, "the frame drew something");
         assert!(!output.quit, "the app did not ask to quit");
@@ -1838,7 +1838,7 @@ mod tests {
     fn the_menu_bar_actions_reach_the_app_state() {
         use crate::macos_status::StatusAction;
         let (_dir, path) = two_accounts();
-        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        let mut app = KovaApp::with_accounts_path(Some(path));
         assert_eq!(app.appearance(), Appearance::System);
 
         assert_eq!(
@@ -1867,9 +1867,9 @@ mod tests {
     fn update_alerts_are_not_drawn_inside_the_app_window() {
         let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
-        let mut app = GitwhoApp {
+        let mut app = KovaApp {
             update_checking: true,
-            ..GitwhoApp::default()
+            ..KovaApp::default()
         };
         ctx.frame(&mut target, &mut app);
         let text = ctx
@@ -1896,7 +1896,7 @@ mod tests {
         let (_dir, path) = two_accounts();
         let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
-        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        let mut app = KovaApp::with_accounts_path(Some(path));
         app.open_settings_dialog();
         app.settings_dialog.category = crate::settings_dialog::Category::About;
         ctx.frame(&mut target, &mut app);
@@ -1930,7 +1930,7 @@ mod tests {
         use crate::update_check::CheckResult;
         let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
-        let mut app = GitwhoApp::default();
+        let mut app = KovaApp::default();
         app.open_settings_dialog();
         app.update_checking = true;
         let alert = app.apply_update_result(CheckResult::Newer("v0.5.0-beta.4".to_string()));
@@ -1973,7 +1973,7 @@ mod tests {
         let (_dir, path) = two_accounts();
         let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
-        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        let mut app = KovaApp::with_accounts_path(Some(path));
         app.open_settings_dialog();
         app.settings_dialog.category = crate::settings_dialog::Category::About;
         ctx.frame(&mut target, &mut app);
@@ -2017,7 +2017,7 @@ mod tests {
         settings
             .save(&dir.path().join("gui.toml"))
             .expect("save settings");
-        let app = GitwhoApp::with_accounts_path(Some(path));
+        let app = KovaApp::with_accounts_path(Some(path));
         assert_eq!(app.appearance(), Appearance::Dark);
         assert_eq!(app.settings().editor.font_size, 14.0);
         assert!(!app.settings().editor.line_numbers);
@@ -2027,7 +2027,7 @@ mod tests {
     /// settings the preview reads.
     #[test]
     fn applying_settings_updates_appearance_and_editor() {
-        let mut app = GitwhoApp::default();
+        let mut app = KovaApp::default();
         assert_eq!(app.appearance(), Appearance::System);
         let mut new = app.settings().clone();
         new.appearance = Some(Appearance::Light);
@@ -2046,7 +2046,7 @@ mod tests {
         let (dir, path) = two_accounts();
         let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
-        let mut app = GitwhoApp::with_accounts_path(Some(path.clone()));
+        let mut app = KovaApp::with_accounts_path(Some(path.clone()));
         assert_eq!(app.appearance(), Appearance::System);
         for expected in [Appearance::Light, Appearance::Dark, Appearance::System] {
             ctx.frame(&mut target, &mut app);
@@ -2131,7 +2131,7 @@ mod tests {
     #[test]
     fn saving_an_account_applies_the_generated_wiring() {
         let (dir, path) = two_accounts();
-        let mut app = GitwhoApp::with_accounts_path(Some(path.clone()));
+        let mut app = KovaApp::with_accounts_path(Some(path.clone()));
         app.accounts_dialog.open(Some(&path));
 
         // Add an account through the dialog's own save path.
@@ -2162,7 +2162,7 @@ mod tests {
     #[test]
     fn reloading_accounts_after_the_dialog_shows_the_new_account() {
         let (_dir, path) = two_accounts();
-        let mut app = GitwhoApp::with_accounts_path(Some(path.clone()));
+        let mut app = KovaApp::with_accounts_path(Some(path.clone()));
         app.accounts_dialog.open(Some(&path));
         app.accounts_dialog.begin_new();
         app.accounts_dialog.draft.name = "LocalGitLab".to_string();
@@ -2193,7 +2193,7 @@ mod tests {
         let (_dir, path) = two_accounts();
         let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
-        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        let mut app = KovaApp::with_accounts_path(Some(path));
         app.repos.confirm_clone = Some((
             "acme/one".to_string(),
             "https://github.com/acme/one.git".to_string(),
@@ -2223,7 +2223,7 @@ mod tests {
         let (_dir, path) = two_accounts();
         let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
-        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        let mut app = KovaApp::with_accounts_path(Some(path));
         app.repos.refreshing = true;
         ctx.frame(&mut target, &mut app);
         let text = ctx
@@ -2246,7 +2246,7 @@ mod tests {
         let (_dir, path) = two_accounts();
         let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
-        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        let mut app = KovaApp::with_accounts_path(Some(path));
         ctx.frame(&mut target, &mut app);
         let gear_bounds = ctx
             .accessibility()
@@ -2299,7 +2299,7 @@ mod tests {
         let (_dir, path) = two_accounts();
         let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
-        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        let mut app = KovaApp::with_accounts_path(Some(path));
         ctx.frame(&mut target, &mut app);
 
         for label in ["切换侧栏", "诊断", "刷新仓库列表"] {
@@ -2376,7 +2376,7 @@ mod tests {
         ctx.frame(&mut target, &mut app);
 
         let click_row =
-            |ctx: &mut Context, target: &mut Offscreen, app: &mut GitwhoApp, text: &str| {
+            |ctx: &mut Context, target: &mut Offscreen, app: &mut KovaApp, text: &str| {
                 let node = ctx
                     .accessibility()
                     .nodes
@@ -2480,16 +2480,16 @@ mod snapshot_tests {
     use cpui::{Context, Offscreen};
 
     /// Renders the app to /tmp/kova-snap-*.bmp, for design review.
-    /// Ignored: run with `cargo test -p gitwho-gui -- --ignored snapshots`.
+    /// Ignored: run with `cargo test -p kova-gui -- --ignored snapshots`.
     #[test]
     #[ignore = "writes BMPs to /tmp for eyeballing"]
     fn snapshots() {
         let config = std::path::PathBuf::from(
-            std::env::var("HOME").expect("HOME").to_string() + "/.config/gitwho/accounts.toml",
+            std::env::var("HOME").expect("HOME").to_string() + "/.config/kova/accounts.toml",
         );
         let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 2.0).expect("an offscreen target");
-        let mut app = GitwhoApp::with_accounts_path(Some(config));
+        let mut app = KovaApp::with_accounts_path(Some(config));
 
         // The sidebar with the real listing, if the cache holds one.
         ctx.frame(&mut target, &mut app);
@@ -2586,7 +2586,7 @@ mod recent_tests {
     /// browsed again (R8).
     #[test]
     fn a_recent_remote_repository_opens_remotely() {
-        let mut app = GitwhoApp::default();
+        let mut app = KovaApp::default();
         app.repos.state.listed = true;
         app.repos.state.groups.push(crate::model::RepoGroup {
             account: "Acct".to_string(),
@@ -2673,7 +2673,7 @@ mod recent_tests {
             .status()
             .expect("git init");
 
-        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        let mut app = KovaApp::with_accounts_path(Some(path));
         app.repos.state.listed = true;
         app.repos.state.groups.push(crate::model::RepoGroup {
             account: "Personal".to_string(),
@@ -2784,7 +2784,7 @@ mod hover_and_marks {
         let cache = dir.path().join("repos.cache");
         std::fs::write(
             &cache,
-            "gitwho repos cache 1\nPersonal\tgithub\tzulezhe/probe\t1\thttps://github.com/zulezhe/probe.git\t\t\t2026-12-01T00:00:00Z\t\t0\t0\t\n",
+            "kova repos cache 1\nPersonal\tgithub\tzulezhe/probe\t1\thttps://github.com/zulezhe/probe.git\t\t\t2026-12-01T00:00:00Z\t\t0\t0\t\n",
         )
         .expect("write cache");
 
@@ -2851,7 +2851,7 @@ mod toolbar_alignment {
     fn the_toolbar_icons_are_on_the_lights_line() {
         let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
-        let mut app = GitwhoApp::default();
+        let mut app = KovaApp::default();
         ctx.frame(&mut target, &mut app);
 
         let node = ctx
@@ -2910,7 +2910,7 @@ mod sidebar_order {
         )
         .expect("write config");
 
-        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        let mut app = KovaApp::with_accounts_path(Some(path));
         app.repos.state.listed = true;
         app.repos.state.groups.push(crate::model::RepoGroup {
             account: "Personal".to_string(),
@@ -3026,7 +3026,7 @@ mod toolbar_sidebar_tests {
         std::fs::write(dir.path().join("a.txt"), "x\n").expect("write");
         let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
-        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        let mut app = KovaApp::with_accounts_path(Some(path));
         app.files.open(dir.path());
         ctx.frame(&mut target, &mut app);
         let text = ctx
@@ -3056,7 +3056,7 @@ mod toolbar_sidebar_tests {
         let (_dir, path) = two_accounts();
         let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
-        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        let mut app = KovaApp::with_accounts_path(Some(path));
         ctx.frame(&mut target, &mut app);
         let node = ctx
             .accessibility()
@@ -3084,7 +3084,7 @@ mod toolbar_sidebar_tests {
         let (_dir, path) = two_accounts();
         let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
-        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        let mut app = KovaApp::with_accounts_path(Some(path));
         ctx.frame(&mut target, &mut app);
 
         let node = ctx
@@ -3119,7 +3119,7 @@ mod toolbar_sidebar_tests {
         let (_dir, path) = two_accounts();
         let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
-        let mut app = GitwhoApp::with_accounts_path(Some(path));
+        let mut app = KovaApp::with_accounts_path(Some(path));
         ctx.frame(&mut target, &mut app);
 
         let text = |ctx: &Context| {
@@ -3170,7 +3170,7 @@ mod inspector_tests {
     use super::*;
     use cpui::{Context, Offscreen, Shortcut};
 
-    fn app() -> GitwhoApp {
+    fn app() -> KovaApp {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("accounts.toml");
         std::fs::write(
@@ -3180,7 +3180,7 @@ mod inspector_tests {
         .expect("write");
         // The dir has to live as long as the app's reads; leak it for the test.
         std::mem::forget(dir);
-        GitwhoApp::with_accounts_path(Some(path))
+        KovaApp::with_accounts_path(Some(path))
     }
 
     /// ⌘I opens the picker; hovering an element names it and gives its
@@ -3263,7 +3263,7 @@ mod inspector_snap {
     fn snap_picker() {
         let mut ctx = Context::new(theme::kova());
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("o");
-        let mut app = GitwhoApp::default();
+        let mut app = KovaApp::default();
         ctx.frame(&mut target, &mut app);
         ctx.input.shortcuts.push(Shortcut::command('i'));
         ctx.frame(&mut target, &mut app);
@@ -3330,7 +3330,7 @@ mod picker_tree_app_probe {
         )
         .expect("write");
 
-        let mut app = GitwhoApp::with_accounts_path(Some(config));
+        let mut app = KovaApp::with_accounts_path(Some(config));
         app.files.open(&repo);
 
         let mut ctx = Context::new(theme::kova());

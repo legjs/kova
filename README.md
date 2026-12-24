@@ -15,10 +15,10 @@ provider/credential design (GitHub / Gitea / GitLab), and the R1–R15 design
 principles come from the upstream project; Kova keeps that engine and adds the
 desktop experience:
 
-- **CLI core**: `kova` (Rust; the upstream `gitwho` engine, with `gitwho` kept as a compatibility alias) — repo-scoped identity via
+- **CLI core**: `kova` (Rust; the upstream `gitwho` engine) — repo-scoped identity via
   `includeIf "hasconfig:remote.*.url:"`, per-invocation credential injection
   through `gh` / `tea` shims, never storing tokens in config.
-- **GUI**: `gitwho-gui` (crate name kept for compatibility, shipped as **kova**)
+- **GUI**: `kova-gui` (shipped as **kova**)
   — written with **[CPUI](https://crates.io/crates/cpui) 0.2**, the pure-CPU
   immediate-mode GUI framework extracted from **[winc](https://github.com/DanielCarmingham/winc)**
   (its editor/diff/minimap/settings layouts are the visual reference for Kova's
@@ -109,7 +109,7 @@ Kova homepage: <https://legjs.github.io/kova/> · install skill for AI assistant
 
 ```sh
 kova init               # dry run: lists every step, writes nothing
-kova init --write       # creates ~/.config/gitwho, scaffolds accounts.toml
+kova init --write       # creates ~/.config/kova, scaffolds accounts.toml
 kova doctor             # read-only wiring check
 kova sync               # write gitconfig rules and credential helpers
 kova exec -- <cmd>      # run with this repository's credential injected
@@ -118,9 +118,7 @@ kova publish ...        # create the repo on the account's server and push
 
 `kv` is the short alias for the same CLI: `kv init`, `kv exec -- gh ...`,
 `kv whoami`, etc. `kova` remains the primary name (and the name generated
-wiring uses); the legacy `gitwho` command also remains as a compatibility
-alias. Config files still live in `~/.config/gitwho/` so existing setups
-keep working.
+wiring uses).
 
 The CLI prints in English by default and Simplified Chinese when the
 language is set: `kova config lang zh-CN`, the GUI settings page (通用 ›
@@ -139,12 +137,12 @@ builds on Linux.
 cargo build --release --workspace
 
 # bundle kova.app (same layout as the release artifacts)
-cargo build --release -p gitwho-gui
+cargo build --release -p kova-gui
 APP=dist/kova.app
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
-cp target/release/gitwho-gui "$APP/Contents/MacOS/kova"
-cp gitwho-gui/resources/Info.plist "$APP/Contents/Info.plist"
-cp gitwho-gui/resources/kova.icns "$APP/Contents/Resources/kova.icns"
+cp target/release/kova-gui "$APP/Contents/MacOS/kova"
+cp kova-gui/resources/Info.plist "$APP/Contents/Info.plist"
+cp kova-gui/resources/kova.icns "$APP/Contents/Resources/kova.icns"
 # Sparkle is not linked into the Rust binary; it is loaded from the bundle.
 curl -fsSL https://github.com/sparkle-project/Sparkle/releases/download/2.11.0/Sparkle-2.11.0.tar.xz -o /tmp/Sparkle.tar.xz
 mkdir -p /tmp/sparkle && tar -xJf /tmp/Sparkle.tar.xz -C /tmp/sparkle
@@ -159,8 +157,8 @@ plus the `kova-<version>-macos-arm64` and `kv-<version>-macos-arm64` CLI
 binaries) are attached to
 [GitHub Releases](https://github.com/legjs/kova/releases).
 
-The GUI's own settings live in `~/.config/gitwho/gui.toml`; the CLI uses
-`~/.config/gitwho/accounts.toml` (override with `GITWHO_CONFIG`).
+The GUI's own settings live in `~/.config/kova/gui.toml`; the CLI uses
+`~/.config/kova/accounts.toml` (override with `KOVA_CONFIG`).
 
 ## Automatic builds
 

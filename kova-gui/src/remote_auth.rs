@@ -9,7 +9,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use gitwho::sources::Runner;
+use kova::sources::Runner;
 
 use crate::remote_http::{
     encode_query, encode_uri_component, header_value, redact, HttpRequest, HttpTransport,
@@ -18,11 +18,11 @@ use crate::remote_http::{
 
 /// Reads the account's GitHub token from gh without mutating global state.
 pub fn github_token(
-    account: &gitwho::config::Account,
+    account: &kova::config::Account,
     runner: &dyn Runner,
 ) -> Result<String, RemoteError> {
     let owner = account.token_owner();
-    let token = gitwho::sources::token(runner, &owner)
+    let token = kova::sources::token(runner, &owner)
         .map_err(|error| RemoteError::auth(error.to_string()))?;
     let token = token.trim().to_string();
     if token.is_empty() {
@@ -126,7 +126,7 @@ fn base64(value: &[u8]) -> String {
 
 impl GitlabSession {
     pub fn open(
-        account: &gitwho::config::Account,
+        account: &kova::config::Account,
         runner: &dyn Runner,
         http: Arc<dyn HttpTransport>,
     ) -> Result<Self, RemoteError> {
@@ -318,9 +318,9 @@ mod tests {
     use std::collections::{HashMap, VecDeque};
     use std::sync::{Arc, Mutex};
 
-    use gitwho::config::Account;
-    use gitwho::provider::Provider;
-    use gitwho::sources::{Captured, MapRunner};
+    use kova::config::Account;
+    use kova::provider::Provider;
+    use kova::sources::{Captured, MapRunner};
 
     use crate::remote_http::{HttpRequest, HttpResponse};
 

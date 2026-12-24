@@ -1,4 +1,4 @@
-# gitwho
+# kova
 
 Pick the right git identity **and** the right credentials for a repository —
 automatically, wherever that repository lives on disk — across multiple hosted
@@ -24,10 +24,10 @@ resolution, the credential helper, a shim executed with the shim dir first on
 rust:1.88-bookworm`, copying the tree in rather than building in the mount.
 x86-64 Linux is still only covered by CI.
 
-**Windows is unverified in the strong sense.** `%APPDATA%\gitwho` in
+**Windows is unverified in the strong sense.** `%APPDATA%\kova` in
 `src/paths.rs`, the `.cmd` shim and `PATHEXT` lookup in `src/shim.rs`, and the
 same lookup when `sources::ProcessRunner` finds `gh.exe`/`tea.exe` for a token
-are unit-tested as pure functions from macOS; none has ever run on Windows. gitwho
+are unit-tested as pure functions from macOS; none has ever run on Windows. kova
 neither applies nor checks ACLs there: `doctor`'s permission check is
 unix-only and does nothing on Windows. **Do not describe any of it as working.**
 
@@ -50,37 +50,37 @@ still *builds* elsewhere.
   produces a *working but incorrect* account is a bug, not a convenience. This
   is why `Resolved` carries a `reason` and why `Unmatched` is distinct from
   `Default`.
-- **Secrets never enter this repo, and gitwho stores none** (R10).
+- **Secrets never enter this repo, and kova stores none** (R10).
   `accounts.toml` names a provider and a login; the CLIs hold the tokens.
   Never echo a token value — fingerprints or prefixes only, including in test
   output and error messages.
 - **No global mutable credential state** (R9). No `gh auth switch`-style
   process-wide active account. Per-process / per-invocation only.
 - **Resolution is on the hot path** (R15). It runs on every CLI invocation and
-  every git transport operation; gitwho's own share is held to
+  every git transport operation; kova's own share is held to
   single-digit-to-low-double-digit milliseconds. The token fetch on top costs
   `gh` ~60 ms (one spawn) or `tea` ~14 ms + ~17 ms median (two spawns).
 - **Nothing personal in the repo.** Fixtures and examples use `example.com`,
   `acme-*` and placeholder account names. Real accounts, orgs, emails and
-  hostnames belong in `~/.config/gitwho/accounts.toml`, never here.
+  hostnames belong in `~/.config/kova/accounts.toml`, never here.
 - YAGNI. This replaces a working-ish shell setup; scope creep is the main risk.
 
 ## Tooling
 
-### The GUI: `gitwho-gui`
+### The GUI: `kova-gui`
 
-**Visual design single source of truth: `docs/gitwho原型.html`.** Every UI
+**Visual design single source of truth: `docs/kova原型.html`.** Every UI
 change is checked against that prototype before it is called done — layout,
 colors, component shapes and copy style must match it; when this note and the
 prototype disagree, the prototype wins.
 
 The repo has a second entry point: a CPUI (pure-CPU rendering, no GPU
-context) desktop app in `gitwho-gui/`, with five panels -- accounts,
+context) desktop app in `kova-gui/`, with five panels -- accounts,
 resolution, repositories, doctor, history. Its interface is in Chinese; the CLI's is
 in English, and that difference is deliberate.
 
 It is a **local tool**: not published, not in the dist release matrix, and
-verified on macOS only. Its domain logic calls the `gitwho` library rather
+verified on macOS only. Its domain logic calls the `kova` library rather
 than reimplementing any of it -- the panels' decisions are the library's
 answers, formatted for a screen.
 
@@ -99,7 +99,9 @@ tooling still works, but **drive it with `jj`**:
 - `jj bookmark set main -r @-` then `jj git push` — bookmarks are jj's
   branches; they do **not** move automatically. Move `main` explicitly before
   pushing.
-- `main@origin` is tracked. Remote: `github.com/DanielCarmingham/gitwho`.
+- `main@kova` and `main@upstream` are tracked. `kova` is this project's remote
+  (`github.com/legjs/kova`); `upstream` is the project this one was forked from
+  and is kept only for cherry-picks — never push there.
 - Don't mix `git commit` into a jj workflow here; use `jj` and let colocation
   export to git.
 
@@ -194,7 +196,7 @@ re-run `dist generate`. `ci.yml` is hand-written and is not generated.
 Two prerequisites live outside this repo, and both fail only at the *last* job,
 after the builds have already run:
 
-- the `DanielCarmingham/homebrew-tap` repository must exist;
+- the `legjs/homebrew-tap` repository must exist;
 - this repository needs a `HOMEBREW_TAP_TOKEN` secret — a PAT with write access
   to that tap. That exact name is what dist's generated job reads.
 
@@ -226,15 +228,15 @@ Choices worth not re-litigating:
 ```sh
 cargo test                              # 318 pass, 0 ignored
 cargo clippy --all-targets -- -D warnings
-gitwho doctor                           # read-only; exits non-zero on problems
+kova doctor                           # read-only; exits non-zero on problems
 ```
 
 `doctor` is the integration check. It never prints a secret value, so its
 output is safe to paste.
 
-**`cargo build` can leave `target/debug/gitwho` stale, silently.** Observed
+**`cargo build` can leave `target/debug/kova` stale, silently.** Observed
 twice on 2026-09-23. The compile succeeds and writes a fresh
-`target/debug/deps/gitwho-<hash>`, but the uplift to the named path is skipped
+`target/debug/deps/kova-<hash>`, but the uplift to the named path is skipped
 because the build-profile fingerprint claims it is current -- `cargo build`
 reports "Finished in 0.07s" even right after `touch src/main.rs`, and deleting
 the binary recreates it with the *old* mtime from a cached artifact.
@@ -251,9 +253,9 @@ then finishes in 0.07s holding the *packaged* build's binary. It generalises:
 two source trees of the same package version sharing one `CARGO_TARGET_DIR`
 reuse each other's artifacts, so testing a second copy that way silently
 re-runs the first copy's tests (seen 2026-09-26). `build.rs` now defends its
-own output against this, and `gitwho --version` showing no `-dev` suffix on a
+own output against this, and `kova --version` showing no `-dev` suffix on a
 local build is the tell.
 
-Check `stat -f "%Sm" target/debug/gitwho` against the source before trusting a
-manual run, and fix it with `cargo clean -p gitwho`. Releases are unaffected:
+Check `stat -f "%Sm" target/debug/kova` against the source before trusting a
+manual run, and fix it with `cargo clean -p kova`. Releases are unaffected:
 `cargo publish` and `dist build` compile from their own directories.

@@ -4,7 +4,7 @@
 
 **Goal:** kova CLI 的用户可见输出支持 English / 简体中文，可通过 `kova config lang`、GUI 设置页和 `KOVA_LANG` 环境变量设置。
 
-**Architecture:** 新增 lib 侧 `cli_i18n`（双语查表、语言解析、进程级当前语言），语言持久化在 `~/.config/gitwho/gui.toml` 的 `[cli] language` 段（GUI 与 CLI 共用该文件），`main()` 启动时初始化。clap 帮助文本改为按当前语言注入的双语常量。lib thiserror 错误 v1 保持英文（已批准的取舍）。
+**Architecture:** 新增 lib 侧 `cli_i18n`（双语查表、语言解析、进程级当前语言），语言持久化在 `~/.config/kova/gui.toml` 的 `[cli] language` 段（GUI 与 CLI 共用该文件），`main()` 启动时初始化。clap 帮助文本改为按当前语言注入的双语常量。lib thiserror 错误 v1 保持英文（已批准的取舍）。
 
 **Tech Stack:** Rust, clap 4 derive, toml_edit（GUI 已依赖），既有 tests/cli.rs 集成测试 + GUI 离屏测试。
 
@@ -17,7 +17,7 @@
 - 缺翻译回退英文原文；禁止空串（R8）。
 - 语言解析在进程启动一次完成，之后查表零分配（R15）。
 - 不翻译：git/gh/tea 子进程输出、sync 写入 gitconfig 的注释、lib thiserror 错误 Display（v1 批准取舍）。
-- lib（root crate `gitwho`）不得依赖 GUI crate；CLI 的 Lang 枚举独立于 GUI 的。
+- lib（root crate `kova`）不得依赖 GUI crate；CLI 的 Lang 枚举独立于 GUI 的。
 - GUI 设置保存走现有原子写（settings.rs）。
 
 ## Review Focus
@@ -33,10 +33,10 @@
 - Create: `src/cli_i18n.rs` — `CliLang`、解析优先级、`t`/`tf` 查表、进程级当前语言、`init()`。
 - Modify: `src/lib.rs` — `pub mod cli_i18n;`
 - Modify: `src/main.rs` — `main()` 调 `cli_i18n::init()`；全部 println/eprintln 换 `cli_i18n::t`/`tf`；clap 帮助双语注入；新增 `config lang` 子命令。
-- Modify: `gitwho-gui/src/settings.rs` — `Settings` 加 `cli_language`，读写 `[cli] language`。
-- Modify: `gitwho-gui/src/settings_dialog.rs` — 通用页加「CLI 输出语言」行。
-- Modify: `gitwho-gui/src/i18n.rs` — 新增 GUI 文案条目。
-- Test: `src/cli_i18n.rs` 内联测试、`tests/cli.rs`、`gitwho-gui/src/settings.rs`/`settings_dialog.rs` 内联测试。
+- Modify: `kova-gui/src/settings.rs` — `Settings` 加 `cli_language`，读写 `[cli] language`。
+- Modify: `kova-gui/src/settings_dialog.rs` — 通用页加「CLI 输出语言」行。
+- Modify: `kova-gui/src/i18n.rs` — 新增 GUI 文案条目。
+- Test: `src/cli_i18n.rs` 内联测试、`tests/cli.rs`、`kova-gui/src/settings.rs`/`settings_dialog.rs` 内联测试。
 
 ---
 
@@ -65,7 +65,7 @@
   ```
 
 - [ ] **Step 1: 失败测试**（内联）：locale 检测 zh/en/未知回退 En；`t` 两种语言取值、`tf` 占位；`from_code` 垃圾值 None；`saved_language` 读临时 gui.toml 的 en/zh-CN/缺失/坏值。
-- [ ] **Step 2: 跑 `cargo test -p gitwho cli_i18n` 确认失败**
+- [ ] **Step 2: 跑 `cargo test -p kova cli_i18n` 确认失败**
 - [ ] **Step 3: 实现**（AtomicU8 存 CURRENT；from_locales 沿用 zh-hant→ZhTw 等规则，对齐 GUI `language_from_locales`）
 - [ ] **Step 4: 测试通过 + fmt**
 - [ ] **Step 5: `jj describe -m "cli: cli_i18n language module"` + `jj new`**
@@ -82,13 +82,13 @@
 - [ ] **Step 1: 失败测试**（tests/cli.rs）：`KOVA_LANG=zh-CN kova --help` 含中文；`kova config lang zh-CN` 后 `kova accounts` 表头中文（同一 HOME）；`KOVA_LANG=en` 覆盖回英文；`config lang 未知值` 非零退出。既有英文测试不传 KOVA_LANG 时全部不变。
 - [ ] **Step 2: 确认失败**
 - [ ] **Step 3: 实现**：init()；逐条替换 println/eprintln 为 `t!("en","zh")`（~90 处，占位用 tf）；clap：derive 的 about/help 保留英文为默认，运行时 `Cli::command()` 后用 `Command::mut_args` + `mut_subcommands` 注入当前语言的 help（双语常量集中在 main.rs 顶部）；`config lang` 写 toml_edit 保留 decor、原子写。
-- [ ] **Step 4: `cargo test -p gitwho` 全绿 + fmt + clippy**
+- [ ] **Step 4: `cargo test -p kova` 全绿 + fmt + clippy**
 - [ ] **Step 5: 提交**
 
 ### Task 3: GUI 设置页 + Settings 字段
 
 **Files:**
-- Modify: `gitwho-gui/src/settings.rs`、`settings_dialog.rs`、`i18n.rs`
+- Modify: `kova-gui/src/settings.rs`、`settings_dialog.rs`、`i18n.rs`
 
 **Interfaces:**
 - Consumes: `crate::i18n::Lang`（GUI 侧）。
@@ -97,7 +97,7 @@
 - [ ] **Step 1: 失败测试**：settings round-trip 含 `[cli] language = "zh-CN"`；设置页渲染「CLI 输出语言」行；选择保存后文件含该字段；坏值回退 None。
 - [ ] **Step 2: 确认失败**
 - [ ] **Step 3: 实现**（parse/serialize 加字段；通用页 row + select 四选项；沿用原子写）
-- [ ] **Step 4: `cargo test -p gitwho-gui` 全绿 + fmt**
+- [ ] **Step 4: `cargo test -p kova-gui` 全绿 + fmt**
 - [ ] **Step 5: 提交**
 
 ### Task 4: 收尾验证

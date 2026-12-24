@@ -11,7 +11,7 @@
 //! so each state (authorized, missing, tool not installed, failure) is
 //! reachable without a real `gh`, `tea` or keychain.
 
-use gitwho::sources::Captured;
+use kova::sources::Captured;
 
 /// Runs a command, optionally feeding stdin.
 pub trait CommandRun {

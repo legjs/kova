@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>gitwho · macOS GUI 原型</title>
+<title>kova · macOS GUI 原型</title>
 <style>
   :root{
     --bg:#f6f6f7; --side:#ececef; --card:#fff; --line:#e3e3e6;
@@ -137,7 +137,7 @@
 <div class="window">
   <div class="titlebar">
     <div class="lights"><i class="light l1"></i><i class="light l2"></i><i class="light l3"></i></div>
-    <div class="appname">gitwho <span id="tbSub">账号</span></div>
+    <div class="appname">kova <span id="tbSub">账号</span></div>
   </div>
   <div class="body">
     <div class="side">
@@ -147,7 +147,7 @@
       <div class="nav" data-p="doctor"><svg class="ico" viewBox="0 0 16 16" fill="currentColor"><path d="M8 1.2 14 3.5v4c0 3.6-2.4 6.5-6 7.3-3.6-.8-6-3.7-6-7.3v-4L8 1.2Zm-.6 4.3v3.6h1.3V5.5H7.4Zm0 4.8v1.3h1.3v-1.3H7.4Z"/></svg>诊断</div>
       <div class="nav" data-p="history"><svg class="ico" viewBox="0 0 16 16" fill="currentColor"><path d="M8 1.5a6.5 6.5 0 1 1-6.4 7.7h1.5A5 5 0 1 0 4 4.9l1.8 1.8H1.5V2.4l1.6 1.6A6.5 6.5 0 0 1 8 1.5Zm-.8 3v3.3l2.6 1.6.7-1.1-1.9-1.1V4.5H7.2Z"/></svg>历史</div>
       <div class="side-foot">
-        <b>gitwho-gui</b> · macOS<br>CLI 与 GUI 共用同一引擎<br>接线操作仅供 CLI
+        <b>kova-gui</b> · macOS<br>CLI 与 GUI 共用同一引擎<br>接线操作仅供 CLI
       </div>
     </div>
     <div class="main">
@@ -272,17 +272,17 @@
           <div class="card">
             <div class="card-b">
               <div class="chk"><div class="mark mk-g">✓</div><div><b>git 版本 ≥ 2.36</b><div class="muted">支持 hasconfig:remote.*.url: 条件注入</div></div></div>
-              <div class="chk"><div class="mark mk-g">✓</div><div><b>includeIf 规则已生成</b><div class="muted mono">~/.config/git/config.d/gitwho-*.inc</div></div></div>
+              <div class="chk"><div class="mark mk-g">✓</div><div><b>includeIf 规则已生成</b><div class="muted mono">~/.config/git/config.d/kova-*.inc</div></div></div>
               <div class="chk"><div class="mark mk-g">✓</div><div><b>credential helper 已接线</b><div class="muted">按 URL 给对应账号 token，克隆不存在的仓库也能选对</div></div></div>
               <div class="chk"><div class="mark mk-g">✓</div><div><b>accounts.toml 格式校验通过</b><div class="muted">3 个账号 · 无重复 match · 无 secret 字段</div></div></div>
               <div class="chk"><div class="mark mk-g">✓</div><div><b>gh / tea CLI 可读取 work 账号</b><div class="muted">token 现读现用，配置里没有副本</div></div></div>
-              <div class="chk"><div class="mark mk-o">!</div><div><b>环境变量 GITHUB_TOKEN 存在</b><div class="muted">疑似凭据泄漏，其他子进程可读到；建议清除后改用 gitwho exec 按调用注入</div></div></div>
+              <div class="chk"><div class="mark mk-o">!</div><div><b>环境变量 GITHUB_TOKEN 存在</b><div class="muted">疑似凭据泄漏，其他子进程可读到；建议清除后改用 kova exec 按调用注入</div></div></div>
               <div class="chk"><div class="mark mk-o">!</div><div><b>仓库 /tmp/old-repo 未匹配任何规则</b><div class="muted">将回退默认身份，这是静默事故的高发场景</div></div></div>
               <div class="chk"><div class="mark mk-g">✓</div><div><b>shim 已安装</b><div class="muted">gh / tea 进入仓库自动带对应账号 token</div></div></div>
               <div class="chk"><div class="mark mk-g">✓</div><div><b>MCP 包装已同步</b><div class="muted">按调用注入单一账号凭据，用完即弃</div></div></div>
             </div>
           </div>
-          <div class="note">本面板只报告问题，不提供修改接线入口 · 修复请在 CLI 执行 <span class="mono">gitwho init</span> / <span class="mono">gitwho sync</span> · 全流程非零退出，可进 CI</div>
+          <div class="note">本面板只报告问题，不提供修改接线入口 · 修复请在 CLI 执行 <span class="mono">kova init</span> / <span class="mono">kova sync</span> · 全流程非零退出，可进 CI</div>
         </div>
 
         <!-- 历史 -->

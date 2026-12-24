@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Replace per-account `env`/`gitCredential` declarations and gitwho's secret store with a built-in provider table and tokens read on demand from `gh` and `tea`.
+**Goal:** Replace per-account `env`/`gitCredential` declarations and kova's secret store with a built-in provider table and tokens read on demand from `gh` and `tea`.
 
 **Architecture:** A new `provider` module holds, per provider, the variables its tools read. `sources::token` fetches an account's token from its provider's CLI (`gh auth token --user`, or a guarded `tea login helper get`). `exec`, the credential helper and `doctor` all derive from provider + token, so `accounts.toml` says only what an account *is*. Phase A switches every consumer over; phase B deletes the now-unreachable store.
 
@@ -20,7 +20,7 @@
 - Wrong-and-quiet is a bug (R8): no fallback to another source, another account, or ambient variables.
 - Comments: default to none. Only *why* the code cannot say; no narration, no changelog comments. Public items keep their `///` docs (project convention).
 - Platform differences are parameters, never `cfg!` branches the tests cannot reach (see CLAUDE.md).
-- `cargo build` can leave `target/debug/gitwho` stale: before trusting a manual run, compare `stat -f "%Sm" target/debug/gitwho` with the source, and `cargo clean -p gitwho` if it lags.
+- `cargo build` can leave `target/debug/kova` stale: before trusting a manual run, compare `stat -f "%Sm" target/debug/kova` with the source, and `cargo clean -p kova` if it lags.
 - Provider values: `github` | `gitea` | `forgejo` (alias of `gitea`), exact lowercase.
 - Provider table, verbatim:
 
@@ -88,7 +88,7 @@
 - [ ] **Step 1: Write the failing tests** — create `tests/provider.rs`:
 
 ```rust
-use gitwho::provider::{always_cleared, Provider, Value};
+use kova::provider::{always_cleared, Provider, Value};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -153,7 +153,7 @@ fn the_cli_that_holds_each_providers_token() {
     assert_eq!(Provider::Gitea.cli(), "tea");
 }
 
-/// Fallbacks are read by tools but never set by gitwho: gh reads GITHUB_TOKEN
+/// Fallbacks are read by tools but never set by kova: gh reads GITHUB_TOKEN
 /// when GH_TOKEN is empty, so a stray one in the shell would answer for the
 /// wrong account unless it is cleared.
 #[test]
@@ -174,7 +174,7 @@ fn always_cleared_is_every_provider_variable_plus_the_fallbacks() {
 - [ ] **Step 2: Run to verify it fails**
 
 Run: `cargo test --test provider`
-Expected: compile error, `could not find provider in gitwho`.
+Expected: compile error, `could not find provider in kova`.
 
 - [ ] **Step 3: Implement** — create `src/provider.rs`:
 
@@ -204,7 +204,7 @@ pub enum Value {
     Url,
 }
 
-/// Read by these tools but never set by gitwho, so cleared all the same.
+/// Read by these tools but never set by kova, so cleared all the same.
 pub const FALLBACKS: &[&str] = &[
     "GITHUB_TOKEN",
     "GH_ENTERPRISE_TOKEN",
@@ -281,7 +281,7 @@ jj new
 - Test: `tests/token.rs`
 
 **Interfaces:**
-- Consumes: `gitwho::provider::Provider` (Task 1).
+- Consumes: `kova::provider::Provider` (Task 1).
 - Produces:
   - `pub trait Runner { fn run(&self, program: &str, args: &[&str]) -> std::io::Result<Option<Captured>>; fn run_input(&self, program: &str, args: &[&str], input: &str) -> std::io::Result<Option<Captured>>; }`
   - `impl MapRunner { pub fn calls(&self) -> Vec<(String, Option<String>)> }` — every invocation as `(MapRunner::key(program, args), stdin)`.
@@ -302,8 +302,8 @@ The existing `fetch`, `value_for`, `SourceError`, `ValueError`, `KNOWN_SOURCES` 
 
 use std::collections::HashMap;
 
-use gitwho::provider::Provider;
-use gitwho::sources::{token, Captured, MapRunner, TokenOwner};
+use kova::provider::Provider;
+use kova::sources::{token, Captured, MapRunner, TokenOwner};
 
 const TOKEN: &str = "tok_do_not_print";
 
@@ -721,7 +721,7 @@ pub enum TokenError {
     NoTeaLogin { account: String, url: String },
     #[error(
         "{account}: tea has {count} logins for {url} ({names}) and cannot be told which to use, \
-         so gitwho will not guess; keep one with `tea login delete`"
+         so kova will not guess; keep one with `tea login delete`"
     )]
     AmbiguousTeaLogin {
         account: String,
@@ -991,7 +991,7 @@ Delete the files whose subject is gone: `jj file untrack` is not needed — just
 ```rust
 //! Stand-ins for `gh` and `tea`, for tests that run the real binary.
 //!
-//! Each answers the questions gitwho asks — a login's token, and for tea which
+//! Each answers the questions kova asks — a login's token, and for tea which
 //! logins exist — from files in a temp directory. Any other invocation reports
 //! which variables it was handed, never their values (R10).
 
@@ -1109,7 +1109,7 @@ fn write_script(path: &Path, body: &str) {
 - [ ] **Step 3: Write the new config tests.** In `tests/config.rs`: in `the_shipped_example_config_parses`, delete the `for account in &config.accounts { for spec in &account.env { … } }` loop (there is no `env` any more) and instead assert the example exercises both providers:
 
 ```rust
-    use gitwho::provider::Provider;
+    use kova::provider::Provider;
     assert!(config.accounts.iter().any(|a| a.provider == Provider::Github));
     assert!(config.accounts.iter().any(|a| a.provider == Provider::Gitea));
 ```
@@ -1163,7 +1163,7 @@ fn a_forgejo_account_parses_as_gitea() {
         "{HEAD}provider = \"forgejo\"\nlogin = \"a\"\nurl = \"https://git.example.net\"\n"
     ))
     .unwrap();
-    assert_eq!(config.accounts[0].provider, gitwho::provider::Provider::Gitea);
+    assert_eq!(config.accounts[0].provider, kova::provider::Provider::Gitea);
     assert_eq!(config.accounts[0].url.as_deref(), Some("https://git.example.net"));
 }
 ```
@@ -1173,9 +1173,9 @@ fn a_forgejo_account_parses_as_gitea() {
 ```rust
 use std::collections::HashMap;
 
-use gitwho::config::Config;
-use gitwho::exec::{plan_cleared, plan_env};
-use gitwho::sources::{Captured, MapRunner};
+use kova::config::Config;
+use kova::exec::{plan_cleared, plan_env};
+use kova::sources::{Captured, MapRunner};
 
 const ACCOUNTS: &str = r#"
     [defaults]
@@ -1222,7 +1222,7 @@ fn tools() -> MapRunner {
     ]))
 }
 
-fn set_of(plan: &gitwho::exec::EnvPlan) -> Vec<(&str, &str)> {
+fn set_of(plan: &kova::exec::EnvPlan) -> Vec<(&str, &str)> {
     plan.set.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect()
 }
 
@@ -1292,9 +1292,9 @@ fn a_command_that_establishes_credentials_gets_everything_cleared_and_nothing_se
 ```rust
 use std::collections::HashMap;
 
-use gitwho::config::Config;
-use gitwho::credential::{respond, Request};
-use gitwho::sources::{Captured, MapRunner};
+use kova::config::Config;
+use kova::credential::{respond, Request};
+use kova::sources::{Captured, MapRunner};
 
 const ACCOUNTS: &str = r#"
     [defaults]
@@ -1340,7 +1340,7 @@ Then in every remaining test: `respond(&config, &backend(), &no_sources(), …)`
 ```rust
 /// Forgejo checks the username against the token's owner; GitHub ignores it.
 #[test]
-fn the_username_is_the_accounts_login_not_its_gitwho_name() {
+fn the_username_is_the_accounts_login_not_its_kova_name() {
     let config = Config::parse(ACCOUNTS).unwrap();
     let request = Request::parse("protocol=https\nhost=github.com\npath=WorkOrg/thing.git\n");
     let credential = respond(&config, &tools(), &request, None).unwrap();
@@ -1377,7 +1377,7 @@ pub enum ConfigError {
         #[source]
         source: std::io::Error,
     },
-    #[error("{place} uses `{field}`, which gitwho no longer reads: {instead}. See docs/accounts.toml.example")]
+    #[error("{place} uses `{field}`, which kova no longer reads: {instead}. See docs/accounts.toml.example")]
     Removed {
         place: String,
         field: &'static str,
@@ -1445,7 +1445,7 @@ const REMOVED_FROM_ACCOUNTS: &[(&str, &str)] = &[
 ];
 
 const REMOVED_FROM_DEFAULTS: &[(&str, &str)] =
-    &[("secretBackend", "gitwho stores no secrets any more; delete it")];
+    &[("secretBackend", "kova stores no secrets any more; delete it")];
 
 impl Account {
     /// Who to ask for this account's token.
@@ -1633,7 +1633,7 @@ pub fn respond(
 - [ ] **Step 10: Update `src/sync.rs` `served_hosts`.** Delete the `if account.git_credential.is_none() { continue; }` block and replace the function's doc comment with:
 
 ```rust
-/// The hosts gitwho serves credentials for, in declaration order, deduplicated.
+/// The hosts kova serves credentials for, in declaration order, deduplicated.
 ///
 /// Every account has a token now, so every host an account claims is served.
 /// A hostname only ever used over ssh is harmless here: git consults a
@@ -1647,7 +1647,7 @@ In `tests/sync.rs`, delete `an_account_with_no_git_credential_claims_no_host` an
 ```rust
 //! Reading an account's token from the CLI that already holds it.
 //!
-//! There is no second copy: gh and tea keep the token, and gitwho asks for it
+//! There is no second copy: gh and tea keep the token, and kova asks for it
 //! per invocation. A copy goes stale the moment the original is rotated, and a
 //! stale credential is present, plausible and wrong -- the failure R8 refuses.
 //!
@@ -1741,7 +1741,7 @@ fn check_ambient(env: &BTreeMap<String, String>, findings: &mut Vec<Finding>) {
 
 - [ ] **Step 13: Update `tests/doctor.rs`.**
 
-Imports: drop `Backend`, `EnvBackend`; keep `BackendKind, Choice, Source`; import `gitwho::sources::{Captured, MapRunner}` if not already.
+Imports: drop `Backend`, `EnvBackend`; keep `BackendKind, Choice, Source`; import `kova::sources::{Captured, MapRunner}` if not already.
 
 Replace `stocked_backend()` with:
 
@@ -1769,7 +1769,7 @@ fn stocked_runner() -> MapRunner {
 }
 ```
 
-`run_with(config, backend, ambient, wiring)` becomes `run_with(config: &Config, runner: &dyn gitwho::sources::Runner, ambient, wiring)` and calls `doctor::run(config, runner, ambient, wiring, &store_at(dir.path()))`. Replace every `&stocked_backend()` argument with `&stocked_runner()`.
+`run_with(config, backend, ambient, wiring)` becomes `run_with(config: &Config, runner: &dyn kova::sources::Runner, ambient, wiring)` and calls `doctor::run(config, runner, ambient, wiring, &store_at(dir.path()))`. Replace every `&stocked_backend()` argument with `&stocked_runner()`.
 
 Delete these tests and helpers (their subject is gone): `a_declared_secret_with_no_stored_value_is_a_problem`, `WITH_A_SOURCE`, `gh_holding`, `run_with_sources`, `a_referenced_variable_is_not_reported_as_missing_from_the_store`, `a_referenced_variable_is_reported_with_its_source_and_a_fingerprint`, `a_reference_the_tool_cannot_answer_is_a_problem`, `a_referenced_variable_sitting_in_the_environment_still_warns`, `tea_config`, `problem_messages`, `a_gitea_token_without_an_instance_url_is_a_problem`, `a_gitea_instance_url_without_a_token_is_a_problem`, `gitea_mcp_variables_beside_teas_are_not_a_problem`. Keep `no_sources()`.
 
@@ -1820,7 +1820,7 @@ fn a_fallback_variable_in_the_environment_is_reported() {
 - [ ] **Step 14: Update `src/main.rs`.**
 
 1. Delete `Command::Renew`, `Command::Secret`, `enum SecretAction`, their `match` arms in `main`, and the functions `secret`, `account_here`, `set_target`, `read_value`, `renew`, `enum Offer`, `from_gh`, `gh_login`, `read_line`, `renewal_command`. Keep `secret_init`, `open_backend`, `choose_backend`, `secrets_path`, `identity_path` if the compiler still reports them used (`init` and `doctor_report` use some until Task 6); delete any it reports unused.
-2. `doctor_report`: replace the `open_backend(config.defaults.secret_backend…)` pair with `let choice = choose_backend(None)?;`, and the call with `gitwho::doctor::run(&config, &runner(), &ambient, &wiring, &store)`.
+2. `doctor_report`: replace the `open_backend(config.defaults.secret_backend…)` pair with `let choice = choose_backend(None)?;`, and the call with `kova::doctor::run(&config, &runner(), &ambient, &wiring, &store)`.
 3. `exec`: delete the `open_backend` lines; `return run_with(program, args, &plan_cleared());`; `let plan = plan_env(&runner(), account).map_err(|e| e.to_string())?;`
 4. `credential_get`: delete the `open_backend` lines; `respond(&config, &runner(), &request, cwd.as_deref())`.
 5. `credential`: replace the comment above `"store" | "erase"` with:
@@ -1848,34 +1848,34 @@ and replace the trailing `if !account.env.is_empty() { … }` block with
     println!("{:<30}VALUE FROM", "VARIABLE");
     for (name, value) in account.provider.variables() {
         let from = match value {
-            gitwho::provider::Value::Token => format!("{cli} login {}", account.login),
-            gitwho::provider::Value::Url => account.url.clone().unwrap_or_default(),
+            kova::provider::Value::Token => format!("{cli} login {}", account.login),
+            kova::provider::Value::Url => account.url.clone().unwrap_or_default(),
         };
         println!("{name:<30}{from}");
     }
 ```
 
-7. `init`: replace the step-2 instruction line `println!("  2. gitwho secret set <Account> <VAR>    once per token");` with `println!("  2. log gh (or tea) in as each account's `login`");`.
+7. `init`: replace the step-2 instruction line `println!("  2. kova secret set <Account> <VAR>    once per token");` with `println!("  2. log gh (or tea) in as each account's `login`");`.
 8. Remove imports the compiler reports unused.
 
 - [ ] **Step 15: Rewrite `docs/accounts.toml.example`** — keep the header's warning about `0600` and the redirect vector, update the claim about secrets, and replace the three accounts:
 
 ```toml
-# Starting point for ~/.config/gitwho/accounts.toml.
+# Starting point for ~/.config/kova/accounts.toml.
 #
 # Replace every value below. The three accounts are archetypes, not defaults:
 # a personal account, a work account told apart by organisation rather than by
 # host, and a self-hosted Gitea/Forgejo account that uses ssh and https at once.
 #
 # Contains no secrets, and never needs any. Each account names the login its
-# provider's CLI holds (`gh` or `tea`); gitwho asks that CLI for the token when
+# provider's CLI holds (`gh` or `tea`); kova asks that CLI for the token when
 # it is needed. That is what lets this file be committed to a dotfiles repo.
 #
 # Copy it into place with mode 0600:
 #
-#     mkdir -p ~/.config/gitwho && chmod 700 ~/.config/gitwho
-#     cp docs/accounts.toml.example ~/.config/gitwho/accounts.toml
-#     chmod 600 ~/.config/gitwho/accounts.toml
+#     mkdir -p ~/.config/kova && chmod 700 ~/.config/kova
+#     cp docs/accounts.toml.example ~/.config/kova/accounts.toml
+#     chmod 600 ~/.config/kova/accounts.toml
 #
 # The chmod is not hygiene, it is the point. This file is a redirect vector:
 # whoever can write it can add a `match` pattern for a host they control and be
@@ -1939,7 +1939,7 @@ paths = ["~/src/work/"]
 # GITEA_ACCESS_TOKEN + GITEA_HOST for gitea-mcp, all from this one account.
 #
 # tea hands out the first login it holds for a server whatever user is asked
-# for, so gitwho requires exactly one tea login for `url`, belonging to `login`.
+# for, so kova requires exactly one tea login for `url`, belonging to `login`.
 # Two accounts on one Gitea server are therefore not supported.
 
 [[accounts]]
@@ -1981,7 +1981,7 @@ fn names_every_variable_exec_sets_and_where_each_value_comes_from() {
 
 and change the next test (`says_when_a_value_is_read_from_another_tool_rather_than_stored`) to assert `stdout.contains("gh login work")` in place of its old source/`user` assertions, renaming it `says_which_gh_login_supplies_a_github_token`. Leave the Step-1-converted fixture alone.
 
-`tests/cli.rs` — replace `fixture(dir)` so it writes `ACCOUNTS` and returns fakes holding both logins, and make every command that spawns gitwho use `fakes.path()`:
+`tests/cli.rs` — replace `fixture(dir)` so it writes `ACCOUNTS` and returns fakes holding both logins, and make every command that spawns kova use `fakes.path()`:
 
 ```rust
 fn fixture(dir: &Path) -> FakeTools {
@@ -2005,9 +2005,9 @@ fn exec_fixture(dir: &Path) -> FakeTools {
 }
 ```
 
-and add `.env("PATH", fakes.path())` to each exec test's `Command`. `exec_scrubs_a_hostile_token_inherited_from_the_parent_shell` keeps its assertions (`GITEA_TOKEN=gitea-token` is still injected). Delete the `use gitwho::secrets::…` import.
+and add `.env("PATH", fakes.path())` to each exec test's `Command`. `exec_scrubs_a_hostile_token_inherited_from_the_parent_shell` keeps its assertions (`GITEA_TOKEN=gitea-token` is still injected). Delete the `use kova::secrets::…` import.
 
-`tests/exec_passthrough.rs` — delete `FAKE_GH`, the bin-dir script writing, `fixture.run(&["secret", "init"], None)`, `store()`, and the `GITWHO_SECRETS`/`GITWHO_IDENTITY` lines. `Fixture` gains `fakes: FakeTools`, created in `new()` with `fakes.gh_login("personal", "personal-token")` (BrandNew deliberately has no gh login); `command()` sets `.env("PATH", self.fakes.path())`. The fake gh prints `GH_TOKEN: set|unset` exactly as the old one did, so assertions stand.
+`tests/exec_passthrough.rs` — delete `FAKE_GH`, the bin-dir script writing, `fixture.run(&["secret", "init"], None)`, `store()`, and the `KOVA_SECRETS`/`KOVA_IDENTITY` lines. `Fixture` gains `fakes: FakeTools`, created in `new()` with `fakes.gh_login("personal", "personal-token")` (BrandNew deliberately has no gh login); `command()` sets `.env("PATH", self.fakes.path())`. The fake gh prints `GH_TOKEN: set|unset` exactly as the old one did, so assertions stand.
 
 `tests/init.rs` — delete `store_secret`. In `a_completed_setup_re_runs_without_duplicating_anything`, the written config becomes
 
@@ -2020,7 +2020,7 @@ email = "you@example.com"
 match = ["github.com/someone/**"]
 ```
 
-delete the `store_secret(…)` call and its comment, create `let fakes = FakeTools::new(); fakes.gh_login("someone", "fake-token");`, and give `gitwho()` a `path: &str` parameter passed to `.env("PATH", path)` (other callers pass `&std::env::var("PATH").unwrap_or_default()`). Update any assertion on the printed step-2 text to the new wording.
+delete the `store_secret(…)` call and its comment, create `let fakes = FakeTools::new(); fakes.gh_login("someone", "fake-token");`, and give `kova()` a `path: &str` parameter passed to `.env("PATH", path)` (other callers pass `&std::env::var("PATH").unwrap_or_default()`). Update any assertion on the printed step-2 text to the new wording.
 
 - [ ] **Step 17: Run everything**
 
@@ -2033,8 +2033,8 @@ Expected: clean.
 - [ ] **Step 18: Check the binary by hand** (fresh binary first, see Global Constraints):
 
 ```bash
-cargo build && ./target/debug/gitwho exec --help | tail -5
-GITWHO_CONFIG=docs/accounts.toml.example ./target/debug/gitwho whoami
+cargo build && ./target/debug/kova exec --help | tail -5
+KOVA_CONFIG=docs/accounts.toml.example ./target/debug/kova whoami
 ```
 
 Expected: `whoami` prints the `token` line and the variable table (resolution in this repo falls to the default account).
@@ -2066,7 +2066,7 @@ jj new
 - Consumes: `Runner` (Task 2), `Provider` (Task 1).
 - Produces: `pub fn tea_logins(runner: &dyn Runner) -> Vec<(String, String)>` — `(url, user)` pairs, never a token; `pub fn render(scan: &Scan, roots: &[PathBuf], logins: &Logins, tea: &[(String, String)]) -> String`.
 
-- [ ] **Step 1: Write the failing tests** — append to `tests/discover.rs` (add `Org, Scan` to its `use gitwho::discover::{…}` line):
+- [ ] **Step 1: Write the failing tests** — append to `tests/discover.rs` (add `Org, Scan` to its `use kova::discover::{…}` line):
 
 ```rust
 /// One org with `repos` repositories, enough to be proposed at 2 or more.
@@ -2084,9 +2084,9 @@ fn scan_of(host: &str, org: &str, repos: usize) -> Scan {
 #[test]
 fn a_proposed_account_parses_once_its_placeholders_are_filled() {
     let scan = scan_of("github.com", "acme-corp", 3);
-    let text = gitwho::discover::render(&scan, &[], &Default::default(), &[])
+    let text = kova::discover::render(&scan, &[], &Default::default(), &[])
         .replace("REPLACE-ME", "acme-corp");
-    let config = gitwho::config::Config::parse(&text).unwrap();
+    let config = kova::config::Config::parse(&text).unwrap();
     assert_eq!(config.accounts[0].login, "acme-corp");
 }
 
@@ -2094,7 +2094,7 @@ fn a_proposed_account_parses_once_its_placeholders_are_filled() {
 fn a_gitea_org_is_proposed_with_a_url_and_the_tea_logins_for_it() {
     let scan = scan_of("git.example.net", "acme", 3);
     let tea = vec![("https://git.example.net".to_string(), "you".to_string())];
-    let text = gitwho::discover::render(&scan, &[], &Default::default(), &tea);
+    let text = kova::discover::render(&scan, &[], &Default::default(), &tea);
     assert!(text.contains("provider = \"gitea\""), "{text}");
     assert!(text.contains("url = \"https://git.example.net\""), "{text}");
     assert!(text.contains("tea holds: you"), "{text}");
@@ -2105,8 +2105,8 @@ fn a_gitea_org_is_proposed_with_a_url_and_the_tea_logins_for_it() {
 #[test]
 fn an_unsupported_provider_is_proposed_commented_out() {
     let scan = scan_of("gitlab.com", "acme", 3);
-    let text = gitwho::discover::render(&scan, &[], &Default::default(), &[]);
-    assert!(text.contains("# gitwho does not support gitlab.com"), "{text}");
+    let text = kova::discover::render(&scan, &[], &Default::default(), &[]);
+    assert!(text.contains("# kova does not support gitlab.com"), "{text}");
     assert!(!text.contains("\n[[accounts]]\nname = \"acme\""), "{text}");
 }
 ```
@@ -2142,7 +2142,7 @@ In `render`, add the parameter `tea: &[(String, String)]` and replace the per-or
 ```rust
         let Some(provider) = provider_for(&org.host) else {
             out.push_str(&format!(
-                "# gitwho does not support {}; {}/{} is left out.\n\n",
+                "# kova does not support {}; {}/{} is left out.\n\n",
                 org.host, org.host, org.org
             ));
             continue;
@@ -2195,7 +2195,7 @@ In `render`, add the parameter `tea: &[(String, String)]` and replace the per-or
         out.push_str(&format!("match = [\"{}\"]\n\n", org.pattern()));
 ```
 
-In `src/main.rs` `discover_config`: `let tea = gitwho::discover::tea_logins(&runner());` and `render(&scan, roots, &logins, &tea)`.
+In `src/main.rs` `discover_config`: `let tea = kova::discover::tea_logins(&runner());` and `render(&scan, roots, &logins, &tea)`.
 
 - [ ] **Step 4: Run** — `cargo test --test discover` passes; then `cargo test`, clippy, fmt.
 
@@ -2217,10 +2217,10 @@ No code behaviour changes; the check is that nothing still describes `env`, `git
 
 - [ ] **Step 1: Find every stale reference**
 
-Run: `grep -rn "gitCredential\|env = \[\|secret set\|secret init\|gitwho renew\|secretBackend\|from = \"gh\"" README.md docs CLAUDE.md src site/src --include=*.md --include=*.rs --include=*.astro --include=*.example`
+Run: `grep -rn "gitCredential\|env = \[\|secret set\|secret init\|kova renew\|secretBackend\|from = \"gh\"" README.md docs CLAUDE.md src site/src --include=*.md --include=*.rs --include=*.astro --include=*.example`
 Expected: a list to work through; every hit is rewritten or removed below.
 
-- [ ] **Step 2: `EXEC_EXAMPLES` in `src/main.rs`** — replace the tea paragraph's last sentence (`It authenticates from the account's GITEA_TOKEN and GITEA_INSTANCE_URL, and silently ignores GITEA_HOST.`) with `It authenticates as the account's tea login, which exec hands it as GITEA_TOKEN and GITEA_INSTANCE_URL.` Verify with `cargo build && ./target/debug/gitwho exec --help`.
+- [ ] **Step 2: `EXEC_EXAMPLES` in `src/main.rs`** — replace the tea paragraph's last sentence (`It authenticates from the account's GITEA_TOKEN and GITEA_INSTANCE_URL, and silently ignores GITEA_HOST.`) with `It authenticates as the account's tea login, which exec hands it as GITEA_TOKEN and GITEA_INSTANCE_URL.` Verify with `cargo build && ./target/debug/kova exec --help`.
 
 - [ ] **Step 3: README.** The config sample under "The approach" becomes:
 
@@ -2228,14 +2228,14 @@ Expected: a list to work through; every hit is rewritten or removed below.
 [[accounts]]
 name     = "Work"
 provider = "github"
-login    = "you-at-work"             # the gh login; gitwho asks gh for the token
+login    = "you-at-work"             # the gh login; kova asks gh for the token
 email    = "you@example-corp.com"
 match    = ["github.com/example-corp/**"]
 ```
 
-and the sentence after it explains that `provider` decides which variables `exec` sets. In "Quick start", replace the `gitwho secret set …` block with "log `gh`/`tea` in as each account's `login` (`gh auth login`, `tea login add --url …`)". In "Commands", delete the `renew` and `secret …` lines. In "Starting a new repository", replace the `GITEA_TOKEN`/`GITEA_INSTANCE_URL`/`doctor reports…` paragraph with: "`exec` hands tea the account's token and URL under the names it reads; the account needs `provider = "gitea"`, `url` and `login`." Keep the Security section's stored-values paragraphs for Task 7.
+and the sentence after it explains that `provider` decides which variables `exec` sets. In "Quick start", replace the `kova secret set …` block with "log `gh`/`tea` in as each account's `login` (`gh auth login`, `tea login add --url …`)". In "Commands", delete the `renew` and `secret …` lines. In "Starting a new repository", replace the `GITEA_TOKEN`/`GITEA_INSTANCE_URL`/`doctor reports…` paragraph with: "`exec` hands tea the account's token and URL under the names it reads; the account needs `provider = "gitea"`, `url` and `login`." Keep the Security section's stored-values paragraphs for Task 7.
 
-- [ ] **Step 4: INSTALL.md.** Rewrite "Skipping step 2 for accounts `gh` already knows" and "Renewing a token later" into one section, "Logging the CLIs in", covering `gh auth login --hostname github.com` per GitHub login and `tea login add --url <url>` per Gitea server, the one-tea-login-per-server rule, and `doctor` reporting the exact command when a login is missing. Update "The config" sample to the new fields. Replace the two bullets added on 2026-09-25 under "Things that will bite you" (new repo; tea's variable) with: new repo bullet kept but without the variable detail, plus "**Two accounts on one Gitea server are refused.** tea cannot be told which login to use, so gitwho will not guess."
+- [ ] **Step 4: INSTALL.md.** Rewrite "Skipping step 2 for accounts `gh` already knows" and "Renewing a token later" into one section, "Logging the CLIs in", covering `gh auth login --hostname github.com` per GitHub login and `tea login add --url <url>` per Gitea server, the one-tea-login-per-server rule, and `doctor` reporting the exact command when a login is missing. Update "The config" sample to the new fields. Replace the two bullets added on 2026-09-25 under "Things that will bite you" (new repo; tea's variable) with: new repo bullet kept but without the variable detail, plus "**Two accounts on one Gitea server are refused.** tea cannot be told which login to use, so kova will not guess."
 
 - [ ] **Step 5: DESIGN.md.**
   - "Providers differ in mechanism" section: replace the "Each CLI reads its own variables" bullet with the provider table from Global Constraints, the sources for each row, and the tea measurements (0.15.1: env login needs both variables and overrides the stored login; `GITEA_HOST` ignored; helper returns the first login per host; `login ls` never prints tokens; 14 ms / 17 ms).
@@ -2265,7 +2265,7 @@ jj new
 
 **Files:**
 - Delete: `src/secrets/` (all of `mod.rs`, `age_file.rs`, `keychain.rs`, `env.rs`, `select.rs`), `tests/secrets.rs`, `tests/backend_choice.rs`
-- Modify: `src/lib.rs`, `src/sources.rs` (gains `fingerprint`), `src/doctor.rs`, `src/main.rs`, `src/init.rs:130-140` (doc comment), `src/shim.rs:281` (doc comment), `Cargo.toml`, `tests/doctor.rs`, every test setting `GITWHO_SECRETS`/`GITWHO_IDENTITY`/`GITWHO_SECRET_BACKEND`
+- Modify: `src/lib.rs`, `src/sources.rs` (gains `fingerprint`), `src/doctor.rs`, `src/main.rs`, `src/init.rs:130-140` (doc comment), `src/shim.rs:281` (doc comment), `Cargo.toml`, `tests/doctor.rs`, every test setting `KOVA_SECRETS`/`KOVA_IDENTITY`/`KOVA_SECRET_BACKEND`
 
 **Interfaces:**
 - Consumes: everything from Task 3.
@@ -2340,7 +2340,7 @@ fn check_leftovers(store: &Store, findings: &mut Vec<Finding>) {
                 Level::Warn,
                 "leftovers",
                 format!(
-                    "{} is no longer used by gitwho and still holds any token it once stored; delete it",
+                    "{} is no longer used by kova and still holds any token it once stored; delete it",
                     path.display()
                 ),
             ));
@@ -2351,22 +2351,22 @@ fn check_leftovers(store: &Store, findings: &mut Vec<Finding>) {
 
 Call `check_leftovers(store, &mut findings);` in `run` right after `check_permissions`.
 
-- [ ] **Step 5: Rework `src/main.rs`.** Delete `open_backend`, `choose_backend`, `secrets_path`, `identity_path`, `secret_init` (if still present) and every `gitwho::secrets` import. `doctor_report`'s `Store` becomes `{ dir, config: config_file, owner: gitwho::doctor::current_uid() }`. Replace `init`'s step 1 with:
+- [ ] **Step 5: Rework `src/main.rs`.** Delete `open_backend`, `choose_backend`, `secrets_path`, `identity_path`, `secret_init` (if still present) and every `kova::secrets` import. `doctor_report`'s `Store` becomes `{ dir, config: config_file, owner: kova::doctor::current_uid() }`. Replace `init`'s step 1 with:
 
 ```rust
-    // --- 1. gitwho's own directory -------------------------------------------
+    // --- 1. kova's own directory -------------------------------------------
     if store.exists() {
-        match gitwho::init::ensure_owner_only(&store, write)
+        match kova::init::ensure_owner_only(&store, write)
             .map_err(|e| format!("cannot check {}: {e}", store.display()))?
         {
-            gitwho::init::Mode::AlreadyOwnerOnly | gitwho::init::Mode::NotApplicable => {
+            kova::init::Mode::AlreadyOwnerOnly | kova::init::Mode::NotApplicable => {
                 step("ok", format!("{}", store.display()))
             }
-            gitwho::init::Mode::Tightened => step(
+            kova::init::Mode::Tightened => step(
                 "tightened",
                 format!("{} to 0700 (was group- or world-readable)", store.display()),
             ),
-            gitwho::init::Mode::WouldTighten => {
+            kova::init::Mode::WouldTighten => {
                 step("would fix", format!("{} is not 0700", store.display()))
             }
         }
@@ -2382,7 +2382,7 @@ with
 
 ```rust
 /// Only the leaf gets 0700; creating `~/.config` with that mode would be
-/// gitwho reaching past its own directory.
+/// kova reaching past its own directory.
 fn create_owner_only_dir(dir: &Path) -> Result<(), String> {
     if let Some(parent) = dir.parent() {
         std::fs::create_dir_all(parent)
@@ -2400,7 +2400,7 @@ fn create_owner_only_dir(dir: &Path) -> Result<(), String> {
 }
 ```
 
-Update the `init` doc comment: "the store must exist before a key can go in it" becomes "gitwho's directory must exist before the config can go in it".
+Update the `init` doc comment: "the store must exist before a key can go in it" becomes "kova's directory must exist before the config can go in it".
 
 - [ ] **Step 6: Delete the module and its tests.** `rm -r src/secrets tests/secrets.rs tests/backend_choice.rs`; remove `pub mod secrets;` from `src/lib.rs`. Rewrite the two doc comments that cite it: `src/init.rs` (~line 132, about `secrets::age_file` narrowing only its own directory) now says `init` creates the directory 0700 itself and only tightens one it finds looser; `src/shim.rs:281` drops the comparison with `secrets::age_file`.
 
@@ -2409,7 +2409,7 @@ Update the `init` doc comment: "the store must exist before a key can go in it" 
 Run: `rustup toolchain list | grep 1.88 && cargo +1.88 build --locked`
 If 1.88 is installed and the build succeeds, the comment becomes `# Measured: \`cargo +1.88 build --locked\` succeeds (2026-09-26). CI pins this exact version so it cannot drift.` If 1.88 is not installed, run `rustup toolchain install 1.88` first — do not write the comment without the measurement.
 
-- [ ] **Step 8: Strip store variables from tests.** Run `grep -rln "GITWHO_SECRETS\|GITWHO_IDENTITY\|GITWHO_SECRET_BACKEND" tests` and delete each `.env(...)`/`.env_remove(...)` line and array entry naming them.
+- [ ] **Step 8: Strip store variables from tests.** Run `grep -rln "KOVA_SECRETS\|KOVA_IDENTITY\|KOVA_SECRET_BACKEND" tests` and delete each `.env(...)`/`.env_remove(...)` line and array entry naming them.
 
 - [ ] **Step 9: Run everything** — `cargo test`, `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`; then `grep -rn "secrets::\|AgeFile\|keychain\|rpassword" src tests` → no hits.
 
@@ -2435,7 +2435,7 @@ jj new
 
 Run: `grep -rn -i "age file\|secrets.age\|identity.key\|keychain\|secret store\|the store\|decryption oracle\|secretBackend" README.md docs/*.md CLAUDE.md SECURITY.md`
 
-- [ ] **Step 2: DESIGN.md.** Remove the "age identity" row from the Terminology table and the sentence introducing three meanings (now two: git identity, credential). Rewrite "What this protects, and what it does not": gitwho holds no secret; tokens sit in `gh`'s keychain entry and in tea's `credentials.json.enc` (key in the keychain); anything running as the user can still ask `gh auth token` or `tea login helper get`, exactly as it could ask gitwho before — say so plainly; what gitwho still changes is exposure over time (a token in one process for one invocation). Rewrite **R10** to: "Secrets never enter this repo, and gitwho stores none: `accounts.toml` names logins, the CLIs hold tokens." Delete the R15 note about a regression test pinning store reads, and state R15's budget against the measured gh/tea costs.
+- [ ] **Step 2: DESIGN.md.** Remove the "age identity" row from the Terminology table and the sentence introducing three meanings (now two: git identity, credential). Rewrite "What this protects, and what it does not": kova holds no secret; tokens sit in `gh`'s keychain entry and in tea's `credentials.json.enc` (key in the keychain); anything running as the user can still ask `gh auth token` or `tea login helper get`, exactly as it could ask kova before — say so plainly; what kova still changes is exposure over time (a token in one process for one invocation). Rewrite **R10** to: "Secrets never enter this repo, and kova stores none: `accounts.toml` names logins, the CLIs hold tokens." Delete the R15 note about a regression test pinning store reads, and state R15's budget against the measured gh/tea costs.
 
 - [ ] **Step 3: README Security, INSTALL "What init did", CLAUDE.md** — remove store setup (`secret init`, file modes for `secrets.age`/`identity.key`); keep the `0700` dir / `0600` `accounts.toml` rules and their reason. INSTALL gains a short "Upgrading from 0.2" section: convert `accounts.toml` (fields map: `env`/`gitCredential` → delete; add `login`, and `url` for gitea), log the CLIs in, run `doctor`, then delete `secrets.age` and `identity.key` by hand once `doctor` is clean. CLAUDE.md Status paragraph: "resolver, credential helper, secret storage…" becomes "resolver, credential helper, CLI-sourced tokens…".
 
@@ -2454,9 +2454,9 @@ jj new
 
 Not a code task. Each step needs the user present; nothing here deletes a file without their say-so.
 
-- [ ] **Step 1:** Confirm tea's login for the Gitea account is the right one, with no gitwho variables set: `env -u GITEA_TOKEN -u GITEA_INSTANCE_URL -u GITEA_ACCESS_TOKEN -u GITEA_HOST /opt/homebrew/bin/tea whoami`. The user confirms the name.
-- [ ] **Step 2:** Show the user the converted `~/.config/gitwho/accounts.toml` as a diff (delete `env`, `gitCredential`; add `login` per account — the GitHub ones from their current `user = …` values; add `url` to the Gitea account) and apply it only on their approval. Keep mode `0600`.
-- [ ] **Step 3:** `cargo install --path . --locked`, check `gitwho --version` shows `-dev`, then `gitwho doctor` — expect every account `ok` under `tokens`, and `leftovers` warnings for `secrets.age` / `identity.key`.
+- [ ] **Step 1:** Confirm tea's login for the Gitea account is the right one, with no kova variables set: `env -u GITEA_TOKEN -u GITEA_INSTANCE_URL -u GITEA_ACCESS_TOKEN -u GITEA_HOST /opt/homebrew/bin/tea whoami`. The user confirms the name.
+- [ ] **Step 2:** Show the user the converted `~/.config/kova/accounts.toml` as a diff (delete `env`, `gitCredential`; add `login` per account — the GitHub ones from their current `user = …` values; add `url` to the Gitea account) and apply it only on their approval. Keep mode `0600`.
+- [ ] **Step 3:** `cargo install --path . --locked`, check `kova --version` shows `-dev`, then `kova doctor` — expect every account `ok` under `tokens`, and `leftovers` warnings for `secrets.age` / `identity.key`.
 - [ ] **Step 3b:** Time the real `tea login helper get`, which decrypts through the keychain unlike the fake logins measured so far, discarding the token: 15 runs of `printf 'protocol=https\nhost=<gitea host>\n\n' | tea login helper get >/dev/null`, median and max. Record the result in DESIGN.md's provider section beside the 14 ms / 17 ms figures; if the median exceeds ~60 ms (gh's cost), tell the user before going further.
 - [ ] **Step 4:** Through the shims: `gh api user -q .login` in a repo of each GitHub account; `tea whoami` in the Gitea repo; `git ls-remote` over https for one repo per provider.
 - [ ] **Step 5:** Tell the user `secrets.age` and `identity.key` can now be deleted, and let them do it.

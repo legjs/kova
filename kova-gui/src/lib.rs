@@ -1,4 +1,4 @@
-//! The gitwho GUI: a desktop app for reading and editing `accounts.toml`.
+//! The kova GUI: a desktop app for reading and editing `accounts.toml`.
 //!
 //! The app is written with CPUI, an immediate-mode framework that renders on
 //! the CPU. Every frame rebuilds the interface from the app's state, so there

@@ -2,6 +2,38 @@
 
 Kova 每个版本的中文与 English 更新记录。 / Release notes for every Kova version in Chinese and English.
 
+## 未发布 / Unreleased
+
+### 中文
+- 新增：GitLab 账号现在可以列出仓库。GitLab 没有对应 CLI，凭据取自 `git credential fill`（就是 clone 时存进钥匙串的那份），请求走 `curl`；钥匙串里存的是账号密码时，会像 GUI 连接对话框那样换一个 OAuth token 再用。token 只经 stdin 传递，不进命令行。
+- 项目内所有 `gitwho` 命名统一为 `kova`：Rust 包名与 lib 名、GUI crate（`gitwho-gui` → `kova-gui`）、`GITWHO_*` 环境变量 → `KOVA_*`。
+- 配置目录改为 `~/.config/kova`，shim 目录改为 `~/.local/share/kova`。
+- 不再提供 `gitwho` 兼容命令；`kv` 短命令保留。
+- **升级步骤**：把旧配置目录改名后重跑接线。
+
+  ```sh
+  mv ~/.config/gitwho ~/.config/kova
+  mv ~/.local/share/gitwho ~/.local/share/kova
+  # 把 ~/.gitconfig 的 include 路径与 ~/.zshrc 的 shims PATH 行改成 kova 路径
+  kova sync --write && kova shim install --dir ~/.local/share/kova/shims gh
+  kova doctor
+  ```
+
+### English
+- New: a GitLab account can list its repositories. GitLab has no CLI to ask, so the credential comes from `git credential fill` (the same keychain entry the clone stored) and the request is `curl`; a stored password is traded for an OAuth token the way the GUI's connect dialog already trades it. The token only ever travels on stdin, never on a command line.
+- Every `gitwho` name in the project is now `kova`: the Rust package and lib name, the GUI crate (`gitwho-gui` → `kova-gui`), and the `GITWHO_*` environment variables (`KOVA_*`).
+- The config directory is `~/.config/kova` and the shim directory is `~/.local/share/kova`.
+- The `gitwho` compatibility command is gone; the short `kv` alias stays.
+- **Upgrading**: rename the old directories, then regenerate the wiring.
+
+  ```sh
+  mv ~/.config/gitwho ~/.config/kova
+  mv ~/.local/share/gitwho ~/.local/share/kova
+  # point the include in ~/.gitconfig and the shims PATH line in ~/.zshrc at kova
+  kova sync --write && kova shim install --dir ~/.local/share/kova/shims gh
+  kova doctor
+  ```
+
 ## v0.5.0-beta.12
 
 ### 中文
@@ -62,11 +94,11 @@ Kova 每个版本的中文与 English 更新记录。 / Release notes for every 
 
 ### 中文
 - 新增短命令 `kv`：与 `kova` 是同一套 CLI，日常可以输入 `kv whoami`、`kv exec -- gh ...` 等；`kova` 仍是主命令和生成的接线里使用的名字。
-- `gitwho` 继续作为旧命令兼容入口；发布包同时包含 `kova` 与 `kv` 两个 CLI 二进制。
+- 发布包同时包含 `kova` 与 `kv` 两个 CLI 二进制。
 
 ### English
 - Added the short command `kv`: it runs the same CLI as `kova`, so daily commands can be `kv whoami`, `kv exec -- gh ...`, and so on; `kova` remains the primary command and the name baked into generated wiring.
-- `gitwho` remains a compatibility entry for the old command; release artifacts now include both the `kova` and `kv` CLI binaries.
+- Release artifacts include both the `kova` and `kv` CLI binaries.
 
 ## v0.5.0-beta.6
 
@@ -85,14 +117,14 @@ Kova 每个版本的中文与 English 更新记录。 / Release notes for every 
 ## v0.5.0-beta.5
 
 ### 中文
-- CLI 命令统一为 `kova`：直接运行 `kova init`、`kova sync`、`kova exec`、`kova whoami` 等；`gitwho` 保留为兼容别名。
+- CLI 命令统一为 `kova`：直接运行 `kova init`、`kova sync`、`kova exec`、`kova whoami` 等。
 - 新生成的 gitconfig、credential helper、shim 与 MCP 包装全部指向 `kova`；帮助、示例和错误提示同步更新。
-- 配置文件与缓存仍沿用 `~/.config/gitwho/` 以兼容已有设置。
+- 配置文件与缓存在 `~/.config/kova/`。
 
 ### English
-- Unified the CLI command as `kova`: run `kova init`, `kova sync`, `kova exec`, `kova whoami`, and so on; `gitwho` remains as a compatibility alias.
+- Unified the CLI command as `kova`: run `kova init`, `kova sync`, `kova exec`, `kova whoami`, and so on.
 - Newly generated gitconfig, credential helpers, shims, and MCP wrappers now point at `kova`; help text, examples, and error messages were updated accordingly.
-- Config files and caches stay under `~/.config/gitwho/` for compatibility with existing setups.
+- Config files and caches live under `~/.config/kova/`.
 
 ## v0.5.0-beta.4
 

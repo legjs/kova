@@ -12,11 +12,11 @@
 
 use std::path::{Path, PathBuf};
 
-use gitwho::paths::{expand_tilde, home_dir};
+use kova::paths::{expand_tilde, home_dir};
 
 /// The home directory, as the environment says.
-fn env() -> &'static gitwho::paths::Lookup<'static> {
-    &gitwho::paths::from_process
+fn env() -> &'static kova::paths::Lookup<'static> {
+    &kova::paths::from_process
 }
 
 /// A leading `~` alone is the home directory.
@@ -68,7 +68,7 @@ fn a_tilde_in_the_middle_is_not_a_tilde() {
     );
 }
 
-/// `~name` is another user's home, which gitwho cannot know.
+/// `~name` is another user's home, which kova cannot know.
 ///
 /// It is left alone rather than guessed at: expanding `~alice` to something
 /// wrong would be worse than not expanding it.
@@ -107,7 +107,7 @@ fn the_home_directory_is_home_or_userprofile() {
 /// An empty `HOME=` is not a home directory.
 ///
 /// A shell clears a variable by setting it to nothing, and treating that as
-/// a directory name would put gitwho's files in a directory called by the
+/// a directory name would put kova's files in a directory called by the
 /// empty string -- the same bug the rest of `paths` refuses.
 #[test]
 fn an_empty_home_is_not_a_home_directory() {
@@ -132,11 +132,11 @@ fn an_empty_home_is_not_a_home_directory() {
 /// project exists to prevent (R8).
 #[test]
 fn a_tilde_path_rule_matches_a_directory_under_the_home_directory() {
-    use gitwho::config::Config;
-    use gitwho::resolve::{resolve_repo, Reason};
+    use kova::config::Config;
+    use kova::resolve::{resolve_repo, Reason};
 
     let home = home_dir(&env()).expect("a home directory");
-    let root = home.join("gitwho-expand-test");
+    let root = home.join("kova-expand-test");
     let repo = root.join("scratch");
     std::fs::create_dir_all(&repo).expect("a directory");
 

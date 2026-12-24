@@ -4,11 +4,11 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use gitwho::config::Config;
-use gitwho::doctor;
-use gitwho::provider::Provider;
-use gitwho::sources::{Captured, MapRunner};
-use gitwho::sync;
+use kova::config::Config;
+use kova::doctor;
+use kova::provider::Provider;
+use kova::sources::{Captured, MapRunner};
+use kova::sync;
 
 const ACCOUNTS: &str = r#"
 [defaults]
@@ -65,8 +65,8 @@ fn a_gitlab_account_needs_its_url() {
 }
 
 /// The generated credentials file leaves the GitLab host to the system
-/// keychain -- gitwho never serves it a credential -- while GitHub hosts
-/// keep the gitwho helper.
+/// keychain -- kova never serves it a credential -- while GitHub hosts
+/// keep the kova helper.
 #[test]
 fn the_gitlab_host_is_delegated_to_osxkeychain() {
     let two = format!(
@@ -74,7 +74,7 @@ fn the_gitlab_host_is_delegated_to_osxkeychain() {
     );
     let config = Config::parse(&two).expect("parses");
     let dir = std::path::PathBuf::from("/tmp/generated-test");
-    let plan = sync::plan(&config, &dir, "/usr/local/bin/gitwho");
+    let plan = sync::plan(&config, &dir, "/usr/local/bin/kova");
     let creds = plan
         .files
         .iter()
@@ -90,10 +90,10 @@ fn the_gitlab_host_is_delegated_to_osxkeychain() {
         "the gitlab host must be delegated to the keychain: {text}"
     );
     assert!(
-        text.contains("helper = /usr/local/bin/gitwho credential"),
-        "github hosts keep the gitwho helper: {text}"
+        text.contains("helper = /usr/local/bin/kova credential"),
+        "github hosts keep the kova helper: {text}"
     );
-    // The gitlab section must NOT name the gitwho helper.
+    // The gitlab section must NOT name the kova helper.
     let gitlab_section = text
         .split("[credential \"http://192.168.13.168\"]")
         .nth(1)
@@ -103,8 +103,8 @@ fn the_gitlab_host_is_delegated_to_osxkeychain() {
         .next()
         .unwrap_or(gitlab_section);
     assert!(
-        !gitlab_section.contains("gitwho credential"),
-        "gitwho must not be the helper for the gitlab host: {gitlab_section}"
+        !gitlab_section.contains("kova credential"),
+        "kova must not be the helper for the gitlab host: {gitlab_section}"
     );
 
     // The identity rules are generated for the gitlab account as for any other.
@@ -189,7 +189,7 @@ fn gitlab_injects_nothing_and_reads_no_cli_token() {
     let account = &config.accounts[0];
     assert!(account.provider.variables().is_empty());
     assert_eq!(account.provider.cli(), None);
-    let plan = gitwho::exec::plan_env(&MapRunner::new(HashMap::new()), account)
+    let plan = kova::exec::plan_env(&MapRunner::new(HashMap::new()), account)
         .expect("a gitlab account's env plan needs no token");
     assert!(plan.set.is_empty(), "nothing is injected for gitlab");
 }

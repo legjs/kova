@@ -14,7 +14,7 @@
 ///
 /// The messages the config's own validation produces: an account with no
 /// login, a gitea account with no url, a gitea url that is not an http
-/// address, a github account with one, a field gitwho no longer reads --
+/// address, a github account with one, a field kova no longer reads --
 /// plus the messages the GUI builds for itself (a file it cannot read, a
 /// conflict, an account that is gone).
 pub fn config_error(message: &str) -> String {
@@ -53,7 +53,7 @@ pub fn config_error(message: &str) -> String {
         };
         let advice = if field == "secretBackend" {
             crate::i18n::t(
-                "kova 已经不再保存密钥：请删掉这个字段，并清理钥匙串里 service 为 `gitwho` 的条目",
+                "kova 已经不再保存密钥：请删掉这个字段，并清理钥匙串里 service 为 `kova` 的条目",
             )
         } else if field == "env" {
             crate::i18n::t("现在由 provider 决定使用哪些环境变量：请删掉这个字段，并写明 `login`（gitea 还要写 `url`）")
@@ -151,7 +151,7 @@ fn account_problem(problem: &str) -> Option<String> {
 /// The reason a file could not be read, in Chinese.
 /// The library's repository-listing errors, in Chinese.
 ///
-/// These are the messages `gitwho repos` produces, and they are a different
+/// These are the messages `kova repos` produces, and they are a different
 /// set from the config's: a provider that is not installed, one that refused,
 /// one whose answer could not be read, and a gitea account with no server
 /// address.
@@ -180,7 +180,25 @@ pub fn repos_error(message: &str) -> String {
         let _ = rest;
         return crate::i18n::t("没有安装 tea，而它持有这个账号的 token；请先安装 tea").to_string();
     }
-    for program in ["gh", "tea"] {
+    if let Some(rest) = rest.strip_prefix("git is not installed") {
+        let _ = rest;
+        return crate::i18n::t("没有安装 git，而它保存着这个账号的 http 凭据；请先安装 git")
+            .to_string();
+    }
+    if let Some(rest) = rest.strip_prefix("curl is not installed") {
+        let _ = rest;
+        return crate::i18n::t(
+            "没有安装 curl，而它是 kova 访问 GitLab 服务器的方式；请先安装 curl",
+        )
+        .to_string();
+    }
+    if rest.starts_with("no http credential for ") {
+        return crate::i18n::t(
+            "没有这个账号的 http 凭据；请通过 http 做一次 clone 或 fetch 以存入钥匙串",
+        )
+        .to_string();
+    }
+    for program in ["gh", "tea", "git", "curl"] {
         if let Some(rest) = rest.strip_prefix(&format!("{program} could not list repositories: ")) {
             return crate::i18n::fill(
                 crate::i18n::t("{} 列出仓库失败：{}"),
@@ -202,7 +220,7 @@ pub fn repos_error(message: &str) -> String {
         }
     }
     if rest.contains("needs `url`") {
-        return crate::i18n::t("gitea 账号需要 `url`，也就是服务器的 https 地址").to_string();
+        return crate::i18n::t("gitea 或 gitlab 账号需要 `url`，也就是服务器的地址").to_string();
     }
 
     // A message nobody has translated says only that something was wrong.
@@ -340,6 +358,12 @@ mod tests {
             "Personal: gh could not list repositories: could not authenticate",
             "Personal: gh returned a list kova cannot read: not json",
             "SelfHosted: a gitea account needs `url`, the server's https address",
+            "Company: a gitlab account needs `url`, the server's address",
+            "Company: git is not installed, and it holds the http credential for git.example.net:8080; install git",
+            "Company: curl is not installed, and it is how kova reaches git.example.net:8080 without a GitLab CLI; install curl",
+            "Company: no http credential for wangchaoxu at git.example.net:8080; clone or fetch once over http to store one",
+            "Company: curl could not list repositories: curl: (22) The requested URL returned error: 401",
+            "Company: curl returned a list kova cannot read: the answer is not a list of repositories",
         ];
 
         for message in messages {
@@ -349,7 +373,9 @@ mod tests {
                 "the message must be in Chinese: {chinese}"
             );
             assert!(
-                !chinese.contains("Personal") && !chinese.contains("SelfHosted"),
+                !chinese.contains("Personal")
+                    && !chinese.contains("SelfHosted")
+                    && !chinese.contains("Company"),
                 "the account name must not be repeated inside the message: {chinese}"
             );
         }

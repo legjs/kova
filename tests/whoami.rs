@@ -49,7 +49,7 @@ fn add_remote(dir: &Path, name: &str, url: &str) {
 }
 
 /// The config lives beside the repo rather than inside it, so nothing here
-/// depends on the developer's real `~/.config/gitwho`.
+/// depends on the developer's real `~/.config/kova`.
 fn setup(config_dir: &Path) {
     std::fs::write(config_dir.join("accounts.toml"), ACCOUNTS).unwrap();
 }
@@ -59,7 +59,7 @@ fn whoami(config_dir: &Path, cwd: &Path, args: &[&str]) -> std::process::Output 
     cmd.arg("whoami")
         .args(args)
         .current_dir(cwd)
-        .env("GITWHO_CONFIG", config_dir.join("accounts.toml"));
+        .env("KOVA_CONFIG", config_dir.join("accounts.toml"));
     cmd.output().unwrap()
 }
 

@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use cpui::{Color, Theme, Ui};
-use gitwho::doctor::Level;
+use kova::doctor::Level;
 
 use crate::model::{self, DoctorState};
 use crate::widgets;

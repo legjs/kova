@@ -1,4 +1,4 @@
-// CLI entry point (shared by `kova` and the legacy `gitwho` compatibility binary).
+// CLI entry point (shared by `kova` and the short `kv` alias).
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -7,13 +7,13 @@ use std::sync::OnceLock;
 
 use clap::{FromArgMatches, Parser, Subcommand};
 
-use gitwho::config::Config;
-use gitwho::credential::{respond, Request};
-use gitwho::exec::{plan_cleared, plan_env};
-use gitwho::publish::Transport;
-use gitwho::repos::{self, Listed};
-use gitwho::resolve::{resolve_repo, Reason};
-use gitwho::sources::ProcessRunner;
+use kova::config::Config;
+use kova::credential::{respond, Request};
+use kova::exec::{plan_cleared, plan_env};
+use kova::publish::Transport;
+use kova::repos::{self, Listed};
+use kova::resolve::{resolve_repo, Reason};
+use kova::sources::ProcessRunner;
 
 const EXEC_EXAMPLES: &str = "\
 Examples:
@@ -86,7 +86,7 @@ const PUBLISH_EXAMPLES_ZH: &str = "\
 #[derive(Parser)]
 #[command(
     name = "kova",
-    version = env!("GITWHO_VERSION"),
+    version = env!("KOVA_VERSION"),
     about = "Per-repository git identity and credentials"
 )]
 struct Cli {
@@ -290,7 +290,7 @@ fn localize_arg_help(mut sub: clap::Command) -> clap::Command {
         if sub.get_arguments().any(|arg| arg.get_id() == id) {
             let id = *id;
             sub = sub.mut_arg(id, |arg| {
-                let arg = arg.help(gitwho::cli_i18n::t(en, zh));
+                let arg = arg.help(kova::cli_i18n::t(en, zh));
                 if BOOL_FLAGS.contains(&id) {
                     arg.action(clap::ArgAction::SetTrue)
                 } else {
@@ -315,7 +315,7 @@ fn localized_cli() -> clap::Command {
     // command is built, and the root has no derive flags of its own, so
     // those two are patched after a `build()`.
     let command = Cli::command()
-        .about(gitwho::cli_i18n::t(
+        .about(kova::cli_i18n::t(
             "Per-repository git identity and credentials",
             "按仓库选择 git 身份与凭据",
         ))
@@ -325,14 +325,14 @@ fn localized_cli() -> clap::Command {
                     .iter()
                     .find(|(english, _)| *english == about)
                 {
-                    sub = sub.about(gitwho::cli_i18n::t(english, zh));
+                    sub = sub.about(kova::cli_i18n::t(english, zh));
                 }
             }
             // The framework's own boilerplate: the help subcommand's about
             // and each subcommand's own -h help text, in the current
             // language.
             if sub.get_name() == "help" {
-                sub = sub.about(gitwho::cli_i18n::t(
+                sub = sub.about(kova::cli_i18n::t(
                     "Print this message or the help of the given subcommand(s)",
                     "打印本帮助或指定子命令的帮助",
                 ));
@@ -341,16 +341,16 @@ fn localized_cli() -> clap::Command {
             // (derive constants); the Chinese pair is swapped in here.
             if sub.get_name() == "exec" {
                 sub = sub
-                    .long_about(gitwho::cli_i18n::t(
+                    .long_about(kova::cli_i18n::t(
                         "Run a command with exactly one account's credentials.\n\
                          Variables managed by any account are cleared first, then the resolved account's are set, so nothing inherited from the shell survives.",
                         "以某一个账号的凭据运行命令。\n\
                          先清掉任何账号管理的变量，再设置解析到的账号的变量，shell 里继承来的任何东西都不会留下。",
                     ))
-                    .after_long_help(gitwho::cli_i18n::t(EXEC_EXAMPLES, EXEC_EXAMPLES_ZH));
+                    .after_long_help(kova::cli_i18n::t(EXEC_EXAMPLES, EXEC_EXAMPLES_ZH));
             }
             if sub.get_name() == "init" {
-                sub = sub.long_about(gitwho::cli_i18n::t(
+                sub = sub.long_about(kova::cli_i18n::t(
                     "Set up everything on a machine that has never run kova.\n\
                      Reports what it would do and stops, unless `--write` is given. Safe to re-run: every step is idempotent, so this is also how you apply a newly added account.",
                     "在一台从未运行过 kova 的机器上完成全部设置。\n\
@@ -358,7 +358,7 @@ fn localized_cli() -> clap::Command {
                 ));
             }
             if sub.get_name() == "repos" {
-                sub = sub.long_about(gitwho::cli_i18n::t(
+                sub = sub.long_about(kova::cli_i18n::t(
                     "List the repositories each account can reach.\n\
                      Each account is asked with its own token, one process at a time, so nothing global is changed and no token outlives its own listing.",
                     "列出每个账号可访问的仓库。\n\
@@ -366,7 +366,7 @@ fn localized_cli() -> clap::Command {
                 ));
             }
             if sub.get_name() == "sync" {
-                sub = sub.long_about(gitwho::cli_i18n::t(
+                sub = sub.long_about(kova::cli_i18n::t(
                     "Generate the git config that selects an identity per repository.\n\
                      Writes only into kova's own directory. Include it once from your main gitconfig; nothing hand-written is ever rewritten.",
                     "生成按仓库选择身份的 git 配置。\n\
@@ -374,7 +374,7 @@ fn localized_cli() -> clap::Command {
                 ));
             }
             if sub.get_name() == "credential" {
-                sub = sub.long_about(gitwho::cli_i18n::t(
+                sub = sub.long_about(kova::cli_i18n::t(
                     "Speak the git credential helper protocol on stdin/stdout.\n\
                      Configure with:\n    git config --global credential.helper \"kova credential\"\n    git config --global credential.useHttpPath true",
                     "在 stdin/stdout 上应答 git 凭据助手协议。\n\
@@ -383,19 +383,19 @@ fn localized_cli() -> clap::Command {
             }
             if sub.get_name() == "publish" {
                 sub = sub
-                    .long_about(gitwho::cli_i18n::t(
+                    .long_about(kova::cli_i18n::t(
                         "Create this repository on the account's server, set `origin`, and push.",
                         "在账号的服务器上创建这个仓库、设置 `origin` 并推送。",
                     ))
-                    .after_long_help(gitwho::cli_i18n::t(
+                    .after_long_help(kova::cli_i18n::t(
                         PUBLISH_EXAMPLES,
                         PUBLISH_EXAMPLES_ZH,
                     ));
             }
             if sub.get_arguments().any(|arg| arg.get_id() == "help") {
                 sub = sub.mut_arg("help", |arg| {
-                    arg.help(gitwho::cli_i18n::t("Print help", "打印帮助"))
-                        .long_help(gitwho::cli_i18n::t(
+                    arg.help(kova::cli_i18n::t("Print help", "打印帮助"))
+                        .long_help(kova::cli_i18n::t(
                             "Print help (see a summary with '-h')",
                             "打印帮助（摘要请用 '-h'）",
                         ))
@@ -409,11 +409,11 @@ fn localized_cli() -> clap::Command {
                         .iter()
                         .find(|(english, _)| *english == about)
                     {
-                        subsub = subsub.about(gitwho::cli_i18n::t(english, zh));
+                        subsub = subsub.about(kova::cli_i18n::t(english, zh));
                     }
                 }
                 if subsub.get_name() == "edit" {
-                    subsub = subsub.long_about(gitwho::cli_i18n::t(
+                    subsub = subsub.long_about(kova::cli_i18n::t(
                         "Open accounts.toml in the editor git uses, then check what was saved.\n\
                          The editor is git's: GIT_EDITOR, core.editor, VISUAL, EDITOR, then vi.\n\
                          Once it closes, the file is validated, and if the git rules generated\n\
@@ -426,11 +426,11 @@ fn localized_cli() -> clap::Command {
                 }
                 if subsub.get_name() == "install" {
                     subsub = subsub
-                        .about(gitwho::cli_i18n::t(
+                        .about(kova::cli_i18n::t(
                             "Write a shim for each named CLI",
                             "为每个指定的 CLI 写一个包装脚本",
                         ))
-                        .long_about(gitwho::cli_i18n::t(
+                        .long_about(kova::cli_i18n::t(
                             "Write a shim for each named CLI.\n\
                              The shim runs the CLI through `kova exec`, so the account is resolved per repository.",
                             "为每个指定的 CLI 写一个包装脚本。\n\
@@ -439,11 +439,11 @@ fn localized_cli() -> clap::Command {
                 }
                 if subsub.get_name() == "sync" {
                     subsub = subsub
-                        .about(gitwho::cli_i18n::t(
+                        .about(kova::cli_i18n::t(
                             "Rewrite `.mcp.json` so provider servers launch through `exec`",
                             "改写 `.mcp.json`，让 provider 的服务器经过 `exec` 启动",
                         ))
-                        .long_about(gitwho::cli_i18n::t(
+                        .long_about(kova::cli_i18n::t(
                             "Rewrite `.mcp.json` so provider servers launch through `exec`.\n\
                              Prints what it would change and stops, unless `--write` is given: these\n\
                              files are usually committed, so an accidental rewrite is a diff someone\n\
@@ -454,15 +454,15 @@ fn localized_cli() -> clap::Command {
                         ));
                 }
                 if subsub.get_name() == "help" {
-                    subsub = subsub.about(gitwho::cli_i18n::t(
+                    subsub = subsub.about(kova::cli_i18n::t(
                         "Print this message or the help of the given subcommand(s)",
                         "打印本帮助或指定子命令的帮助",
                     ));
                 }
                 if subsub.get_arguments().any(|arg| arg.get_id() == "help") {
                     subsub = subsub.mut_arg("help", |arg| {
-                        arg.help(gitwho::cli_i18n::t("Print help", "打印帮助"))
-                            .long_help(gitwho::cli_i18n::t(
+                        arg.help(kova::cli_i18n::t("Print help", "打印帮助"))
+                            .long_help(kova::cli_i18n::t(
                                 "Print help (see a summary with '-h')",
                                 "打印帮助（摘要请用 '-h'）",
                             ))
@@ -483,25 +483,25 @@ fn localized_cli() -> clap::Command {
     command.build();
     command = command
         .mut_arg("help", |arg| {
-            arg.help(gitwho::cli_i18n::t(
+            arg.help(kova::cli_i18n::t(
                 "Print help (see more with '--help')",
                 "打印帮助（更多请用 '--help'）",
             ))
         })
         .mut_arg("version", |arg| {
-            arg.help(gitwho::cli_i18n::t("Print version", "打印版本号"))
+            arg.help(kova::cli_i18n::t("Print version", "打印版本号"))
         })
         .mut_subcommands(|mut sub| {
             if sub.get_name() == "help" {
-                sub = sub.about(gitwho::cli_i18n::t(
+                sub = sub.about(kova::cli_i18n::t(
                     "Print this message or the help of the given subcommand(s)",
                     "打印本帮助或指定子命令的帮助",
                 ));
             }
             if sub.get_arguments().any(|arg| arg.get_id() == "help") {
                 sub = sub.mut_arg("help", |arg| {
-                    arg.help(gitwho::cli_i18n::t("Print help", "打印帮助"))
-                        .long_help(gitwho::cli_i18n::t(
+                    arg.help(kova::cli_i18n::t("Print help", "打印帮助"))
+                        .long_help(kova::cli_i18n::t(
                             "Print help (see a summary with '-h')",
                             "打印帮助（摘要请用 '-h'）",
                         ))
@@ -509,15 +509,15 @@ fn localized_cli() -> clap::Command {
             }
             sub = sub.mut_subcommands(|mut subsub| {
                 if subsub.get_name() == "help" {
-                    subsub = subsub.about(gitwho::cli_i18n::t(
+                    subsub = subsub.about(kova::cli_i18n::t(
                         "Print this message or the help of the given subcommand(s)",
                         "打印本帮助或指定子命令的帮助",
                     ));
                 }
                 if subsub.get_arguments().any(|arg| arg.get_id() == "help") {
                     subsub = subsub.mut_arg("help", |arg| {
-                        arg.help(gitwho::cli_i18n::t("Print help", "打印帮助"))
-                            .long_help(gitwho::cli_i18n::t(
+                        arg.help(kova::cli_i18n::t("Print help", "打印帮助"))
+                            .long_help(kova::cli_i18n::t(
                                 "Print help (see a summary with '-h')",
                                 "打印帮助（摘要请用 '-h'）",
                             ))
@@ -736,7 +736,7 @@ enum ShimAction {
 }
 
 fn main() -> ExitCode {
-    gitwho::cli_i18n::init();
+    kova::cli_i18n::init();
     let cli =
         Cli::from_arg_matches(&localized_cli().get_matches()).unwrap_or_else(|error| error.exit());
 
@@ -882,39 +882,39 @@ fn doctor_report() -> Result<ExitCode, String> {
 
     let ambient: std::collections::BTreeMap<String, String> = unicode_env().collect();
     let cwd = std::env::current_dir().ok();
-    let wiring = gitwho::doctor::GitWiring {
-        credential_helpers: gitwho::git::credential_helpers(),
-        github_helper: gitwho::git::credential_helper_for("https://github.com"),
-        use_http_path: gitwho::git::use_http_path_for_github(),
+    let wiring = kova::doctor::GitWiring {
+        credential_helpers: kova::git::credential_helpers(),
+        github_helper: kova::git::credential_helper_for("https://github.com"),
+        use_http_path: kova::git::use_http_path_for_github(),
         // Where doctor was run decides which repository it can say anything
         // about. Outside one, both of these read empty and the repo check has
         // nothing to report -- which is the honest answer, not a silent skip.
-        remotes: cwd.as_deref().map(gitwho::git::remotes).unwrap_or_default(),
-        identity_pinned: cwd.as_deref().is_some_and(gitwho::git::identity_pinned),
+        remotes: cwd.as_deref().map(kova::git::remotes).unwrap_or_default(),
+        identity_pinned: cwd.as_deref().is_some_and(kova::git::identity_pinned),
     };
 
     // The directory is taken from the config's own parent rather than assumed
-    // to be `~/.config/gitwho`, so the environment overrides below keep
+    // to be `~/.config/kova`, so the environment overrides below keep
     // pointing everything at one place.
     let config_file = config_path()?;
-    let store = gitwho::doctor::Store {
+    let store = kova::doctor::Store {
         dir: config_file
             .parent()
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(".")),
         config: config_file,
-        owner: gitwho::doctor::current_uid(),
+        owner: kova::doctor::current_uid(),
     };
 
-    let findings = gitwho::doctor::run(&config, &runner(), &ambient, &wiring, &store);
+    let findings = kova::doctor::run(&config, &runner(), &ambient, &wiring, &store);
 
     for finding in &findings {
         let tag = match finding.level {
-            gitwho::doctor::Level::Ok => gitwho::cli_i18n::t("ok  ", "正常 "),
-            gitwho::doctor::Level::Warn => gitwho::cli_i18n::t("warn", "警告"),
-            gitwho::doctor::Level::Problem => gitwho::cli_i18n::t("FAIL", "失败"),
+            kova::doctor::Level::Ok => kova::cli_i18n::t("ok  ", "正常 "),
+            kova::doctor::Level::Warn => kova::cli_i18n::t("warn", "警告"),
+            kova::doctor::Level::Problem => kova::cli_i18n::t("FAIL", "失败"),
         };
-        let check = gitwho::cli_i18n::t(
+        let check = kova::cli_i18n::t(
             match finding.check.as_str() {
                 "permissions" => "permissions",
                 "tokens" => "tokens",
@@ -939,11 +939,11 @@ fn doctor_report() -> Result<ExitCode, String> {
         println!("{tag} [{check}] {}", finding.message);
     }
 
-    if gitwho::doctor::has_problems(&findings) {
+    if kova::doctor::has_problems(&findings) {
         println!();
         println!(
             "{}",
-            gitwho::cli_i18n::t(
+            kova::cli_i18n::t(
                 "doctor found problems; nothing was changed",
                 "doctor 发现问题；未做任何修改",
             )
@@ -968,7 +968,7 @@ fn doctor_report() -> Result<ExitCode, String> {
 fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<ExitCode, String> {
     let store = store_dir()?.clone();
     let config_path = config_path()?;
-    let git_dir = path_from_env("GITWHO_GIT_DIR", "git")?;
+    let git_dir = path_from_env("KOVA_GIT_DIR", "git")?;
     let shim_dir = match shim_dir {
         Some(dir) => dir,
         None => default_shim_dir()?,
@@ -976,17 +976,17 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
 
     // --- 1. kova's own directory -------------------------------------------
     if store.exists() {
-        match gitwho::init::ensure_owner_only(&store, write)
+        match kova::init::ensure_owner_only(&store, write)
             .map_err(|e| format!("cannot check {}: {e}", store.display()))?
         {
-            gitwho::init::Mode::AlreadyOwnerOnly | gitwho::init::Mode::NotApplicable => {
+            kova::init::Mode::AlreadyOwnerOnly | kova::init::Mode::NotApplicable => {
                 step("ok", format!("{}", store.display()))
             }
-            gitwho::init::Mode::Tightened => step(
+            kova::init::Mode::Tightened => step(
                 "tightened",
                 format!("{} to 0700 (was group- or world-readable)", store.display()),
             ),
-            gitwho::init::Mode::WouldTighten => {
+            kova::init::Mode::WouldTighten => {
                 step("would fix", format!("{} is not 0700", store.display()))
             }
         }
@@ -1009,7 +1009,7 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
             return Ok(ExitCode::SUCCESS);
         }
 
-        write_owner_only(&config_path, gitwho::init::TEMPLATE)?;
+        write_owner_only(&config_path, kova::init::TEMPLATE)?;
         step("created", format!("{}", config_path.display()));
         println!();
         println!("Now the part only you can do:");
@@ -1029,10 +1029,10 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
     let config = Config::load(&config_path).map_err(|e| e.to_string())?;
 
     // --- 3. the generated rules ---------------------------------------------
-    let gitwho_path = current_exe_path()?;
-    let plan = gitwho::sync::plan(&config, &git_dir, &gitwho_path);
+    let kova_path = current_exe_path()?;
+    let plan = kova::sync::plan(&config, &git_dir, &kova_path);
     if write {
-        let changed = gitwho::sync::apply(&plan).map_err(|e| e.to_string())?;
+        let changed = kova::sync::apply(&plan).map_err(|e| e.to_string())?;
         if changed.is_empty() {
             step("ok", format!("rules in {}", git_dir.display()));
         } else {
@@ -1049,9 +1049,9 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
 
     // --- 4. the one line in your gitconfig ----------------------------------
     let includes = git_dir.join("includes.gitconfig");
-    let snippet = gitwho::init::Snippet::gitconfig_include(&includes, &home_dir()?);
+    let snippet = kova::init::Snippet::gitconfig_include(&includes, &home_dir()?);
     let gitconfig = gitconfig_path()?;
-    if gitwho::git::global_includes()
+    if kova::git::global_includes()
         .iter()
         .any(|included| same_file(included, &includes))
     {
@@ -1067,7 +1067,7 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
     let path_var = std::env::var("PATH").unwrap_or_default();
     let mut installed_any = false;
     for name in shims {
-        match gitwho::shim::install(name, &shim_dir, &path_var) {
+        match kova::shim::install(name, &shim_dir, &path_var) {
             Ok(installed) if write => {
                 installed_any = true;
                 let state = if installed.changed { "wrote" } else { "ok" };
@@ -1079,7 +1079,7 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
             }
             // Not an error: wrapping a CLI you have not installed would create
             // a shim pointing at nothing, which fails later and further away.
-            Err(gitwho::shim::ShimError::NotFound { .. }) => {
+            Err(kova::shim::ShimError::NotFound { .. }) => {
                 step("skipped", format!("{name} is not on PATH"));
             }
             Err(e) => return Err(e.to_string()),
@@ -1088,7 +1088,7 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
 
     // --- 6. the line that puts them ahead of the real ones ------------------
     if installed_any {
-        let snippet = gitwho::init::Snippet::path_export(&shim_dir, &home_dir()?);
+        let snippet = kova::init::Snippet::path_export(&shim_dir, &home_dir()?);
         report_snippet(&shell_rc_path()?, &snippet, write)?;
     }
 
@@ -1128,10 +1128,10 @@ fn step(state: &str, detail: String) {
 }
 
 /// Handle one of the two files kova does not own.
-fn report_snippet(path: &Path, snippet: &gitwho::init::Snippet, write: bool) -> Result<(), String> {
-    use gitwho::init::Applied;
+fn report_snippet(path: &Path, snippet: &kova::init::Snippet, write: bool) -> Result<(), String> {
+    use kova::init::Applied;
 
-    let applied = gitwho::init::ensure(path, snippet, write)
+    let applied = kova::init::ensure(path, snippet, write)
         .map_err(|e| format!("cannot update {}: {e}", path.display()))?;
 
     match applied {
@@ -1158,7 +1158,7 @@ fn report_snippet(path: &Path, snippet: &gitwho::init::Snippet, write: bool) -> 
 }
 
 fn current_exe_path() -> Result<String, String> {
-    Ok(gitwho::paths::current_executable()
+    Ok(kova::paths::current_executable()
         .map_err(|e| format!("cannot find my own path: {e}"))?
         .to_string_lossy()
         .into_owned())
@@ -1211,7 +1211,7 @@ fn shell_rc_path() -> Result<PathBuf, String> {
 }
 
 fn default_shim_dir() -> Result<PathBuf, String> {
-    Ok(home_dir()?.join(".local/share/gitwho/shims"))
+    Ok(home_dir()?.join(".local/share/kova/shims"))
 }
 
 fn home_dir() -> Result<PathBuf, String> {
@@ -1225,12 +1225,12 @@ fn sync_config(dir: Option<PathBuf>, write: bool) -> Result<ExitCode, String> {
     let config = Config::load(&config_path()?).map_err(|e| e.to_string())?;
     let dir = match dir {
         Some(dir) => dir,
-        None => path_from_env("GITWHO_GIT_DIR", "git")?,
+        None => path_from_env("KOVA_GIT_DIR", "git")?,
     };
 
     let kova_path = current_exe_path()?;
 
-    let plan = gitwho::sync::plan(&config, &dir, &kova_path);
+    let plan = kova::sync::plan(&config, &dir, &kova_path);
 
     if !write {
         for file in &plan.files {
@@ -1253,7 +1253,7 @@ fn sync_config(dir: Option<PathBuf>, write: bool) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let changed = gitwho::sync::apply(&plan).map_err(|e| e.to_string())?;
+    let changed = kova::sync::apply(&plan).map_err(|e| e.to_string())?;
     if changed.is_empty() {
         println!("already up to date");
     } else {
@@ -1276,7 +1276,7 @@ fn mcp(action: McpAction) -> Result<ExitCode, String> {
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
 
         let (rewritten, changed) =
-            gitwho::mcp::wrap(&original, &kova).map_err(|e| format!("{}: {e}", path.display()))?;
+            kova::mcp::wrap(&original, &kova).map_err(|e| format!("{}: {e}", path.display()))?;
 
         if changed.is_empty() {
             println!("{}: nothing to change", path.display());
@@ -1306,7 +1306,7 @@ fn shim(action: ShimAction) -> Result<(), String> {
             let path_var = std::env::var("PATH").unwrap_or_default();
             for name in &names {
                 let written =
-                    gitwho::shim::install(name, &dir, &path_var).map_err(|e| e.to_string())?;
+                    kova::shim::install(name, &dir, &path_var).map_err(|e| e.to_string())?;
                 println!("{}", written.path.display());
             }
             Ok(())
@@ -1321,7 +1321,7 @@ fn accounts(quiet: bool) -> Result<(), String> {
     if config.accounts.is_empty() {
         eprintln!(
             "kova: {}",
-            gitwho::cli_i18n::tf(
+            kova::cli_i18n::tf(
                 "no accounts in {path}",
                 "{path} 中没有账号",
                 &[&path.display()],
@@ -1345,11 +1345,11 @@ fn accounts(quiet: bool) -> Result<(), String> {
         })
         .collect();
     let header = [
-        gitwho::cli_i18n::t("NAME", "账号"),
-        gitwho::cli_i18n::t("PROVIDER", "提供方"),
-        gitwho::cli_i18n::t("LOGIN", "登录名"),
-        gitwho::cli_i18n::t("SERVER", "服务器"),
-        gitwho::cli_i18n::t("EMAIL", "邮箱"),
+        kova::cli_i18n::t("NAME", "账号"),
+        kova::cli_i18n::t("PROVIDER", "提供方"),
+        kova::cli_i18n::t("LOGIN", "登录名"),
+        kova::cli_i18n::t("SERVER", "服务器"),
+        kova::cli_i18n::t("EMAIL", "邮箱"),
     ];
     let header: [&str; 5] = [header[0], header[1], header[2], header[3], header[4]];
     let widths: Vec<usize> = (0..header.len())
@@ -1367,7 +1367,7 @@ fn accounts(quiet: bool) -> Result<(), String> {
             out.push_str(&format!("{cell:<width$}  "));
         }
         if default {
-            out.push_str(gitwho::cli_i18n::t("(default)", "(默认)"));
+            out.push_str(kova::cli_i18n::t("(default)", "(默认)"));
         }
         out.trim_end().to_string()
     };
@@ -1390,7 +1390,7 @@ fn repos(account_name: Option<&str>, json: bool, local: bool) -> Result<ExitCode
     let path = config_path()?;
     let config = Config::load(&path).map_err(|e| e.to_string())?;
 
-    let wanted: Vec<&gitwho::config::Account> = match account_name {
+    let wanted: Vec<&kova::config::Account> = match account_name {
         Some(name) => vec![config
             .account(name)
             .ok_or_else(|| format!("no account named {name:?}; `kova accounts` lists them"))?],
@@ -1417,11 +1417,11 @@ fn repos(account_name: Option<&str>, json: bool, local: bool) -> Result<ExitCode
     // against them: the same repository on disk is the same repository for
     // every account.
     if local {
-        let roots = gitwho::local::roots_for(&config);
-        let found = gitwho::local::scan(
+        let roots = kova::local::roots_for(&config);
+        let found = kova::local::scan(
             &roots,
-            &gitwho::local::Limits::default(),
-            &gitwho::local::GitRemotes,
+            &kova::local::Limits::default(),
+            &kova::local::GitRemotes,
         );
         for group in &mut listed {
             repos::mark_local(group, &found);
@@ -1624,7 +1624,7 @@ fn config_edit() -> Result<ExitCode, String> {
     }
 
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    let editor = gitwho::git::editor(&cwd).ok_or_else(|| {
+    let editor = kova::git::editor(&cwd).ok_or_else(|| {
         format!(
             "git has no editor to offer (set core.editor or EDITOR); edit {} directly",
             path.display()
@@ -1651,9 +1651,9 @@ fn config_edit() -> Result<ExitCode, String> {
     })?;
     println!("{} is valid", path.display());
 
-    let plan = gitwho::sync::plan(
+    let plan = kova::sync::plan(
         &config,
-        &path_from_env("GITWHO_GIT_DIR", "git")?,
+        &path_from_env("KOVA_GIT_DIR", "git")?,
         &current_exe_path()?,
     );
     let stale = plan
@@ -1716,11 +1716,11 @@ fn whoami(quiet: bool) -> Result<ExitCode, String> {
     // Git's own answers, not the config's. They agree in the ordinary case;
     // where they do not, what git will actually sign commits with is the only
     // useful thing to print. Both halves, because both land on the commit.
-    match gitwho::git::effective(&cwd, "user.name") {
+    match kova::git::effective(&cwd, "user.name") {
         Some(name) => println!("{:<12}{name}", "name"),
         None => println!("{:<12}not set by git", "name"),
     }
-    match gitwho::git::effective(&cwd, "user.email") {
+    match kova::git::effective(&cwd, "user.email") {
         Some(email) => println!("{:<12}{email}", "email"),
         None => println!("{:<12}{} (from accounts.toml)", "email", account.email),
     }
@@ -1732,13 +1732,13 @@ fn whoami(quiet: bool) -> Result<ExitCode, String> {
         None => println!("{:<12}{cli} login {}", "token", account.login),
     }
 
-    if gitwho::git::identity_pinned(&cwd) {
+    if kova::git::identity_pinned(&cwd) {
         println!(
             "{:<12}pinned by this repository, which beats every global rule",
             "identity"
         );
     } else {
-        let claimants = gitwho::resolve::claimants(&config, &gitwho::git::remotes(&cwd));
+        let claimants = kova::resolve::claimants(&config, &kova::git::remotes(&cwd));
         if let Some(winner) = claimants.identity_winner {
             println!();
             println!("{:<16}AUTHENTICATES AS", "REMOTE");
@@ -1761,10 +1761,10 @@ fn whoami(quiet: bool) -> Result<ExitCode, String> {
     println!("{:<30}VALUE FROM", "VARIABLE");
     for (name, value) in account.provider.variables() {
         let from = match value {
-            gitwho::provider::Value::Token => {
+            kova::provider::Value::Token => {
                 format!("{cli} login {}", account.login)
             }
-            gitwho::provider::Value::Url => account.url.clone().unwrap_or_default(),
+            kova::provider::Value::Url => account.url.clone().unwrap_or_default(),
         };
         println!("{name:<30}{from}");
     }
@@ -1779,11 +1779,11 @@ fn exec(account_name: Option<&str>, command: &[String]) -> Result<ExitCode, Stri
     // fetching a token here would re-enter again, without end. Only those
     // commands carry the marker, so on anything else it was exported by hand,
     // and running bare would let the tool fall back to its default login.
-    if std::env::var_os(gitwho::sources::FETCHING_TOKEN).is_some() {
-        if !gitwho::shim::fetches_token(program, args) {
+    if std::env::var_os(kova::sources::FETCHING_TOKEN).is_some() {
+        if !kova::shim::fetches_token(program, args) {
             return Err(format!(
                 "{} is set, but `{}` is not a command kova runs to read a token; unset it",
-                gitwho::sources::FETCHING_TOKEN,
+                kova::sources::FETCHING_TOKEN,
                 command.join(" ")
             ));
         }
@@ -1794,7 +1794,7 @@ fn exec(account_name: Option<&str>, command: &[String]) -> Result<ExitCode, Stri
     // with no login yet gets one, and how someone who has not converted a 0.2
     // accounts.toml can still reach gh and tea; failing it on either would
     // close the only door out of that state.
-    if gitwho::shim::establishes_credentials(program, args) {
+    if kova::shim::establishes_credentials(program, args) {
         eprintln!(
             "kova: {} establishes credentials, so no token was injected",
             std::path::Path::new(program)
@@ -1802,7 +1802,7 @@ fn exec(account_name: Option<&str>, command: &[String]) -> Result<ExitCode, Stri
                 .and_then(|name| name.to_str())
                 .unwrap_or(program)
         );
-        if gitwho::shim::refreshes_active_github_login(program, args) {
+        if kova::shim::refreshes_active_github_login(program, args) {
             if let Some(note) = refresh_note(account_name, args) {
                 eprintln!("{note}");
             }
@@ -1847,7 +1847,7 @@ fn publish(
     remote: Option<&str>,
     keep_authors: bool,
 ) -> Result<ExitCode, String> {
-    use gitwho::publish::{
+    use kova::publish::{
         author_fix, choose_account, create_args, foreign_authors, parse_created, transport,
     };
 
@@ -1860,7 +1860,7 @@ fn publish(
     let branch = git_output(&cwd, &["symbolic-ref", "--short", "-q", "HEAD"])
         .ok_or("HEAD is detached; check out the branch to publish")?;
     let remote_name = remote.unwrap_or("origin");
-    let existing = gitwho::git::remotes(&cwd);
+    let existing = kova::git::remotes(&cwd);
     if let Some((_, url)) = existing.iter().find(|(name, _)| name == remote_name) {
         return Err(match remote {
             None => format!(
@@ -1955,7 +1955,7 @@ fn publish(
     // The shim directory runner() skips is only the default one. A shim
     // elsewhere would re-resolve the account from this directory, which has no
     // remote, and inject a different token; the marker makes it refuse instead.
-    create.env(gitwho::sources::FETCHING_TOKEN, "1");
+    create.env(kova::sources::FETCHING_TOKEN, "1");
     let answer = create
         .output()
         .map_err(|e| format!("cannot run {cli}: {e}"))?;
@@ -2005,7 +2005,7 @@ fn publish(
     }
     println!("pushed    {branch}");
 
-    if let Some(winner) = gitwho::publish::deciding_account(&config, &existing, account) {
+    if let Some(winner) = kova::publish::deciding_account(&config, &existing, account) {
         println!(
             "identity  {} decides in this repository: it is declared later in accounts.toml.\n          \
              To change that, move the other account's [[accounts]] block below it and\n          \
@@ -2056,10 +2056,10 @@ fn refresh_note(account_name: Option<&str>, args: &[String]) -> Option<String> {
             (resolved.account, "this directory resolves to")
         }
     };
-    if account.provider != gitwho::provider::Provider::Github {
+    if account.provider != kova::provider::Provider::Github {
         return None;
     }
-    let active = gitwho::sources::gh_active_login(&runner())?;
+    let active = kova::sources::gh_active_login(&runner())?;
     if active == account.login {
         return None;
     }
@@ -2091,7 +2091,7 @@ fn shell_quote(arg: &str) -> String {
 fn run_with(
     program: &str,
     args: &[String],
-    plan: &gitwho::exec::EnvPlan,
+    plan: &kova::exec::EnvPlan,
 ) -> Result<ExitCode, String> {
     let mut child = process::Command::new(program);
     child.args(args);
@@ -2183,7 +2183,7 @@ fn store_dir() -> Result<&'static PathBuf, String> {
     static DIR: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
     DIR.get_or_init(|| {
-        gitwho::paths::config_dir(&gitwho::paths::from_process, gitwho::paths::Layout::HOST)
+        kova::paths::config_dir(&kova::paths::from_process, kova::paths::Layout::HOST)
             .map_err(|e| e.to_string())
     })
     .as_ref()
@@ -2211,9 +2211,9 @@ fn config_lang(value: &str) -> Result<ExitCode, String> {
         None
     } else {
         Some(
-            gitwho::cli_i18n::CliLang::from_code(value)
+            kova::cli_i18n::CliLang::from_code(value)
                 .ok_or_else(|| {
-                    gitwho::cli_i18n::tf(
+                    kova::cli_i18n::tf(
                         "unknown language \"{}\"; the choices are en, zh-CN, zh-TW, system",
                         "未知的语言 \"{}\"；可选项是 en、zh-CN、zh-TW、system",
                         &[&value],
@@ -2256,7 +2256,7 @@ fn config_lang(value: &str) -> Result<ExitCode, String> {
     match normalized {
         Some(code) => println!(
             "{}",
-            gitwho::cli_i18n::tf(
+            kova::cli_i18n::tf(
                 "the CLI will print in {} from the next command on",
                 "从下一条命令起，CLI 将以 {} 输出",
                 &[&code],
@@ -2264,7 +2264,7 @@ fn config_lang(value: &str) -> Result<ExitCode, String> {
         ),
         None => println!(
             "{}",
-            gitwho::cli_i18n::t(
+            kova::cli_i18n::t(
                 "the CLI will follow the system language from the next command on",
                 "从下一条命令起，CLI 将跟随系统语言",
             )
@@ -2274,7 +2274,7 @@ fn config_lang(value: &str) -> Result<ExitCode, String> {
 }
 
 fn config_path() -> Result<PathBuf, String> {
-    path_from_env("GITWHO_CONFIG", "accounts.toml")
+    path_from_env("KOVA_CONFIG", "accounts.toml")
 }
 
 /// A command runner that will not find kova's own shims.
@@ -2284,7 +2284,7 @@ fn config_path() -> Result<PathBuf, String> {
 /// credential helper re-enters kova and loops. Skipping the directory is what
 /// makes reading a token from `gh` safe on a machine where shims are installed
 /// -- which is every machine kova has finished setting up. A shim anywhere
-/// else is caught by [`gitwho::sources::FETCHING_TOKEN`] instead.
+/// else is caught by [`kova::sources::FETCHING_TOKEN`] instead.
 fn runner() -> ProcessRunner {
     match default_shim_dir() {
         Ok(dir) => ProcessRunner::skipping(vec![dir]),
@@ -2302,12 +2302,12 @@ fn runner() -> ProcessRunner {
 /// Exits non-zero when nothing was found, so `--discover` in a script fails
 /// rather than silently producing a config with no accounts in it.
 fn discover_config(roots: &[PathBuf], max_depth: usize) -> Result<ExitCode, String> {
-    let limits = gitwho::discover::Limits {
+    let limits = kova::discover::Limits {
         max_depth,
         ..Default::default()
     };
 
-    let scan = gitwho::discover::scan(roots, &limits, &gitwho::discover::GitRemotes);
+    let scan = kova::discover::scan(roots, &limits, &kova::discover::GitRemotes);
 
     // Progress goes to stderr so stdout stays a clean config. Scanning a large
     // tree takes long enough that silence reads as a hang.
@@ -2318,9 +2318,9 @@ fn discover_config(roots: &[PathBuf], max_depth: usize) -> Result<ExitCode, Stri
         scan.orgs.len()
     );
 
-    let logins = gitwho::discover::gh_logins(&runner());
-    let tea = gitwho::discover::tea_logins(&runner());
-    print!("{}", gitwho::discover::render(&scan, roots, &logins, &tea));
+    let logins = kova::discover::gh_logins(&runner());
+    let tea = kova::discover::tea_logins(&runner());
+    print!("{}", kova::discover::render(&scan, roots, &logins, &tea));
 
     Ok(if scan.is_empty() {
         ExitCode::FAILURE

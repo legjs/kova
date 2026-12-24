@@ -107,7 +107,7 @@ key: those stay with `gh`, `tea` or the keychain.
 
 With the app installed, the accounts can be added in its UI instead (the
 Accounts panel has an embedded “Sign in to GitHub” and a GitLab token field);
-the app writes `~/.config/gitwho/accounts.toml` itself.
+the app writes `~/.config/kova/accounts.toml` itself.
 
 ## 5. Apply the wiring
 
@@ -115,11 +115,11 @@ Saving an account in the app writes the generated rules and adds the
 `[include]` line to the user's gitconfig. From the CLI:
 
 ```sh
-kova init --write     # first time: creates ~/.config/gitwho and the include line
+kova init --write     # first time: creates ~/.config/kova and the include line
 kova sync --write     # afterwards: regenerate the rules
 ```
 
-Only kova's own `~/.config/gitwho/git/` directory is written; hand-written
+Only kova's own `~/.config/kova/git/` directory is written; hand-written
 gitconfig is never rewritten.
 
 ## 6. Verify (do this, and quote the output)
@@ -179,7 +179,7 @@ Acceptance checklist:
 | `gh is not installed` | GitHub account without gh | `brew install gh && gh auth login` |
 | `whoami` says "no account claims this remote" | no `match` covers the URL | fix the account's `match`, then `kova sync --write` |
 | `whoami` says "no basis" | no remote and no `paths` hit | add `paths`, or use `kova exec --account <name>` |
-| `gh` uses the wrong account | terminal bypasses the shims (common in IDE terminals) | `kova exec -- gh …`, or check `which gh` points at `~/.local/share/gitwho/shims/gh` |
+| `gh` uses the wrong account | terminal bypasses the shims (common in IDE terminals) | `kova exec -- gh …`, or check `which gh` points at `~/.local/share/kova/shims/gh` |
 | commit author is wrong | git rules not applied | `kova sync --write`, then re-check `git config user.email` |
 | two accounts claim the same URL | resolution conflict (refuses rather than guessing) | narrow one `match` |
 | `kova.app` blocked by Gatekeeper | ad-hoc signing, not notarized | right-click → Open; never `xattr -d` |

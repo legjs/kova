@@ -13,9 +13,9 @@
 ## Global Constraints
 
 - **不要重启 / 启动用户的 kova.app，除非用户明确要求。** 用户在电脑上使用中，所有验证走离屏（`cargo test` + `Offscreen` 快照）。部署（release build → cp 到 /Applications → open）只在用户明确说"可以部署"时执行。
-- 构建命令加 `nice -n 10` 降优先级（`nice -n 10 cargo test -p gitwho-gui`），避免抢占用户前台任务的 CPU。
+- 构建命令加 `nice -n 10` 降优先级（`nice -n 10 cargo test -p kova-gui`），避免抢占用户前台任务的 CPU。
 - 版本控制是 jj（colocated）：用 `jj describe -m` / `jj new`，不用 `git commit`。
-- 所有离屏测试在 gitwho-gui crate 内（`cargo test -p gitwho-gui`）；lib 改动跑 `cargo test --workspace`。
+- 所有离屏测试在 kova-gui crate 内（`cargo test -p kova-gui`）；lib 改动跑 `cargo test --workspace`。
 - 每个任务完成必须：测试绿、clippy 零警告、fmt 干净，然后 `jj describe` + `jj new`。
 - 每批只提交一次快照路径到汇报（`/tmp/kova-*.bmp`），不触碰运行中的 app。
 - 代码里不出现真实账号/密码；测试用 acme 占位符（R10）。
@@ -33,8 +33,8 @@
 ### Task 1: 侧栏搜索框顶部间距
 
 **Files:**
-- Modify: `gitwho-gui/src/app.rs`（`render_sidebar` 的顶层 column）
-- Test: `gitwho-gui/src/app.rs`（模块 `toolbar_sidebar_tests`）
+- Modify: `kova-gui/src/app.rs`（`render_sidebar` 的顶层 column）
+- Test: `kova-gui/src/app.rs`（模块 `toolbar_sidebar_tests`）
 
 **Interfaces:**
 - Consumes: 无
@@ -50,7 +50,7 @@ fn the_sidebar_content_keeps_top_spacing() {
     let (_dir, path) = two_accounts();
     let mut ctx = Context::new(theme::kova());
     let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
-    let mut app = GitwhoApp::with_accounts_path(Some(path));
+    let mut app = KovaApp::with_accounts_path(Some(path));
     ctx.frame(&mut target, &mut app);
     let node = ctx
         .accessibility()
@@ -64,27 +64,27 @@ fn the_sidebar_content_keeps_top_spacing() {
 }
 ```
 
-- [ ] **Step 2: 跑测试确认失败**——`nice -n 10 cargo test -p gitwho-gui the_sidebar_content_keeps_top_spacing`，期望 FAIL（y0=46）。
+- [ ] **Step 2: 跑测试确认失败**——`nice -n 10 cargo test -p kova-gui the_sidebar_content_keeps_top_spacing`，期望 FAIL（y0=46）。
 
 - [ ] **Step 3: 实现**——`render_sidebar` 里 `ui.column().w(width).h_fill()` 加 `.pt(10.0)`。
 
 - [ ] **Step 4: 跑测试确认通过**——同命令，期望 PASS。
 
-- [ ] **Step 5: 全量验证并提交**——`nice -n 10 cargo test -p gitwho-gui`、`cargo clippy -p gitwho-gui --all-targets`、`cargo fmt --check`；`jj describe -m "gui: sidebar keeps top spacing"`、`jj new`。
+- [ ] **Step 5: 全量验证并提交**——`nice -n 10 cargo test -p kova-gui`、`cargo clippy -p kova-gui --all-targets`、`cargo fmt --check`；`jj describe -m "gui: sidebar keeps top spacing"`、`jj new`。
 
 ---
 
 ### Task 2: 删除历史功能与文件浏览顶部栏
 
 **Files:**
-- Modify: `gitwho-gui/src/files_view.rs`（删顶部「返回/文件/历史」三件套、`render_tabs`、`RepoTab` 参数）
-- Delete: `gitwho-gui/src/history_view.rs`、`gitwho-gui/src/history.rs`
-- Modify: `gitwho-gui/src/lib.rs`（移除两个模块）、`gitwho-gui/src/app.rs`（`RepoTab`、`render_main` 分支、`recent` 页、检查器注册）
-- Test: `gitwho-gui/src/files_view.rs`、`gitwho-gui/src/app.rs`
+- Modify: `kova-gui/src/files_view.rs`（删顶部「返回/文件/历史」三件套、`render_tabs`、`RepoTab` 参数）
+- Delete: `kova-gui/src/history_view.rs`、`kova-gui/src/history.rs`
+- Modify: `kova-gui/src/lib.rs`（移除两个模块）、`kova-gui/src/app.rs`（`RepoTab`、`render_main` 分支、`recent` 页、检查器注册）
+- Test: `kova-gui/src/files_view.rs`、`kova-gui/src/app.rs`
 
 **Interfaces:**
 - Consumes: 无
-- Produces: `FilesView::render(ui: &mut Ui, view: &mut FilesView, inspector: &mut Inspector) -> ()`（去掉 tab 参数）；`GitwhoApp` 不再有 `history`、`repo_tab` 字段。
+- Produces: `FilesView::render(ui: &mut Ui, view: &mut FilesView, inspector: &mut Inspector) -> ()`（去掉 tab 参数）；`KovaApp` 不再有 `history`、`repo_tab` 字段。
 
 - [ ] **Step 1: 写失败测试**——在 app 测试里加「文件浏览不含历史/返回」：
 
@@ -99,7 +99,7 @@ fn the_browser_has_no_history_controls() {
     let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(dir.path().join("a.txt"), "x\n").expect("write");
-    let mut app = GitwhoApp::with_accounts_path(Some(path));
+    let mut app = KovaApp::with_accounts_path(Some(path));
     app.files.open(dir.path());
     ctx.frame(&mut target, &mut app);
     let text = ctx.accessibility().nodes.iter()
@@ -113,9 +113,9 @@ fn the_browser_has_no_history_controls() {
 
 - [ ] **Step 2: 跑测试确认失败**（当前有"返回""历史"）。
 
-- [ ] **Step 3: 实现**——删 `RepoTab` 与两模块；`files_view::render` 去 tab 参数与顶部行；`history_view::render` 调用点删除；`render_main` 直接渲染 files_view；`gitwho-gui/src/history*` 删除；检查器登记同步清理。
+- [ ] **Step 3: 实现**——删 `RepoTab` 与两模块；`files_view::render` 去 tab 参数与顶部行；`history_view::render` 调用点删除；`render_main` 直接渲染 files_view；`kova-gui/src/history*` 删除；检查器登记同步清理。
 
-- [ ] **Step 4: 跑测试确认通过**——该测试 PASS，且全量 `cargo test -p gitwho-gui` 绿（历史的 ~40 个测试随模块删除）。
+- [ ] **Step 4: 跑测试确认通过**——该测试 PASS，且全量 `cargo test -p kova-gui` 绿（历史的 ~40 个测试随模块删除）。
 
 - [ ] **Step 5: 提交**——clippy/fmt + `jj describe -m "gui: drop the history view and the browser's header row"` + `jj new`。
 
@@ -124,9 +124,9 @@ fn the_browser_has_no_history_controls() {
 ### Task 3: 行号与正文区分（浅色/暗色 token）
 
 **Files:**
-- Modify: `gitwho-gui/src/theme.rs`（`gutter`、`gutter_ink` 两个函数，浅深各一份）
-- Modify: `gitwho-gui/src/files_view.rs`（行号槽背景 + 行号颜色）
-- Test: `gitwho-gui/src/files_view.rs`（像素断言）
+- Modify: `kova-gui/src/theme.rs`（`gutter`、`gutter_ink` 两个函数，浅深各一份）
+- Modify: `kova-gui/src/files_view.rs`（行号槽背景 + 行号颜色）
+- Test: `kova-gui/src/files_view.rs`（像素断言）
 
 **Interfaces:**
 - Consumes: 无
@@ -163,7 +163,7 @@ pub fn gutter_ink(dark: bool) -> Color { if dark { Color::hex(0x8c9098) } else {
 ### Task 4: Spike——单 rich_text 性能
 
 **Files:**
-- Test: `gitwho-gui/src/files_view.rs`（临时 `#[ignore]` 计时测试，数据写入本计划文件末尾的"Spike 记录"）
+- Test: `kova-gui/src/files_view.rs`（临时 `#[ignore]` 计时测试，数据写入本计划文件末尾的"Spike 记录"）
 - Modify: 本计划文件（记录数据）
 
 **Interfaces:**
@@ -179,7 +179,7 @@ fn measure_single_rich_text_frame_cost() {
 }
 ```
 
-- [ ] **Step 2: 跑测试**——`nice -n 10 cargo test -p gitwho-gui measure_single_rich_text --release -- --nocapture`；记录 `2000-line frame avg`。
+- [ ] **Step 2: 跑测试**——`nice -n 10 cargo test -p kova-gui measure_single_rich_text --release -- --nocapture`；记录 `2000-line frame avg`。
 
 - [ ] **Step 3: 把数据写进本文件的 Spike 记录**（见文末）；按阈值选 MAX_LINES。
 
@@ -190,8 +190,8 @@ fn measure_single_rich_text_frame_cost() {
 ### Task 5: 跨行选中（按 spike 结果）
 
 **Files:**
-- Modify: `gitwho-gui/src/files_view.rs`（代码区：单 rich_text + 行号单列；`files.rs` 的 `MAX_LINES`）
-- Test: `gitwho-gui/src/files_view.rs`
+- Modify: `kova-gui/src/files_view.rs`（代码区：单 rich_text + 行号单列；`files.rs` 的 `MAX_LINES`）
+- Test: `kova-gui/src/files_view.rs`
 
 **Interfaces:**
 - Consumes: Task 4 的 `MAX_LINES` 决定、`theme::gutter/gutter_ink`（Task 3）
@@ -221,9 +221,9 @@ fn drag_selecting_spans_lines() {
 ### Task 6: Material 图标（文件浏览）
 
 **Files:**
-- Create: `gitwho-gui/src/material_icons.rs`（SVG path 常量 + `paint(icon, rect, color)`）
-- Modify: `gitwho-gui/src/file_icons.rs`（返回 Material 图标而非 `IconName`）、`gitwho-gui/src/files_view.rs`（树行/目录行绘制）、`gitwho-gui/src/lib.rs`
-- Test: `gitwho-gui/src/material_icons.rs`、`gitwho-gui/src/file_icons.rs`
+- Create: `kova-gui/src/material_icons.rs`（SVG path 常量 + `paint(icon, rect, color)`）
+- Modify: `kova-gui/src/file_icons.rs`（返回 Material 图标而非 `IconName`）、`kova-gui/src/files_view.rs`（树行/目录行绘制）、`kova-gui/src/lib.rs`
+- Test: `kova-gui/src/material_icons.rs`、`kova-gui/src/file_icons.rs`
 
 **Interfaces:**
 - Consumes: 无
@@ -244,8 +244,8 @@ fn drag_selecting_spans_lines() {
 ### Task 7: 暗色主题（UI + 语法 + 缓存）
 
 **Files:**
-- Modify: `gitwho-gui/src/theme.rs`（`kova_dark()`）、`gitwho-gui/src/app.rs`（`run()` 双主题 + `Appearance::System`）、`gitwho-gui/src/highlight.rs`（双缓存 + 暗色主题）
-- Test: `gitwho-gui/src/theme.rs`、`gitwho-gui/src/highlight.rs`、`gitwho-gui/src/app.rs`
+- Modify: `kova-gui/src/theme.rs`（`kova_dark()`）、`kova-gui/src/app.rs`（`run()` 双主题 + `Appearance::System`）、`kova-gui/src/highlight.rs`（双缓存 + 暗色主题）
+- Test: `kova-gui/src/theme.rs`、`kova-gui/src/highlight.rs`、`kova-gui/src/app.rs`
 
 **Interfaces:**
 - Consumes: `theme::gutter/gutter_ink(dark)`（Task 3）
@@ -266,9 +266,9 @@ fn drag_selecting_spans_lines() {
 ### Task 8: 账号管理对话框
 
 **Files:**
-- Create: `gitwho-gui/src/accounts_dialog.rs`
-- Modify: `gitwho-gui/src/app.rs`（账号区菜单加「管理账号…」、持有 dialog 状态）
-- Test: `gitwho-gui/src/accounts_dialog.rs`
+- Create: `kova-gui/src/accounts_dialog.rs`
+- Modify: `kova-gui/src/app.rs`（账号区菜单加「管理账号…」、持有 dialog 状态）
+- Test: `kova-gui/src/accounts_dialog.rs`
 
 **Interfaces:**
 - Consumes: `AccountsView::{load, save, rebase}`、`model::AccountRow`、`accounts_view::Form`
@@ -289,9 +289,9 @@ fn drag_selecting_spans_lines() {
 ### Task 9: GitLab provider（lib + GUI）
 
 **Files:**
-- Modify: `src/provider.rs`（`Provider::Gitlab`）、`src/exec.rs`（Gitlab 不注入变量）、`src/sync.rs`（Gitlab host 的 credential 节用 keychain 委托）、`src/doctor.rs`（Gitlab 账号的 keychain 只读检查）、`gitwho-gui/src/accounts_dialog.rs`（提供方选项 + `url` 字段）
-- Test: `src/provider.rs`、`src/sync.rs`（生成配置的文本断言）、`src/doctor.rs`、`gitwho-gui` 表单测试
-- 真实数据：`~/.config/gitwho/accounts.toml` 加第三个账号（用户批准后再改，或先在 temp 文件验证）
+- Modify: `src/provider.rs`（`Provider::Gitlab`）、`src/exec.rs`（Gitlab 不注入变量）、`src/sync.rs`（Gitlab host 的 credential 节用 keychain 委托）、`src/doctor.rs`（Gitlab 账号的 keychain 只读检查）、`kova-gui/src/accounts_dialog.rs`（提供方选项 + `url` 字段）
+- Test: `src/provider.rs`、`src/sync.rs`（生成配置的文本断言）、`src/doctor.rs`、`kova-gui` 表单测试
+- 真实数据：`~/.config/kova/accounts.toml` 加第三个账号（用户批准后再改，或先在 temp 文件验证）
 
 **Interfaces:**
 - Consumes: 现有 `Provider` 枚举与 `sync` 生成器
@@ -306,13 +306,13 @@ fn drag_selecting_spans_lines() {
 
 （即**不接管**该 host，保留系统钥匙串；`helper =` 的复位只影响该 host 一节。）
 
-- [ ] **Step 1: 写失败测试**——`Provider::Gitlab` 解析 `provider = "gitlab"`；sync 生成的 credentials.gitconfig 对 `http://192.168.13.168` 一节断言包含 `helper = osxkeychain` 且不含 `gitwho credential`；doctor 对 Gitlab 账号报告 keychain 检查（用注入的检查器替身，不访问真实钥匙串）。
+- [ ] **Step 1: 写失败测试**——`Provider::Gitlab` 解析 `provider = "gitlab"`；sync 生成的 credentials.gitconfig 对 `http://192.168.13.168` 一节断言包含 `helper = osxkeychain` 且不含 `kova credential`；doctor 对 Gitlab 账号报告 keychain 检查（用注入的检查器替身，不访问真实钥匙串）。
 
 - [ ] **Step 2: 跑测试确认失败**。
 
 - [ ] **Step 3: 实现**——provider 枚举/名称/CLI 字段（Gitlab 的 CLI 为 `None`）；exec 变量表为空；sync 的 credential 节按 provider 分支；doctor 加只读检查（`security` 的 internet 凭据查找，`-s host -a login`，不带 `-g`/`-w`——只列属性，不读值）；GUI 提供方下拉加 GitLab + 显示 `url` 字段。
 
-- [ ] **Step 5: 实机验证（用户批准部署后进行）**——`gitwho doctor`、本地仓库 `gitwho whoami`、`git config --get user.email`、`git fetch` 一次。
+- [ ] **Step 5: 实机验证（用户批准部署后进行）**——`kova doctor`、本地仓库 `kova whoami`、`git config --get user.email`、`git fetch` 一次。
 
 - [ ] **Step 6: 提交**——`jj describe -m "provider: local GitLab over http, credentials delegated to the keychain"` + `jj new`。
 
@@ -321,8 +321,8 @@ fn drag_selecting_spans_lines() {
 ### Task 10: Spike + 菜单栏常驻
 
 **Files:**
-- Create: `gitwho-gui/src/macos_status.rs`（spike 先行，通过后完整实现）
-- Modify: `gitwho-gui/src/app.rs`（`run_in_background`、`open_window(MAIN)`、关闭不退出、菜单动作通道）
+- Create: `kova-gui/src/macos_status.rs`（spike 先行，通过后完整实现）
+- Modify: `kova-gui/src/app.rs`（`run_in_background`、`open_window(MAIN)`、关闭不退出、菜单动作通道）
 - Test: 离屏测试用注入的 `StatusSink` 替身（不创建真实 NSStatusItem）
 
 **Interfaces:**
@@ -340,9 +340,9 @@ fn drag_selecting_spans_lines() {
 ### Task 11: 更新检测（档 A）
 
 **Files:**
-- Create: `gitwho-gui/src/update_check.rs`
-- Modify: `gitwho-gui/src/macos_status.rs`（菜单项触发）、`gitwho-gui/src/app.rs`（结果提示）
-- Test: `gitwho-gui/src/update_check.rs`
+- Create: `kova-gui/src/update_check.rs`
+- Modify: `kova-gui/src/macos_status.rs`（菜单项触发）、`kova-gui/src/app.rs`（结果提示）
+- Test: `kova-gui/src/update_check.rs`
 
 **Interfaces:**
 - Consumes: `StatusAction::CheckUpdate`

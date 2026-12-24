@@ -31,7 +31,7 @@ kova 目前是一个能用的仓库浏览/账号解析 GUI，但离"日常可用
 
 - CPUI 0.2：`IconSource` 只有内置图标/Bitmap；`Ui::ctx` 私有（检查器只能自登记，已实现）；**没有 Tray/NSStatusItem 封装**；`selectable` 选区不跨 widget；`Appearance::{System,Light,Dark}` + `ui.set_appearance` 运行时可用；`themes(light, dark)` 支持双主题。
 - 语法高亮：syntect + two-face（228 语言；自带成熟暗色主题）。
-- gitwho lib：`Provider` 只有 Github/Gitea；credential helper 已按 host 生成配置。
+- kova lib：`Provider` 只有 Github/Gitea；credential helper 已按 host 生成配置。
 - 本机钥匙串已有 `srvr=192.168.13.168, acct=wangchaoxu` 的 internet password（osxkeychain 在服务 http clone/push）。
 
 ## 需求与方案
@@ -82,19 +82,19 @@ kova 目前是一个能用的仓库浏览/账号解析 GUI，但离"日常可用
 
 入口：侧栏底部账号区菜单加「管理账号…」，弹出对话框：账号列表 + 新增/编辑/删除。
 实现：复用 `accounts_view` 的 `Form`/`AccountRow`/保存逻辑（toml_edit 保留注释、原子写、冲突逐字段合并、glob 校验）；只新写对话框外壳与列表 UI。
-保存后提示「已写入，运行 gitwho sync 生效」并可选直接调 lib sync。
+保存后提示「已写入，运行 kova sync 生效」并可选直接调 lib sync。
 验收：离屏测试——新增账号写入 temp 文件且注释保留；删除账号从文件消失；非法 glob 被拒。
 
 ### 7b. 本地 GitLab（http）provider 支持
 
 **lib 级新增**：`Provider::Gitlab`。
 - identity：与 GitHub 相同机制（`match = ["192.168.13.168/**"]` → gitconfig 注入 user.name/email）。git 的 http 认证由 credential helper 负责。
-- 凭据来源：**选型 B（推荐）：委托系统钥匙串**。生成的 credentials.gitconfig 对 `https://192.168.13.168` 一节配置 `helper = osxkeychain`（不接管该 host），gitwho 的 helper 只服务其他 host。理由：凭据已在钥匙串、不读 secret、零迁移；doctor 用 `security find-internet-password -s <host> -a <login>`（不带 -g/-w，只查存在）做只读检查。
-  **选型 A（备选）**：gitwho 自己从钥匙串读取并输出——统一模型，但多一条 secret 读取路径，且需处理 keychain 弹窗。
+- 凭据来源：**选型 B（推荐）：委托系统钥匙串**。生成的 credentials.gitconfig 对 `https://192.168.13.168` 一节配置 `helper = osxkeychain`（不接管该 host），kova 的 helper 只服务其他 host。理由：凭据已在钥匙串、不读 secret、零迁移；doctor 用 `security find-internet-password -s <host> -a <login>`（不带 -g/-w，只查存在）做只读检查。
+  **选型 A（备选）**：kova 自己从钥匙串读取并输出——统一模型，但多一条 secret 读取路径，且需处理 keychain 弹窗。
 - shim/exec：GitLab 无 CLI（无 glab），`Provider::Gitlab` 的 `variables()` 为空、不装 shim；`exec` 对其不注入任何变量。
 - `url` 字段：accounts.toml 中 GitLab 账号用现有 `url = "http://192.168.13.168"`。
 - 反重复：`match`/`paths` 与其他账号的冲突由现有 doctor 检查覆盖。
-验收：`gitwho whoami` 在本地 GitLab 克隆里解析正确；`git credential fill` 对 `http://192.168.13.168/...` 返回 `username=wangchaoxu`；doctor 通过；GUI 账号表单出现 GitLab 选项；离屏测试覆盖 provider 解析。
+验收：`kova whoami` 在本地 GitLab 克隆里解析正确；`git credential fill` 对 `http://192.168.13.168/...` 返回 `username=wangchaoxu`；doctor 通过；GUI 账号表单出现 GitLab 选项；离屏测试覆盖 provider 解析。
 
 ### 8. 菜单栏常驻
 

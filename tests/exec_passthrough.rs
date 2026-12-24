@@ -48,7 +48,7 @@ impl Fixture {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_kova"));
         cmd.args(args)
             .current_dir(self.dir.path())
-            .env("GITWHO_CONFIG", self.dir.path().join("accounts.toml"))
+            .env("KOVA_CONFIG", self.dir.path().join("accounts.toml"))
             .env("PATH", self.fakes.path());
         match inherited_token {
             Some(token) => cmd.env("GH_TOKEN", token),
@@ -176,7 +176,7 @@ fn tea_login_add_is_covered_too() {
 }
 
 /// Kill `child` and everything it started, which in the looping case is a
-/// chain of `gitwho exec` processes each waiting on the next.
+/// chain of `kova exec` processes each waiting on the next.
 #[cfg(unix)]
 fn wait_or_kill_group(
     mut child: std::process::Child,
@@ -198,7 +198,7 @@ fn wait_or_kill_group(
 }
 
 /// A shim outside the default directory is not skipped when a token is
-/// fetched, so without a guard `gh auth token` re-enters `gitwho exec`, which
+/// fetched, so without a guard `gh auth token` re-enters `kova exec`, which
 /// fetches a token, which runs `gh auth token`, without end.
 #[cfg(unix)]
 #[test]
@@ -234,7 +234,7 @@ fn a_shim_in_a_non_default_directory_does_not_loop_a_token_fetch() {
         .unwrap();
 
     let output = wait_or_kill_group(child, std::time::Duration::from_secs(20))
-        .expect("gitwho exec was still running after 20s: the token fetch re-entered the shim");
+        .expect("kova exec was still running after 20s: the token fetch re-entered the shim");
     let combined = out(&output);
     assert!(output.status.success(), "{combined}");
     assert!(combined.contains("GH_TOKEN: set"), "{combined}");
@@ -268,7 +268,7 @@ fn a_login_command_runs_even_when_accounts_toml_has_a_removed_field() {
     assert!(combined.contains("args: auth login"), "{combined}");
 }
 
-/// The marker only ever reaches gitwho's own token-fetch children. Seen on any
+/// The marker only ever reaches kova's own token-fetch children. Seen on any
 /// other command it was exported by hand, and honouring it would run the tool
 /// as whatever login it defaults to -- a working but possibly wrong account.
 #[test]
@@ -277,14 +277,14 @@ fn a_stray_fetch_marker_refuses_an_ordinary_command_rather_than_run_it_bare() {
 
     let output = fixture
         .command(&["exec", "--", "gh", "pr", "list"], None)
-        .env(gitwho::sources::FETCHING_TOKEN, "1")
+        .env(kova::sources::FETCHING_TOKEN, "1")
         .output()
         .unwrap();
     let combined = out(&output);
 
     assert!(!output.status.success(), "{combined}");
     assert!(
-        combined.contains(gitwho::sources::FETCHING_TOKEN),
+        combined.contains(kova::sources::FETCHING_TOKEN),
         "{combined}"
     );
     assert!(
@@ -302,7 +302,7 @@ fn the_fetch_marker_still_lets_a_token_fetch_through_without_injecting_one() {
             &["exec", "--", "gh", "auth", "status"],
             Some("ambient-token"),
         )
-        .env(gitwho::sources::FETCHING_TOKEN, "1")
+        .env(kova::sources::FETCHING_TOKEN, "1")
         .output()
         .unwrap();
     let combined = out(&output);

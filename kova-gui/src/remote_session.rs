@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 
-use gitwho::provider::Provider;
-use gitwho::sources::{ProcessRunner, Runner};
+use kova::provider::Provider;
+use kova::sources::{ProcessRunner, Runner};
 
 use crate::files::FileContent;
 use crate::remote_http::{HttpTransport, RemoteError, RemoteErrorKind, ReqwestTransport};
@@ -175,7 +175,7 @@ impl Runner for ScriptedRunner {
         &self,
         program: &str,
         args: &[&str],
-    ) -> std::io::Result<Option<gitwho::sources::Captured>> {
+    ) -> std::io::Result<Option<kova::sources::Captured>> {
         let stdout = if program == "gh" && args.first() == Some(&"auth") {
             "gho_test_token\n".to_string()
         } else if program == "git" {
@@ -183,7 +183,7 @@ impl Runner for ScriptedRunner {
         } else {
             String::new()
         };
-        Ok(Some(gitwho::sources::Captured {
+        Ok(Some(kova::sources::Captured {
             success: true,
             stdout,
             stderr: String::new(),
@@ -195,7 +195,7 @@ impl Runner for ScriptedRunner {
         program: &str,
         args: &[&str],
         _input: &str,
-    ) -> std::io::Result<Option<gitwho::sources::Captured>> {
+    ) -> std::io::Result<Option<kova::sources::Captured>> {
         self.run(program, args)
     }
 
@@ -204,7 +204,7 @@ impl Runner for ScriptedRunner {
         program: &str,
         args: &[&str],
         _env: &std::collections::BTreeMap<String, String>,
-    ) -> std::io::Result<Option<gitwho::sources::Captured>> {
+    ) -> std::io::Result<Option<kova::sources::Captured>> {
         self.run(program, args)
     }
 }
@@ -247,7 +247,7 @@ fn build_backend(
     transport: Arc<dyn HttpTransport>,
     runner: Box<dyn Runner + Send>,
 ) -> Result<Box<dyn RemoteBackend>, RemoteError> {
-    let config = gitwho::config::Config::load(config_path)
+    let config = kova::config::Config::load(config_path)
         .map_err(|error| RemoteError::auth(error.to_string()))?;
     let account = config.account(account).ok_or_else(|| {
         RemoteError::auth(crate::i18n::fill(
@@ -358,7 +358,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use gitwho::sources::{Captured, Runner};
+    use kova::sources::{Captured, Runner};
 
     use crate::files::FileContent;
     use crate::remote_http::{HttpRequest, HttpResponse, RemoteErrorKind};

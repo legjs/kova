@@ -1471,7 +1471,7 @@ mod auth_tests {
     use super::*;
     use crate::credentials::{CommandRun, CredentialAction};
     use cpui::{Context, Offscreen};
-    use gitwho::sources::Captured;
+    use kova::sources::Captured;
     use std::cell::RefCell;
     use std::collections::HashMap;
 

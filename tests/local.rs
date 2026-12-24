@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use gitwho::local::{self, Limits, LocalRepo};
+use kova::local::{self, Limits, LocalRepo};
 
 /// A `Remotes` that answers from a table rather than from git.
 struct FakeRemotes {
@@ -34,7 +34,7 @@ fn local_repo(path: &Path, origin: &str) -> LocalRepo {
     LocalRepo {
         path: path.to_path_buf(),
         origin: origin.to_string(),
-        normalized: gitwho::resolve::normalize(origin),
+        normalized: kova::resolve::normalize(origin),
         account: Some("Personal".to_string()),
     }
 }
@@ -147,9 +147,9 @@ fn the_ssh_spelling_gives_the_same_answer() {
 /// A repository on the machine is marked as cloned.
 #[test]
 fn a_repository_on_the_machine_is_marked() {
-    let mut listed = gitwho::repos::Listed {
+    let mut listed = kova::repos::Listed {
         account: "Personal".to_string(),
-        provider: gitwho::provider::Provider::Github,
+        provider: kova::provider::Provider::Github,
         repos: vec![repo_row("acme-corp/api")],
     };
 
@@ -158,7 +158,7 @@ fn a_repository_on_the_machine_is_marked() {
         "https://github.com/acme-corp/api.git",
     )];
 
-    gitwho::repos::mark_local(&mut listed, &local);
+    kova::repos::mark_local(&mut listed, &local);
 
     assert_eq!(
         listed.repos[0].local_path,
@@ -170,9 +170,9 @@ fn a_repository_on_the_machine_is_marked() {
 /// A repository that is not on the machine is not marked.
 #[test]
 fn a_repository_that_is_not_on_the_machine_is_not_marked() {
-    let mut listed = gitwho::repos::Listed {
+    let mut listed = kova::repos::Listed {
         account: "Personal".to_string(),
-        provider: gitwho::provider::Provider::Github,
+        provider: kova::provider::Provider::Github,
         repos: vec![repo_row("acme-corp/api")],
     };
 
@@ -181,7 +181,7 @@ fn a_repository_that_is_not_on_the_machine_is_not_marked() {
         "https://github.com/acme-corp/other.git",
     )];
 
-    gitwho::repos::mark_local(&mut listed, &local);
+    kova::repos::mark_local(&mut listed, &local);
 
     assert_eq!(listed.repos[0].local_path, None);
 }
@@ -193,9 +193,9 @@ fn a_repository_that_is_not_on_the_machine_is_not_marked() {
 /// the listing does not make (R8).
 #[test]
 fn a_local_repository_of_elsewhere_is_not_claimed() {
-    let mut listed = gitwho::repos::Listed {
+    let mut listed = kova::repos::Listed {
         account: "Personal".to_string(),
-        provider: gitwho::provider::Provider::Github,
+        provider: kova::provider::Provider::Github,
         repos: vec![repo_row("acme-corp/api")],
     };
 
@@ -204,7 +204,7 @@ fn a_local_repository_of_elsewhere_is_not_claimed() {
         "https://github.com/someone-else/fork.git",
     )];
 
-    gitwho::repos::mark_local(&mut listed, &local);
+    kova::repos::mark_local(&mut listed, &local);
 
     assert_eq!(
         listed.repos[0].local_path, None,
@@ -215,9 +215,9 @@ fn a_local_repository_of_elsewhere_is_not_claimed() {
 /// A directory that happens to share a repository's name is not it.
 #[test]
 fn a_directory_of_the_same_name_is_not_the_repository() {
-    let mut listed = gitwho::repos::Listed {
+    let mut listed = kova::repos::Listed {
         account: "Personal".to_string(),
-        provider: gitwho::provider::Provider::Github,
+        provider: kova::provider::Provider::Github,
         repos: vec![repo_row("acme-corp/api")],
     };
 
@@ -227,7 +227,7 @@ fn a_directory_of_the_same_name_is_not_the_repository() {
         "https://github.com/someone-else/api.git",
     )];
 
-    gitwho::repos::mark_local(&mut listed, &local);
+    kova::repos::mark_local(&mut listed, &local);
 
     assert_eq!(
         listed.repos[0].local_path, None,
@@ -238,7 +238,7 @@ fn a_directory_of_the_same_name_is_not_the_repository() {
 /// The roots to scan are the accounts' `paths`.
 #[test]
 fn the_roots_are_the_accounts_paths() {
-    let config = gitwho::config::Config::parse(
+    let config = kova::config::Config::parse(
         r#"
     [defaults]
     account = "Personal"
@@ -271,7 +271,7 @@ fn the_roots_are_the_accounts_paths() {
 /// The same root under two accounts is scanned once.
 #[test]
 fn a_root_claimed_twice_is_scanned_once() {
-    let config = gitwho::config::Config::parse(
+    let config = kova::config::Config::parse(
         r#"
     [defaults]
     account = "Personal"
@@ -307,8 +307,8 @@ fn a_url_with_no_owner_is_not_matched() {
 }
 
 /// A repository, as the listing holds it.
-fn repo_row(full_name: &str) -> gitwho::repos::Repo {
-    gitwho::repos::Repo {
+fn repo_row(full_name: &str) -> kova::repos::Repo {
+    kova::repos::Repo {
         full_name: full_name.to_string(),
         private: false,
         clone_url: format!("https://github.com/{full_name}.git"),

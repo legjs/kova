@@ -5,7 +5,7 @@
 //! script's *content* is checkable and its behaviour is not. Said out loud so
 //! nothing below reads as proof that a Windows shim runs.
 
-use gitwho::shim::{find_real_binary, shim_file_name, shim_script, ShimTarget};
+use kova::shim::{find_real_binary, shim_file_name, shim_script, ShimTarget};
 
 #[test]
 fn a_posix_shim_is_still_a_sh_script() {
@@ -14,14 +14,14 @@ fn a_posix_shim_is_still_a_sh_script() {
     // change shape unnoticed.
     let script = shim_script(
         "gh",
-        "/usr/local/bin/gitwho",
+        "/usr/local/bin/kova",
         "/opt/bin/gh",
         ShimTarget::Posix,
     );
 
     assert_eq!(shim_file_name("gh", ShimTarget::Posix), "gh");
     assert!(script.starts_with("#!/bin/sh\n"), "got:\n{script}");
-    assert!(script.contains("exec '/usr/local/bin/gitwho' exec -- '/opt/bin/gh' \"$@\""));
+    assert!(script.contains("exec '/usr/local/bin/kova' exec -- '/opt/bin/gh' \"$@\""));
 }
 
 /// `PATHEXT` resolves `gh.exe` or `gh.cmd` and never an extensionless file, so
@@ -30,7 +30,7 @@ fn a_posix_shim_is_still_a_sh_script() {
 fn a_windows_shim_is_a_cmd_file_that_forwards_its_arguments() {
     let script = shim_script(
         "gh",
-        r"C:\Users\d\bin\gitwho.exe",
+        r"C:\Users\d\bin\kova.exe",
         r"C:\Program Files\GitHub CLI\gh.exe",
         ShimTarget::Windows,
     );
@@ -47,7 +47,7 @@ fn a_windows_shim_is_a_cmd_file_that_forwards_its_arguments() {
     );
     assert!(
         script.contains(
-            r#""C:\Users\d\bin\gitwho.exe" exec -- "C:\Program Files\GitHub CLI\gh.exe" %*"#
+            r#""C:\Users\d\bin\kova.exe" exec -- "C:\Program Files\GitHub CLI\gh.exe" %*"#
         ),
         "the wrapped call should quote both paths and forward every argument; got:\n{script}"
     );
@@ -57,7 +57,7 @@ fn a_windows_shim_is_a_cmd_file_that_forwards_its_arguments() {
 /// a failing `gh` would look like success to whatever ran the shim.
 #[test]
 fn a_windows_shim_passes_the_exit_code_back_out() {
-    let script = shim_script("gh", "gitwho.exe", "gh.exe", ShimTarget::Windows);
+    let script = shim_script("gh", "kova.exe", "gh.exe", ShimTarget::Windows);
 
     assert!(
         script.trim_end().ends_with("exit /b %ERRORLEVEL%"),
@@ -73,7 +73,7 @@ fn a_windows_shim_passes_the_exit_code_back_out() {
 fn a_percent_in_a_path_is_escaped_for_cmd() {
     let script = shim_script(
         "gh",
-        r"C:\bin\gitwho.exe",
+        r"C:\bin\kova.exe",
         r"C:\100%\gh.exe",
         ShimTarget::Windows,
     );
@@ -154,7 +154,7 @@ fn find_real_binary_still_ignores_the_shim_directory() {
 /// A file that is not executable is not a binary to wrap.
 ///
 /// The `PATH` lookup a shell does checks the executable bit, and a file
-/// without it is skipped -- the shell moves on to the next directory. gitwho
+/// without it is skipped -- the shell moves on to the next directory. kova
 /// used to check only that the path was a file, so it would pick a
 /// non-executable file, bake it into the shim, and every command through
 /// that shim would fail with "Permission denied" (R8).
@@ -223,7 +223,7 @@ fn an_unexecutable_file_is_skipped_for_the_next_one() {
 }
 
 /// A re-run that reports "wrote" for a file it did not change makes the report
-/// useless for spotting the one thing that *did* move -- and `gitwho init` is
+/// useless for spotting the one thing that *did* move -- and `kova init` is
 /// meant to be re-run every time an account is added.
 #[cfg(unix)]
 #[test]
@@ -242,10 +242,10 @@ fn installing_the_same_shim_twice_reports_the_second_as_unchanged() {
 
     let path_var = real_dir.display().to_string();
 
-    let first = gitwho::shim::install("gh", &shim_dir, &path_var).unwrap();
+    let first = kova::shim::install("gh", &shim_dir, &path_var).unwrap();
     assert!(first.changed, "the first install must write");
 
-    let second = gitwho::shim::install("gh", &shim_dir, &path_var).unwrap();
+    let second = kova::shim::install("gh", &shim_dir, &path_var).unwrap();
     assert!(
         !second.changed,
         "an identical second install must report no change"
@@ -254,7 +254,7 @@ fn installing_the_same_shim_twice_reports_the_second_as_unchanged() {
 }
 
 mod establishes_credentials {
-    use gitwho::shim::establishes_credentials;
+    use kova::shim::establishes_credentials;
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
@@ -321,7 +321,7 @@ mod establishes_credentials {
         assert!(!establishes_credentials("tea", &args(&["pr", "list"])));
     }
 
-    /// A tool gitwho knows nothing about gets the normal treatment, including
+    /// A tool kova knows nothing about gets the normal treatment, including
     /// one that merely happens to have a subcommand spelled the same way.
     #[test]
     fn an_unknown_program_is_never_passed_through() {
@@ -331,7 +331,7 @@ mod establishes_credentials {
 }
 
 mod fetches_token {
-    use gitwho::shim::fetches_token;
+    use kova::shim::fetches_token;
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
@@ -339,7 +339,7 @@ mod fetches_token {
 
     /// Exactly what `sources::token` and `discover` run through a shim.
     #[test]
-    fn the_commands_gitwho_runs_to_read_a_token_are_recognised() {
+    fn the_commands_kova_runs_to_read_a_token_are_recognised() {
         let gh_token = args(&[
             "auth",
             "token",
@@ -368,7 +368,7 @@ mod fetches_token {
 }
 
 mod refreshes_active_github_login {
-    use gitwho::shim::refreshes_active_github_login;
+    use kova::shim::refreshes_active_github_login;
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
@@ -402,7 +402,7 @@ mod refreshes_active_github_login {
         }
     }
 
-    /// gitwho's github accounts are all on github.com, so it has nothing to
+    /// kova's github accounts are all on github.com, so it has nothing to
     /// say about another host's active login.
     #[test]
     fn another_host_is_not_ours_to_comment_on() {

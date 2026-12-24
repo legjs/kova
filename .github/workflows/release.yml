@@ -29,10 +29,10 @@ jobs:
         # which a tag push build deliberately does not (tests/version.rs);
         # CI runs them on main. The GUI suite is independent of that and
         # runs here on every tag.
-        run: cargo test --locked -p gitwho-gui
+        run: cargo test --locked -p kova-gui
 
       - name: Build release binaries
-        run: cargo build --release --locked -p gitwho -p gitwho-gui
+        run: cargo build --release --locked -p kova -p kova-gui
 
       - name: Download Sparkle
         run: |
@@ -53,9 +53,9 @@ jobs:
           mkdir -p dist
           APP="dist/kova.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
-          cp target/release/gitwho-gui "$APP/Contents/MacOS/kova"
-          cp gitwho-gui/resources/Info.plist "$APP/Contents/Info.plist"
-          cp gitwho-gui/resources/kova.icns "$APP/Contents/Resources/kova.icns"
+          cp target/release/kova-gui "$APP/Contents/MacOS/kova"
+          cp kova-gui/resources/Info.plist "$APP/Contents/Info.plist"
+          cp kova-gui/resources/kova.icns "$APP/Contents/Resources/kova.icns"
           cp -R /tmp/sparkle/Sparkle.framework "$APP/Contents/Frameworks/Sparkle.framework"
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "$APP/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${GITHUB_RUN_NUMBER}" "$APP/Contents/Info.plist"

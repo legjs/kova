@@ -32,7 +32,7 @@ fn fixture(dir: &Path) -> FakeTools {
     fakes
 }
 
-/// Ask real git to fill a credential, with gitwho configured as the helper.
+/// Ask real git to fill a credential, with kova configured as the helper.
 ///
 /// This is the end-to-end proof: git decides when and how to call the helper,
 /// so a passing result means the protocol is genuinely understood, not just
@@ -62,7 +62,7 @@ fn git_credential_fill_in(dir: &Path, url: &str, cwd: &Path, path: &str) -> std:
         // like a pass under a timeout, and a prompt would mean the helper
         // declined without us noticing.
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GITWHO_CONFIG", dir.join("accounts.toml"))
+        .env("KOVA_CONFIG", dir.join("accounts.toml"))
         .env("PATH", path)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -82,7 +82,7 @@ fn git_credential_fill_in(dir: &Path, url: &str, cwd: &Path, path: &str) -> std:
 }
 
 #[test]
-fn git_asks_gitwho_and_gets_the_token_for_that_org() {
+fn git_asks_kova_and_gets_the_token_for_that_org() {
     let dir = tempfile::tempdir().unwrap();
     let fakes = fixture(dir.path());
 
@@ -191,18 +191,18 @@ fn an_unclaimed_host_gets_no_credential_from_the_real_binary() {
 /// Unicode -- a legacy locale, a path off a non-UTF-8 filesystem, anything a
 /// tool exported. git reads a failed helper as "no credential" and falls
 /// through to a prompt, so the whole design would be defeated by a variable
-/// gitwho has no interest in.
+/// kova has no interest in.
 #[cfg(unix)]
 #[test]
 fn a_non_unicode_variable_elsewhere_in_the_environment_is_ignored() {
     use std::io::Write;
     use std::os::unix::ffi::OsStringExt;
 
-    // A real HOME rather than the GITWHO_* overrides the other tests use:
+    // A real HOME rather than the KOVA_* overrides the other tests use:
     // those short-circuit before the environment is ever consulted, which is
     // exactly why this went unnoticed.
     let home = tempfile::tempdir().unwrap();
-    let store = home.path().join(".config").join("gitwho");
+    let store = home.path().join(".config").join("kova");
     std::fs::create_dir_all(&store).unwrap();
     let fakes = fixture(&store);
 
@@ -211,16 +211,16 @@ fn a_non_unicode_variable_elsewhere_in_the_environment_is_ignored() {
         .args(["credential", "get"])
         .env("HOME", home.path())
         .env("PATH", fakes.path())
-        // Not valid UTF-8, and nothing to do with gitwho.
+        // Not valid UTF-8, and nothing to do with kova.
         .env(
-            "GITWHO_TEST_BYSTANDER",
+            "KOVA_TEST_BYSTANDER",
             std::ffi::OsString::from_vec(vec![0xff, 0xfe]),
         )
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    command.env_remove("GITWHO_CONFIG");
-    let mut child = command.spawn().expect("gitwho should run");
+    command.env_remove("KOVA_CONFIG");
+    let mut child = command.spawn().expect("kova should run");
 
     child
         .stdin
@@ -309,7 +309,7 @@ fn exec_scrubs_a_hostile_token_inherited_from_the_parent_shell() {
     let output = Command::new(env!("CARGO_BIN_EXE_kova"))
         .args(["exec", "--", "/usr/bin/env"])
         .current_dir(&repo)
-        .env("GITWHO_CONFIG", dir.path().join("accounts.toml"))
+        .env("KOVA_CONFIG", dir.path().join("accounts.toml"))
         .env("GH_TOKEN", "hostile-github-token")
         .env("PATH", fakes.path())
         .output()
@@ -345,7 +345,7 @@ fn a_generated_shim_routes_a_cli_through_exec() {
         .args(["shim", "install", "--dir"])
         .arg(&shim_dir)
         .arg("env")
-        .env("GITWHO_CONFIG", dir.path().join("accounts.toml"))
+        .env("KOVA_CONFIG", dir.path().join("accounts.toml"))
         .output()
         .unwrap();
     assert!(
@@ -356,7 +356,7 @@ fn a_generated_shim_routes_a_cli_through_exec() {
 
     let output = Command::new(shim_dir.join("env"))
         .current_dir(&repo)
-        .env("GITWHO_CONFIG", dir.path().join("accounts.toml"))
+        .env("KOVA_CONFIG", dir.path().join("accounts.toml"))
         .env("GH_TOKEN", "hostile-github-token")
         .env("PATH", format!("{}:{}", shim_dir.display(), fakes.path()))
         .output()
@@ -391,7 +391,7 @@ fn exec_works_in_a_third_party_clone_but_says_so() {
     let output = Command::new(env!("CARGO_BIN_EXE_kova"))
         .args(["exec", "--", "/usr/bin/env"])
         .current_dir(&repo)
-        .env("GITWHO_CONFIG", dir.path().join("accounts.toml"))
+        .env("KOVA_CONFIG", dir.path().join("accounts.toml"))
         .env("PATH", fakes.path())
         .output()
         .unwrap();
@@ -411,14 +411,14 @@ fn exec_works_in_a_third_party_clone_but_says_so() {
     );
 }
 
-/// With no home directory to resolve against, gitwho used to fall back to a
-/// *relative* path and read `.config/gitwho/accounts.toml` from wherever it
+/// With no home directory to resolve against, kova used to fall back to a
+/// *relative* path and read `.config/kova/accounts.toml` from wherever it
 /// was standing. A config planted in a working tree decides which host is
 /// handed which token, so it must refuse rather than obey (R8).
 #[test]
 fn a_missing_home_does_not_read_config_from_the_working_directory() {
     let dir = tempfile::tempdir().unwrap();
-    let ambush = dir.path().join(".config").join("gitwho");
+    let ambush = dir.path().join(".config").join("kova");
     std::fs::create_dir_all(&ambush).unwrap();
     std::fs::write(
         ambush.join("accounts.toml"),
@@ -449,8 +449,8 @@ fn a_missing_home_does_not_read_config_from_the_working_directory() {
         "HOME",
         "USERPROFILE",
         "APPDATA",
-        "GITWHO_CONFIG",
-        "GITWHO_GIT_DIR",
+        "KOVA_CONFIG",
+        "KOVA_GIT_DIR",
     ] {
         command.env_remove(var);
     }
@@ -483,7 +483,7 @@ fn doctor_findings_follow_the_language() {
         .arg("doctor")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GITWHO_CONFIG", dir.path().join("accounts.toml"))
+        .env("KOVA_CONFIG", dir.path().join("accounts.toml"))
         .env("PATH", fakes.path())
         .env("KOVA_LANG", "zh-CN")
         .output()
@@ -513,7 +513,7 @@ fn doctor_findings_follow_the_language() {
         .arg("doctor")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GITWHO_CONFIG", dir.path().join("accounts.toml"))
+        .env("KOVA_CONFIG", dir.path().join("accounts.toml"))
         .env("PATH", fakes.path())
         .env("KOVA_LANG", "en")
         .output()
@@ -551,7 +551,7 @@ fn doctor_reports_a_world_readable_config_file() {
         // reasons, so this asserts on the line rather than the exit code.
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GITWHO_CONFIG", dir.path().join("accounts.toml"))
+        .env("KOVA_CONFIG", dir.path().join("accounts.toml"))
         .env("PATH", fakes.path())
         // The assertion is on the English output.
         .env("KOVA_LANG", "en")
@@ -625,7 +625,7 @@ fn config_lang_persists_and_changes_output() {
         "config lang should succeed; stdout={stdout} stderr={stderr}"
     );
 
-    let saved = std::fs::read_to_string(dir.path().join(".config/gitwho/gui.toml"))
+    let saved = std::fs::read_to_string(dir.path().join(".config/kova/gui.toml"))
         .expect("the language was saved");
     assert!(
         saved.contains("[cli]") && saved.contains("language = \"zh-CN\""),
@@ -636,7 +636,7 @@ fn config_lang_persists_and_changes_output() {
     let output = Command::new(env!("CARGO_BIN_EXE_kova"))
         .args(["accounts"])
         .env("HOME", dir.path())
-        .env("GITWHO_CONFIG", dir.path().join("accounts.toml"))
+        .env("KOVA_CONFIG", dir.path().join("accounts.toml"))
         .env_remove("KOVA_LANG")
         .output()
         .unwrap();
@@ -650,7 +650,7 @@ fn config_lang_persists_and_changes_output() {
     let output = Command::new(env!("CARGO_BIN_EXE_kova"))
         .args(["accounts"])
         .env("HOME", dir.path())
-        .env("GITWHO_CONFIG", dir.path().join("accounts.toml"))
+        .env("KOVA_CONFIG", dir.path().join("accounts.toml"))
         .env("KOVA_LANG", "en")
         .output()
         .unwrap();

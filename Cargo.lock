@@ -1226,39 +1226,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gitwho"
-version = "0.5.0-beta.12"
-dependencies = [
- "clap",
- "globset",
- "libc",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.20",
- "toml",
- "toml_edit 0.22.27",
-]
-
-[[package]]
-name = "gitwho-gui"
-version = "0.5.0-beta.12"
-dependencies = [
- "cpui",
- "gitwho",
- "globset",
- "objc2 0.6.5",
- "objc2-core-foundation",
- "reqwest",
- "serde_json",
- "syntect",
- "tempfile",
- "toml_edit 0.22.27",
- "two-face",
-]
-
-[[package]]
 name = "globset"
 version = "0.4.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1674,6 +1641,39 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "kova"
+version = "0.5.0-beta.12"
+dependencies = [
+ "clap",
+ "globset",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.20",
+ "toml",
+ "toml_edit 0.22.27",
+]
+
+[[package]]
+name = "kova-gui"
+version = "0.5.0-beta.12"
+dependencies = [
+ "cpui",
+ "globset",
+ "kova",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "reqwest",
+ "serde_json",
+ "syntect",
+ "tempfile",
+ "toml_edit 0.22.27",
+ "two-face",
 ]
 
 [[package]]

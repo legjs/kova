@@ -20,7 +20,7 @@ pub enum ConfigError {
     },
     #[error(
         "{place} uses `{field}`, which kova no longer reads: {instead}. See \
-         https://github.com/DanielCarmingham/gitwho/blob/main/docs/INSTALL.md#upgrading-from-02"
+         https://github.com/legjs/kova/blob/main/docs/INSTALL.md#upgrading-from-02"
     )]
     Removed {
         place: String,
@@ -93,8 +93,7 @@ const REMOVED_FROM_ACCOUNTS: &[(&str, &str)] = &[
 
 const REMOVED_FROM_DEFAULTS: &[(&str, &str)] = &[(
     "secretBackend",
-    "kova stores no secrets any more; delete it, and remove any entries it left in your \
-     keychain under the legacy service `gitwho`",
+    "kova stores no secrets any more; delete it, and remove any keychain entries it left behind",
 )];
 
 impl Account {
@@ -106,6 +105,20 @@ impl Account {
             login: &self.login,
             url: self.url.as_deref(),
         }
+    }
+
+    /// The host part of `url`: no scheme, no path, port kept.
+    ///
+    /// One function rather than the same three splits in `doctor` and
+    /// `repos`, so the host a keychain entry is filed under and the host a
+    /// credential is asked for cannot drift apart (R8).
+    pub fn host(&self) -> &str {
+        let url = self.url.as_deref().unwrap_or_default();
+        url.split_once("://")
+            .map_or(url, |(_, rest)| rest)
+            .split('/')
+            .next()
+            .unwrap_or_default()
     }
 }
 

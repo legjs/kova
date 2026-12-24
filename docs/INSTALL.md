@@ -3,7 +3,7 @@
 Setting up kova on a machine that has never run it.
 
 If you are migrating off an existing path-based setup rather than starting from
-nothing, do it in this order: get gitwho working alongside what you have (its
+nothing, do it in this order: get kova working alongside what you have (its
 `[include]` line placed *after* your existing `includeIf "gitdir:"` rules, so
 later-wins hands control over while both are present), verify with the checks
 below, and only then remove the old rules. Every step here is reversible by
@@ -32,13 +32,13 @@ have never run on Windows. Do not treat them as working.
 ## Step 0 — Build and install the binary
 
 ```sh
-git clone https://github.com/DanielCarmingham/gitwho
-cd gitwho
+git clone https://github.com/legjs/kova
+cd kova
 cargo install --path . --locked
 ```
 
-That puts `kova`, the short `kv` alias, and the legacy `gitwho` alias in
-`~/.cargo/bin`. If you would rather choose the location:
+That puts `kova` and the short `kv` alias in `~/.cargo/bin`. If you would
+rather choose the location:
 
 ```sh
 cargo build --release
@@ -69,16 +69,16 @@ kova init             # dry run: lists every step, writes nothing
 kova init --write
 ```
 
-The first `--write` creates `~/.config/gitwho` (owner-only), scaffolds
+The first `--write` creates `~/.config/kova` (owner-only), scaffolds
 `accounts.toml` from the template, and **stops**:
 
 ```
-created       ~/.config/gitwho (owner-only)
-created       ~/.config/gitwho/accounts.toml
+created       ~/.config/kova (owner-only)
+created       ~/.config/kova/accounts.toml
 
 Now the part only you can do:
 
-  1. edit ~/.config/gitwho/accounts.toml
+  1. edit ~/.config/kova/accounts.toml
      replace the example accounts with yours
   2. log gh (or tea) in as each account's `login`
   3. kova init --write                  re-run to finish
@@ -101,7 +101,7 @@ to stdout. It writes nothing, so the output can be reviewed, edited and piped:
 
 ```sh
 kova init --discover ~/src                          # look at it first
-kova init --discover ~/src > ~/.config/gitwho/accounts.toml
+kova init --discover ~/src > ~/.config/kova/accounts.toml
 ```
 
 What it can and cannot do, because the difference decides how much to trust it:
@@ -128,20 +128,20 @@ reuses the resolver's own parsing rather than a second spelling of it.
 
 ### Logging the CLIs in
 
-gitwho stores no token. Each account names a `provider` and a `login`, and
+kova stores no token. Each account names a `provider` and a `login`, and
 `exec` asks that provider's CLI for the token every time — so "configuring
 credentials" means logging that CLI in as that login, once, and letting it
 manage renewal from there:
 
 - **GitHub:** `gh auth login --hostname github.com`, once per account's
   `login`. `gh auth status` lists the logins it already holds; `gh auth
-  refresh` and token rotation are picked up on the next call, since gitwho
+  refresh` and token rotation are picked up on the next call, since kova
   never keeps a copy to go stale.
 - **Gitea or Forgejo:** `tea login add --url <url>`, once per server named by
   an account's `url`. **Only one login per Gitea server is supported** — `tea
   login helper get` returns the first login for a host regardless of which one
-  gitwho asks for, so two accounts on one server cannot be told apart, and
-  gitwho refuses rather than guess.
+  kova asks for, so two accounts on one server cannot be told apart, and
+  kova refuses rather than guess.
 
 `doctor` reports an account whose login does not answer as a problem, and the
 message names the exact command to fix it: `gh auth login --hostname
@@ -181,7 +181,7 @@ gitName = "Your Name"
 [[accounts]]
 name     = "Personal"
 provider = "github"            # "gitea" and "forgejo" (same thing) are the others
-login    = "your-username"     # the gh login; gitwho asks gh for the token
+login    = "your-username"     # the gh login; kova asks gh for the token
 email    = "you@example.com"
 sshKey   = "~/.ssh/id_ed25519_personal"
 match    = ["github.com/YourUser/**"]
@@ -237,14 +237,14 @@ is not behaving and you need to know which piece to look at.
 
 ### The config directory, at `0700`
 
-`kova init --write` creates `~/.config/gitwho` at `0700` directly, rather
+`kova init --write` creates `~/.config/kova` at `0700` directly, rather
 than `mkdir -p` followed by a `chmod` — the usual `022` umask leaves a plain
 `mkdir` at `0755`, group- and world-traversable, and creating it at the right
 mode from the start means there is no window where the directory is complete
 and readable before it is locked down. Doing it by hand:
 
 ```sh
-mkdir -m 700 -p ~/.config/gitwho
+mkdir -m 700 -p ~/.config/kova
 ```
 
 `doctor` treats anything but `0700` as a failure, so a hand-made directory
@@ -253,7 +253,7 @@ existing directory the same way it creates a fresh one.
 
 `accounts.toml` is written `0600` for a different reason: it is a **redirect
 vector**. Whoever can write it can add a `match` pattern for a host they
-control and be handed one of your tokens — gitwho holds no other secret for
+control and be handed one of your tokens — kova holds no other secret for
 that directory to protect.
 
 ### The generated rules
@@ -263,7 +263,7 @@ kova sync            # dry run: prints what it would write
 kova sync --write
 ```
 
-`sync` only ever writes inside `~/.config/gitwho/git/`. It does not touch
+`sync` only ever writes inside `~/.config/kova/git/`. It does not touch
 anything you hand-wrote. It generates:
 
 | File | What it holds |
@@ -276,7 +276,7 @@ anything you hand-wrote. It generates:
 
 ```ini
 [include]
-    path = ~/.config/gitwho/git/includes.gitconfig
+    path = ~/.config/kova/git/includes.gitconfig
 ```
 
 That single line is the whole hookup — everything else is reached from it, so
@@ -301,25 +301,25 @@ now emitted for you:
   helper is told `github.com` and nothing more, so every GitHub account
   resolves identically — a total and silent failure.
 
-Hosts gitwho does not claim keep whatever helper you already had.
+Hosts kova does not claim keep whatever helper you already had.
 
 ### The shims, and where the `PATH` line goes
 
 ```sh
-kova shim install --dir ~/.local/share/gitwho/shims gh tea
+kova shim install --dir ~/.local/share/kova/shims gh tea
 ```
 
 Then that directory has to come early on `PATH`. On zsh this belongs at the
 **end of `~/.zshrc`**, not in `~/.zshenv`:
 
 ```sh
-export PATH="$HOME/.local/share/gitwho/shims:$PATH"
+export PATH="$HOME/.local/share/kova/shims:$PATH"
 ```
 
 **Logging in still works through a shim.** A command whose purpose is to
 establish a credential is never handed one: `gh auth login`, `logout`,
 `refresh`, `switch` and `setup-git`, and `tea login add` and `logout`, run with
-every managed variable cleared and nothing injected. gitwho says so on stderr
+every managed variable cleared and nothing injected. kova says so on stderr
 rather than doing it silently.
 
 That matters twice over. gh refuses to store credentials at all while
@@ -335,7 +335,7 @@ token the shell already exported reach a tool that would authenticate as it.
 **`gh auth refresh` changes gh's active login, not the directory's.** It has
 no `--user`, so with nothing injected it acts on whichever login gh itself has
 active, while `gh auth status` through the shim reports the directory's
-account. When the two differ, gitwho names both on stderr before the refresh
+account. When the two differ, kova names both on stderr before the refresh
 starts, with the `gh auth switch` sequence that refreshes the other one.
 
 `.zshenv` looks like the right place and is not. `.zshrc` then prepends a dozen
@@ -365,7 +365,7 @@ env | grep -E 'GH_TOKEN|GITEA_TOKEN'    # expect nothing
 directory's permissions first, because a writable `accounts.toml` is a
 redirect vector that makes every other check moot. An `[ambient]` warning
 means a provider token is sitting in your environment where every process can
-read it — gitwho does not need it, and that warning is the exposure the tool
+read it — kova does not need it, and that warning is the exposure the tool
 exists to remove.
 
 **2. Does identity follow the repository rather than its location?**
@@ -398,7 +398,7 @@ not early enough on `PATH`.
 
 ## A second machine, or a rebuilt one
 
-If your dotfiles are in version control, they carry everything gitwho needs —
+If your dotfiles are in version control, they carry everything kova needs —
 `accounts.toml` names logins, never values, so there is no store to re-create:
 
 ```sh
@@ -447,31 +447,33 @@ reports `secrets.age` and `identity.key` as unused but never deletes them
 itself:
 
 ```sh
-rm ~/.config/gitwho/secrets.age ~/.config/gitwho/identity.key
+rm ~/.config/kova/secrets.age ~/.config/kova/identity.key
 ```
 
-If you had pointed `GITWHO_SECRETS` or `GITWHO_IDENTITY` elsewhere, delete the
-files at those paths as well.
+If an old shell rc still exports the secret-store or identity variables, delete
+those lines as well — 0.3 reads neither of them.
 
-If you used the keychain backend (`secretBackend = "keychain"`, or
-`GITWHO_SECRET_BACKEND=keychain`), your tokens are still in the platform's
-credential store, filed under the service name `gitwho`, and 0.3 never reads or
-removes them. Delete `secretBackend` from `[defaults]`, then remove the entries.
-On macOS, `security delete-generic-password` removes one entry per run, so
-repeat it until it reports that the item could not be found:
+If you used the keychain backend (`secretBackend = "keychain"`), your tokens are
+still in the platform's credential store, filed under the service name the
+earlier version used, and 0.3 never reads or removes them. Delete
+`secretBackend` from `[defaults]`, then remove the entries. On macOS, list the
+service names first, then delete one at a time
+(`security delete-generic-password` removes one entry per run, so
+repeat it until it reports that the item could not be found):
 
 ```sh
-security delete-generic-password -s gitwho
+security dump-keychain | grep -o '"svce"<blob>="[^"]*"' | sort -u
+security delete-generic-password -s <service>
 ```
 
-On Linux and Windows, remove the equivalent entries for service `gitwho` in
-Secret Service or Credential Manager.
+On Linux and Windows, remove the equivalent entries in Secret Service or
+Credential Manager.
 
 ## Things that will bite you
 
 - **The binary path is baked in.** Generated config records the path of the
   binary that produced it. Re-run `kova init --write` after moving or
-  reinstalling gitwho — it regenerates everything that carries a path.
+  reinstalling kova — it regenerates everything that carries a path.
 - **A url-scoped credential section beats the global one.** If `doctor` says a
   host is served by something else while your global helper looks correct,
   that is why.
@@ -494,6 +496,6 @@ Secret Service or Credential Manager.
   to change it. See the README's
   [Remotes from two of your accounts](../README.md#remotes-from-two-of-your-accounts).
 - **Two tea logins on one host are refused.** tea's helper is asked by host
-  alone and cannot be told which login to use, so gitwho will not guess. That
+  alone and cannot be told which login to use, so kova will not guess. That
   includes two servers under different paths on one host, and an `http` and an
   `https` login for the same host.

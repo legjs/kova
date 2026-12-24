@@ -1,10 +1,10 @@
 //! Not finding our own shims.
 
-use gitwho::sources::{ProcessRunner, Runner};
+use kova::sources::{ProcessRunner, Runner};
 
-/// gitwho puts a shim directory at the front of `PATH`, and its `gh` runs
-/// `gitwho exec -- /real/gh`. Resolving `gh` normally from inside the credential
-/// helper therefore re-enters gitwho, which resolves an account, which asks for
+/// kova puts a shim directory at the front of `PATH`, and its `gh` runs
+/// `kova exec -- /real/gh`. Resolving `gh` normally from inside the credential
+/// helper therefore re-enters kova, which resolves an account, which asks for
 /// a token, which runs `gh`.
 ///
 /// This was found by running the feature on a real machine, not by reading the
@@ -60,13 +60,13 @@ fn an_absolute_program_path_is_passed_through() {
 fn a_program_that_is_nowhere_on_the_path_resolves_to_nothing() {
     let runner = ProcessRunner::unshimmed();
     assert_eq!(
-        runner.resolve_in("gitwho-no-such-program", "/nonexistent"),
+        runner.resolve_in("kova-no-such-program", "/nonexistent"),
         None
     );
 }
 
 /// An exported GITEA_TOKEN or GH_TOKEN must not let gh/tea answer from the
-/// ambient environment instead of the login gitwho asked for (R8).
+/// ambient environment instead of the login kova asked for (R8).
 #[cfg(unix)]
 #[test]
 fn a_cleared_variable_never_reaches_the_child_process() {
@@ -76,20 +76,20 @@ fn a_cleared_variable_never_reaches_the_child_process() {
     let script = root.path().join("print_var.sh");
     std::fs::write(
         &script,
-        "#!/bin/sh\necho \"${GITWHO_TEST_CLEARED_VAR:-unset}\"\n",
+        "#!/bin/sh\necho \"${KOVA_TEST_CLEARED_VAR:-unset}\"\n",
     )
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    std::env::set_var("GITWHO_TEST_CLEARED_VAR", "leaked");
+    std::env::set_var("KOVA_TEST_CLEARED_VAR", "leaked");
 
-    let runner = ProcessRunner::unshimmed().clearing(&["GITWHO_TEST_CLEARED_VAR"]);
+    let runner = ProcessRunner::unshimmed().clearing(&["KOVA_TEST_CLEARED_VAR"]);
     let captured = runner
         .run(script.to_str().unwrap(), &[])
         .unwrap()
         .expect("the script should run");
 
-    std::env::remove_var("GITWHO_TEST_CLEARED_VAR");
+    std::env::remove_var("KOVA_TEST_CLEARED_VAR");
 
     assert_eq!(captured.stdout.trim(), "unset");
 }
@@ -100,7 +100,7 @@ fn a_cleared_variable_never_reaches_the_child_process() {
 #[cfg(unix)]
 #[test]
 fn a_windows_target_finds_a_bare_name_by_its_executable_extension() {
-    use gitwho::shim::ShimTarget;
+    use kova::shim::ShimTarget;
     use std::os::unix::fs::PermissionsExt;
 
     let dir = tempfile::tempdir().unwrap();

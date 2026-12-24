@@ -6,7 +6,7 @@
 //! use them -- which is also what keeps them looking like one application
 //! rather than four (R8).
 //!
-//! Their shapes are the prototype's (`docs/gitwho原型.html`): the card is
+//! Their shapes are the prototype's (`docs/kova原型.html`): the card is
 //! white with a 1px line and a 10px radius, in two sections -- a header
 //! with the title and an `em` grey note, and a body; the tag is the
 //! prototype's pill, in one of its four colours; the note is the grey bar

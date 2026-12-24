@@ -345,9 +345,9 @@ pub fn gh_logins(runner: &dyn crate::sources::Runner) -> Logins {
     logins
 }
 
-/// The `provider` value a host implies, or `None` when gitwho does not
+/// The `provider` value a host implies, or `None` when kova does not
 /// support it -- gitlab and azure are recognised only to be left out, since
-/// proposing a provider gitwho cannot read a token from would look like a
+/// proposing a provider kova cannot read a token from would look like a
 /// finished config that then fails at `exec`.
 fn provider_for(host: &str) -> Option<&'static str> {
     let h = host.to_ascii_lowercase();

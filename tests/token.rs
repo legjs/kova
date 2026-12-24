@@ -6,8 +6,8 @@
 
 use std::collections::HashMap;
 
-use gitwho::provider::Provider;
-use gitwho::sources::{token, Captured, MapRunner, TokenOwner};
+use kova::provider::Provider;
+use kova::sources::{token, Captured, MapRunner, TokenOwner};
 
 const TOKEN: &str = "tok_do_not_print";
 
@@ -323,7 +323,7 @@ fn the_helper_is_asked_for_the_host_in_lowercase() {
 
 mod gh_active_login {
     use super::*;
-    use gitwho::sources::gh_active_login;
+    use kova::sources::gh_active_login;
 
     const STATUS: &[&str] = &[
         "auth",

@@ -5,7 +5,7 @@
 
 ## 意图与为什么
 
-CLI（`kova`/`kv`/`gitwho`）目前所有输出固定为英文，而 GUI 已有三语支持。用户希望
+CLI（`kova`/`kv`/`kova`）目前所有输出固定为英文，而 GUI 已有三语支持。用户希望
 CLI 的可见输出也支持中英文，并可通过 GUI 设置页或 CLI 命令切换。
 
 范围界定（依据现有代码事实）：
@@ -13,7 +13,7 @@ CLI 的可见输出也支持中英文，并可通过 GUI 设置页或 CLI 命令
 - CLI 的全部用户可见文本分布在：`src/main.rs`（clap 的 help/示例 + ~90 处
   println/eprintln）、lib 中的错误与诊断文案（`src/config.rs`、`src/doctor.rs`、
   `src/publish.rs`、`src/repos.rs`、`src/sources.rs`、`src/sync.rs` 等 ~250 处）。
-- GUI 的 `gitwho-gui/src/i18n.rs` 已有 En/ZhCn/ZhTw 查表 + `Lang` + `gui.toml`
+- GUI 的 `kova-gui/src/i18n.rs` 已有 En/ZhCn/ZhTw 查表 + `Lang` + `gui.toml`
   持久化，但其翻译表里都是 GUI 文案，CLI 文案几乎不重合，不能直接复用。
 
 ## 目标
@@ -48,7 +48,7 @@ CLI 的可见输出也支持中英文，并可通过 GUI 设置页或 CLI 命令
 
 ## 存储设计
 
-- CLI 语言保存在 `~/.config/gitwho/gui.toml` 的 `[cli]` 段：
+- CLI 语言保存在 `~/.config/kova/gui.toml` 的 `[cli]` 段：
   ```toml
   [cli]
   language = "zh-CN"   # 或 "en" / "zh-TW" / "system"

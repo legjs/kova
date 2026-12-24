@@ -24,7 +24,7 @@ pub enum Value {
     Url,
 }
 
-/// Read by these tools but never set by gitwho, so cleared all the same.
+/// Read by these tools but never set by kova, so cleared all the same.
 pub const FALLBACKS: &[&str] = &[
     "GITHUB_TOKEN",
     "GH_ENTERPRISE_TOKEN",

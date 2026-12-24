@@ -1,4 +1,4 @@
-# gitwho GUI 视觉重设计：磷光琥珀 + 身份色环
+# kova GUI 视觉重设计：磷光琥珀 + 身份色环
 
 日期：2026-12-11
 状态：已批准（用户选定 A+B 杂交方向、全应用范围、系统字体）
@@ -7,12 +7,12 @@
 ## 意图
 
 当前界面是 CPUI 默认主题原样：白底、蓝 accent、灰侧栏、圆角卡片——
-通用 SaaS 观感，没有一处视觉决策来自 gitwho 这个产品。重设计给出
+通用 SaaS 观感，没有一处视觉决策来自 kova 这个产品。重设计给出
 一个认得出的身份，两个来源：
 
 1. **磷光琥珀（方向 A）**：git 的血统是终端。暖黑底、琥珀 accent、
    等宽字提到身份层（hash/diff/泳道）。暗色为主场，亮色为白天用。
-2. **身份色环（方向 B）**：gitwho 的本质是"一台机器、多个身份"。
+2. **身份色环（方向 B）**：kova 的本质是"一台机器、多个身份"。
    每个账号一个稳定颜色（名字哈希→精选暖色系），贯穿账号列表、
    仓库分组、表单。这是别的 git 工具抄不走的设备（他们没有多身份模型）。
 
@@ -77,7 +77,7 @@
 
 ## 实现面
 
-- 新模块 `gitwho-gui/src/theme.rs`：`phosphor_light()` / `phosphor_dark()`
+- 新模块 `kova-gui/src/theme.rs`：`phosphor_light()` / `phosphor_dark()`
   / `fonts()` / `account_color(name)` / `LANE_PALETTE`
 - `app.rs run()`：`Options::themes(...)` + `.mono_font(Menlo)` + cjk 语言
 - `widgets.rs` / `accounts_view.rs`：账号圆点改 `account_color`（两处

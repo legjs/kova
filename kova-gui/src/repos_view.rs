@@ -2,7 +2,7 @@
 //!
 //! This is the browsing half of the tool. The listing itself is the
 //! library's answer -- [`model::list_repos`] calls the same function
-//! `gitwho repos` calls -- and this panel only decides how to show it.
+//! `kova repos` calls -- and this panel only decides how to show it.
 //!
 //! The shape follows how a user thinks about several accounts at once:
 //! **account, then owner, then repository**. The account is the outermost
@@ -206,10 +206,10 @@ impl ReposView {
         // machine's fact, and a sidebar of "not cloned" over a folder of
         // clones is wrong-and-quiet (R8) -- the bug this replaces.
         if let Some(config) = config {
-            if let Ok(config) = gitwho::config::Config::load(config) {
+            if let Ok(config) = kova::config::Config::load(config) {
                 let found = model::scan_local(&config);
                 for group in &mut view.state.groups {
-                    gitwho::repos::mark_repos(&mut group.repos, &found);
+                    kova::repos::mark_repos(&mut group.repos, &found);
                 }
             }
         }
@@ -452,7 +452,7 @@ pub fn ordered_filtered_with_accounts(
     config_file: Option<&Path>,
 ) -> Vec<(String, String, model::RepoRow)> {
     let login = config_file
-        .and_then(|path| gitwho::config::Config::load(path).ok())
+        .and_then(|path| kova::config::Config::load(path).ok())
         .and_then(|config| {
             config
                 .account(
@@ -525,8 +525,8 @@ pub fn refresh(view: &mut ReposView, config_file: Option<&Path>) {
     // the frame loop. A miss leaves the row as the initials, which is a
     // face, not a failure (R8).
     if let Some(config_file) = config_file {
-        if let Ok(config) = gitwho::config::Config::load(config_file) {
-            let runner = gitwho::sources::ProcessRunner::unshimmed();
+        if let Ok(config) = kova::config::Config::load(config_file) {
+            let runner = kova::sources::ProcessRunner::unshimmed();
             for account in &config.accounts {
                 if !view.avatars.contains_key(&account.name) {
                     if let Some(avatar) = model::fetch_avatar(&account.login, &runner) {
@@ -586,10 +586,10 @@ pub fn begin_refresh(view: &mut ReposView, config_file: Option<&Path>, waker: cp
         .and_then(Path::parent)
         .map(|dir| dir.join("repos.cache"));
     std::thread::spawn(move || {
-        let runner = gitwho::sources::ProcessRunner::unshimmed();
+        let runner = kova::sources::ProcessRunner::unshimmed();
         let mut avatars = Vec::new();
         if let Some(path) = &config_path {
-            if let Ok(config) = gitwho::config::Config::load(path) {
+            if let Ok(config) = kova::config::Config::load(path) {
                 for account in &config.accounts {
                     if !have_avatars.contains(&account.name) {
                         if let Some(avatar) = model::fetch_avatar(&account.login, &runner) {
@@ -691,7 +691,7 @@ fn request_refresh(view: &mut ReposView, config_file: Option<&Path>, waker: Opti
 ///
 /// Called when the local-scan toggle flips: the scan is the library's and
 /// the matching is the library's (`mark_repos`), so what the panel counts
-/// as local is what `gitwho repos --local` counts (R8). Turning the scan
+/// as local is what `kova repos --local` counts (R8). Turning the scan
 /// off clears the marks rather than leaving stale ones on screen -- a mark
 /// that survives its own switch-off is a claim the checkbox no longer
 /// backs (R8).
@@ -707,7 +707,7 @@ fn remark_local(view: &mut ReposView, config_file: Option<&Path>) {
     let Some(config_file) = config_file else {
         return;
     };
-    let config = match gitwho::config::Config::load(config_file) {
+    let config = match kova::config::Config::load(config_file) {
         Ok(config) => config,
         Err(message) => {
             view.error = Some(crate::messages::config_error(&message.to_string()));
@@ -716,7 +716,7 @@ fn remark_local(view: &mut ReposView, config_file: Option<&Path>) {
     };
     let found = model::scan_local(&config);
     for group in &mut view.state.groups {
-        gitwho::repos::mark_repos(&mut group.repos, &found);
+        kova::repos::mark_repos(&mut group.repos, &found);
     }
 }
 
@@ -783,7 +783,7 @@ fn render_repositories(
     // needs the login: it comes from the config, the same source the
     // listing itself used.
     let login = config_file
-        .and_then(|path| gitwho::config::Config::load(path).ok())
+        .and_then(|path| kova::config::Config::load(path).ok())
         .and_then(|config| {
             config
                 .account(&group.account)
@@ -1256,14 +1256,14 @@ fn clone_into(
     use std::io::{BufRead, BufReader};
 
     let config_path = config_path.ok_or(crate::i18n::t("没有账号配置文件，无法取到凭据"))?;
-    let config = gitwho::config::Config::load(config_path).map_err(|e| e.to_string())?;
+    let config = kova::config::Config::load(config_path).map_err(|e| e.to_string())?;
     let account = config.account(account).ok_or_else(|| {
         crate::i18n::fill(
             crate::i18n::t("账号 {} 不在配置里"),
             &[crate::i18n::arg(&account)],
         )
     })?;
-    let plan = gitwho::exec::plan_env(&gitwho::sources::ProcessRunner::unshimmed(), account)
+    let plan = kova::exec::plan_env(&kova::sources::ProcessRunner::unshimmed(), account)
         .map_err(|e| e.to_string())?;
 
     if destination.exists() {
@@ -1276,11 +1276,11 @@ fn clone_into(
     // The credential helper reads the token from the child's environment,
     // where it never appears on a command line (R10).
     let helper = match account.provider {
-        gitwho::provider::Provider::Github => Some(("GH_TOKEN", "x-access-token".to_string())),
-        gitwho::provider::Provider::Gitea => Some(("GITEA_TOKEN", account.login.clone())),
+        kova::provider::Provider::Github => Some(("GH_TOKEN", "x-access-token".to_string())),
+        kova::provider::Provider::Gitea => Some(("GITEA_TOKEN", account.login.clone())),
         // A gitlab account's credential is the system keychain's: no
         // helper override, the normal credential lookup answers.
-        gitwho::provider::Provider::Gitlab => None,
+        kova::provider::Provider::Gitlab => None,
     };
 
     let mut command = std::process::Command::new("git");
@@ -1351,10 +1351,10 @@ fn run_listing(
         return Err(crate::i18n::t("没有可用的账号配置文件").to_string());
     };
 
-    let config = gitwho::config::Config::load(config_file)
+    let config = kova::config::Config::load(config_file)
         .map_err(|e| crate::messages::config_error(&e.to_string()))?;
 
-    let runner = gitwho::sources::ProcessRunner::unshimmed();
+    let runner = kova::sources::ProcessRunner::unshimmed();
 
     // The scan happens once, and every account's listing is marked against
     // it: the same repository on disk is the same repository for all of them.
@@ -1539,7 +1539,7 @@ mod tests {
     #[ignore]
     fn clones_a_real_repository_with_the_accounts_token() {
         let home = std::env::var("HOME").expect("HOME");
-        let config = std::path::PathBuf::from(format!("{home}/.config/gitwho/accounts.toml"));
+        let config = std::path::PathBuf::from(format!("{home}/.config/kova/accounts.toml"));
         let dir = tempfile::tempdir().expect("tempdir");
         let destination = dir.path().join("blog");
         let lines: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());

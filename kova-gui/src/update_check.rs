@@ -28,9 +28,9 @@ pub const DEFAULT_FEED: Option<&str> = match option_env!("KOVA_UPDATE_FEED") {
     None => Some("https://github.com/legjs/kova/releases.atom"),
 };
 
-/// 当前版本：产品版本跟根包 `gitwho` 走（发布 tag 与它一致）。
+/// 当前版本：产品版本跟根包 `kova` 走（发布 tag 与它一致）。
 pub fn current_version() -> &'static str {
-    gitwho::VERSION
+    kova::VERSION
 }
 
 /// Compares two versions as SemVer: leading `v` and build metadata
@@ -485,7 +485,7 @@ mod tests {
 
     #[test]
     fn the_current_version_is_the_products_version() {
-        assert_eq!(current_version(), gitwho::VERSION);
+        assert_eq!(current_version(), kova::VERSION);
         assert!(!current_version().is_empty());
     }
 }

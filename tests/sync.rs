@@ -1,5 +1,5 @@
-use gitwho::config::Config;
-use gitwho::sync;
+use kova::config::Config;
+use kova::sync;
 
 const ACCOUNTS: &str = r#"
     [defaults]
@@ -26,13 +26,13 @@ const ACCOUNTS: &str = r#"
 /// The binary path baked into generated config. A parameter rather than
 /// `current_exe()` inside `sync`, so a test can assert on an exact string
 /// instead of on whatever the test harness happens to be called.
-const BINARY: &str = "/home/someone/.local/bin/gitwho";
+const BINARY: &str = "/home/someone/.local/bin/kova";
 
 fn generate() -> sync::Plan {
     let config = Config::parse(ACCOUNTS).unwrap();
     sync::plan(
         &config,
-        std::path::Path::new("/home/x/.config/gitwho/git"),
+        std::path::Path::new("/home/x/.config/kova/git"),
         BINARY,
     )
 }
@@ -329,7 +329,7 @@ fn git_resolves_the_generated_credential_section_for_a_real_url() {
     assert_eq!(
         helpers,
         format!("{BINARY} credential"),
-        "git should resolve a claimed host to gitwho alone -- the reset must have cleared the pre-existing helper"
+        "git should resolve a claimed host to kova alone -- the reset must have cleared the pre-existing helper"
     );
 
     assert_eq!(

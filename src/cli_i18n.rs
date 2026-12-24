@@ -110,7 +110,7 @@ pub fn init() {
         // choice is the honest next answer.
     }
     if let Some(dir) =
-        std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config/gitwho"))
+        std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config/kova"))
     {
         if let Some(lang) = saved_language(&dir) {
             init_with(lang);

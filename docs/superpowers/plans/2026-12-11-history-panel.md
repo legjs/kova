@@ -1,26 +1,26 @@
-# gitwho GUI 历史面板（只读提交图谱）实现计划
+# kova GUI 历史面板（只读提交图谱）实现计划
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 在 gitwho-gui 里加一个只读的 Tower 式提交历史视图：仓库面板下钻，图谱泳道 + 曲线渲染，选中看详情与只读 diff。
+**Goal:** 在 kova-gui 里加一个只读的 Tower 式提交历史视图：仓库面板下钻，图谱泳道 + 曲线渲染，选中看详情与只读 diff。
 
-**Architecture:** 数据层 `history.rs`（shell 出 `git log` 解析 + 车道布局纯函数）+ 视图层 `history_view.rs`（CPUI 虚拟列表，每行 canvas 画图谱段）。lib（`gitwho` crate）不动。
+**Architecture:** 数据层 `history.rs`（shell 出 `git log` 解析 + 车道布局纯函数）+ 视图层 `history_view.rs`（CPUI 虚拟列表，每行 canvas 画图谱段）。lib（`kova` crate）不动。
 
 **Tech Stack:** Rust 2021, CPUI `=0.2.0`（立即模式）, shell 出 git（不引入 git2）, jj 管理 VCS。
 
 **Spec:** `docs/superpowers/specs/2026-12-11-history-panel-design.md`
 
-**参考实现（spike，一次性代码，可直接抄）：** `/Users/oliver/workspace/myself/gitwho-graph-spike/src/graph.rs`（解析+布局）与 `src/view.rs`（渲染）。spike 与正式实现的差异在任务里注明。
+**参考实现（spike，一次性代码，可直接抄）：** `/Users/oliver/workspace/myself/kova-graph-spike/src/graph.rs`（解析+布局）与 `src/view.rs`（渲染）。spike 与正式实现的差异在任务里注明。
 
 ## Global Constraints
 
 - CPUI pin 不动：`cpui = "=0.2.0"`，不加任何新依赖。
 - 界面文案全部中文；代码标识符英文。
-- 不修改 `gitwho` crate（`src/`）的任何文件。
-- `cargo test -p gitwho-gui` 必须全绿（workspace 根包的测试看不见 gui，必须带 `-p`）。
-- `cargo clippy -p gitwho-gui --all-targets -- -D warnings` 干净；`cargo fmt` 后提交。
+- 不修改 `kova` crate（`src/`）的任何文件。
+- `cargo test -p kova-gui` 必须全绿（workspace 根包的测试看不见 gui，必须带 `-p`）。
+- `cargo clippy -p kova-gui --all-targets -- -D warnings` 干净；`cargo fmt` 后提交。
 - VCS 用 jj：`jj st` / `jj diff` / `jj commit -m "..."`。**绝不 `git commit`**（colocated 仓库，git index 是陈旧的）。
-- 测试离屏：`Context::new(Theme)` + `Offscreen::new(...)` + `ctx.frame(...)`，照 `gitwho-gui/src/resolve_view.rs` 测试段的 wrapper 模式。
+- 测试离屏：`Context::new(Theme)` + `Offscreen::new(...)` + `ctx.frame(...)`，照 `kova-gui/src/resolve_view.rs` 测试段的 wrapper 模式。
 - R8：截断、错误、空仓库都必须在界面上明示，不许静默。
 - 平台只承诺 macOS，不写任何平台相关代码（CPUI 已处理）。
 
@@ -37,9 +37,9 @@
 ### Task 1: 数据层 `history.rs` —— 解析与车道布局
 
 **Files:**
-- Create: `gitwho-gui/src/history.rs`
-- Modify: `gitwho-gui/src/lib.rs`（加 `pub mod history;`）
-- Test: `gitwho-gui/src/history.rs` 的 `#[cfg(test)]` 段
+- Create: `kova-gui/src/history.rs`
+- Modify: `kova-gui/src/lib.rs`（加 `pub mod history;`）
+- Test: `kova-gui/src/history.rs` 的 `#[cfg(test)]` 段
 
 **Interfaces:**
 - Consumes: 无（本项目独立）。
@@ -63,17 +63,17 @@
   - `load_truncates_and_sets_the_flag`：建 10 提交仓库，`load(repo, 5)` → `commits.len() == 5`、`truncated == true`；`load(repo, 100)` → `truncated == false`。
   - `load_an_empty_repository_is_empty_not_an_error`：`git init` 后 `load` → 空 `commits`、`Ok`。
   - `load_a_non_repository_says_so`：空目录 → `Err(NotARepository)`。
-- [ ] **Step 2: 跑测试确认失败**：`cargo test -p gitwho-gui history` → 编译错误（模块不存在）。
+- [ ] **Step 2: 跑测试确认失败**：`cargo test -p kova-gui history` → 编译错误（模块不存在）。
 - [ ] **Step 3: 实现** `history.rs`（解析 + `layout` + `load`；布局纯函数不碰进程，便于上面所有布局测试直接喂合成 `Commit`）。
-- [ ] **Step 4: 跑测试确认通过**：`cargo test -p gitwho-gui history` → PASS；`cargo clippy -p gitwho-gui --all-targets -- -D warnings` 干净。
+- [ ] **Step 4: 跑测试确认通过**：`cargo test -p kova-gui history` → PASS；`cargo clippy -p kova-gui --all-targets -- -D warnings` 干净。
 - [ ] **Step 5: 提交**：`jj commit -m "gui: history data layer - parse git log and lay lanes"`
 
 ### Task 2: 图谱视图骨架 —— 标题栏 + 虚拟列表 + 行渲染 + 选中 + 静态详情
 
 **Files:**
-- Create: `gitwho-gui/src/history_view.rs`
-- Modify: `gitwho-gui/src/lib.rs`（加 `mod history_view;`）
-- Test: `gitwho-gui/src/history_view.rs` 的 `#[cfg(test)]` 段
+- Create: `kova-gui/src/history_view.rs`
+- Modify: `kova-gui/src/lib.rs`（加 `mod history_view;`）
+- Test: `kova-gui/src/history_view.rs` 的 `#[cfg(test)]` 段
 
 **Interfaces:**
 - Consumes: Task 1 的 `history::{History, Commit, RowLayout, HistoryError, load, MAX_COMMITS}`。
@@ -91,16 +91,16 @@
   - `a_failed_repository_shows_the_error`：`open` 一个空目录 → 渲染显示错误文案，不 panic。
   - `the_title_bar_names_a_truncated_history`：`history.truncated == true` 的合成数据 → 渲染后标题含"已截断"（用 spike 同款思路：断言不崩 + 视觉留待人工；离屏文本断言可经 `accesskit` 树或仅保证渲染路径被执行——若框架无文本查询 API，退化为只断言 frame 不 panic 且 `drawn`）。
   - `row_click_selects`：照 `resolve_view.rs` 的 `press` helper（accesskit hit）点击第一行 → `selected == Some(0)`；若 press helper 对 list 行不适用，允许退化为直接调 `view` 的内部选中路径并在注释说明。
-- [ ] **Step 2: 跑测试确认失败**：`cargo test -p gitwho-gui history_view` → 编译错误。
+- [ ] **Step 2: 跑测试确认失败**：`cargo test -p kova-gui history_view` → 编译错误。
 - [ ] **Step 3: 实现** `history_view.rs`（视图与 wrapper）。
-- [ ] **Step 4: 跑测试确认通过**：`cargo test -p gitwho-gui` → 全绿；clippy/fmt 干净。
+- [ ] **Step 4: 跑测试确认通过**：`cargo test -p kova-gui` → 全绿；clippy/fmt 干净。
 - [ ] **Step 5: 提交**：`jj commit -m "gui: history graph view - lanes, selection, detail pane"`
 
 ### Task 3: 详情栏 diff —— 文件列表与只读 diff
 
 **Files:**
-- Modify: `gitwho-gui/src/history.rs`（追加 `CommitDetail`/`DiffLine`/`show_detail`）
-- Modify: `gitwho-gui/src/history_view.rs`（详情栏接入）
+- Modify: `kova-gui/src/history.rs`（追加 `CommitDetail`/`DiffLine`/`show_detail`）
+- Modify: `kova-gui/src/history_view.rs`（详情栏接入）
 - Test: 两文件的 tests 段
 
 **Interfaces:**
@@ -118,16 +118,16 @@
   - `a_merge_commit_says_so_instead_of_a_diff`：建分支合并 → 合并提交 `detail.merge == true`、`diff.is_empty()`。
   - `binary_diff_is_a_marker_not_lines`：提交一个二进制文件（`\x00\x01` 字节）→ `diff` 非空、不含 `kind == Add` 的行、含 Meta 行。
   - `the_detail_pane_renders_offscreen`：选中后整面板渲染不 panic（wrapper 模式）。
-- [ ] **Step 2: 跑测试确认失败**：`cargo test -p gitwho-gui show_detail` → 编译错误。
+- [ ] **Step 2: 跑测试确认失败**：`cargo test -p kova-gui show_detail` → 编译错误。
 - [ ] **Step 3: 实现**（解析在 `history.rs`，渲染接入 `history_view.rs`）。
-- [ ] **Step 4: 跑测试确认通过**：`cargo test -p gitwho-gui` → 全绿；clippy/fmt 干净。
+- [ ] **Step 4: 跑测试确认通过**：`cargo test -p kova-gui` → 全绿；clippy/fmt 干净。
 - [ ] **Step 5: 提交**：`jj commit -m "gui: history detail pane - file list and read-only diff"`
 
 ### Task 4: 搜索跳转
 
 **Files:**
-- Modify: `gitwho-gui/src/history_view.rs`
-- Test: `gitwho-gui/src/history_view.rs` tests 段
+- Modify: `kova-gui/src/history_view.rs`
+- Test: `kova-gui/src/history_view.rs` tests 段
 
 **Interfaces:**
 - Consumes: Task 2 的 `HistoryView`（`query`、`selected`、`jump` 字段已在）。
@@ -136,15 +136,15 @@
 实现要点：标题栏放 `ui.text_input(&mut view.query)`，`submitted()` 时 `find_next` → 置 `selected`/`jump`；无匹配不动。空 query 提交不动作。
 
 - [ ] **Step 1: 写失败测试**：`find_next_matches_subject_author_and_hash_prefix`（合成 History：三个提交，命中 subject / author / hash 前缀各一，断言返回行号与回绕）；`empty_query_does_not_move`。
-- [ ] **Step 2: 确认失败** → **Step 3: 实现** → **Step 4: `cargo test -p gitwho-gui` 全绿** → **Step 5: `jj commit -m "gui: history search jumps to matches"`**
+- [ ] **Step 2: 确认失败** → **Step 3: 实现** → **Step 4: `cargo test -p kova-gui` 全绿** → **Step 5: `jj commit -m "gui: history search jumps to matches"`**
 
 ### Task 5: 集成 —— 仓库面板入口、页面路由、返回
 
 **Files:**
-- Modify: `gitwho-gui/src/app.rs`（`Page` 加 `History`；`GitwhoApp` 加 `history: HistoryView`；`render_nav` 对 `History` 不画导航项、画返回；渲染 match 加分支）
-- Modify: `gitwho-gui/src/repos_view.rs`（本地卡片加「历史」按钮；`render` 返回 `Option<String>` = 要打开的仓库路径）
-- Modify: `gitwho-gui/src/lib.rs`（如需）
-- Test: `gitwho-gui/src/app.rs` tests 段
+- Modify: `kova-gui/src/app.rs`（`Page` 加 `History`；`KovaApp` 加 `history: HistoryView`；`render_nav` 对 `History` 不画导航项、画返回；渲染 match 加分支）
+- Modify: `kova-gui/src/repos_view.rs`（本地卡片加「历史」按钮；`render` 返回 `Option<String>` = 要打开的仓库路径）
+- Modify: `kova-gui/src/lib.rs`（如需）
+- Test: `kova-gui/src/app.rs` tests 段
 
 **Interfaces:**
 - Consumes: Task 2 的 `HistoryView::open/render/HistorySignal::Back`。
@@ -153,17 +153,17 @@
 实现要点：`Page::History` 不进 `label()/icon()` 的导航 match（`render_nav` 跳过它，且在历史页标题栏渲染「返回」按钮）；`repos_view::render` 签名改为返回 `Option<String>`，按钮用 `ui.button("历史")` 放在卡片「已 clone」徽章同一行，`clicked()` 返回 `Some(local_path)`；`app.rs` 收到后 `self.history.open(&path)` 并 `self.page = Page::History`；收到 `HistorySignal::Back` 后 `page = Page::Repos`。
 
 - [ ] **Step 1: 写失败测试**（app.rs 现有测试段已有整窗离屏渲染测试，照它加）：
-  - `the_history_page_renders_offscreen`：`GitwhoApp` 设 `page = Page::History` 且 `history` 已有合成数据 → frame 不 panic、`drawn`。
+  - `the_history_page_renders_offscreen`：`KovaApp` 设 `page = Page::History` 且 `history` 已有合成数据 → frame 不 panic、`drawn`。
   - `opening_history_from_a_local_repo_shows_its_graph`：`repos_view::render` 返回的路径被 app 接住后 `page == Page::History`（直接构造状态断言，不模拟点击链路全部）。
   - `back_returns_to_repos`：`HistorySignal::Back` → `page == Page::Repos`。
   - `the_nav_has_no_history_item`：渲染 app 后导航区不含「历史」文案（若框架无文本查询，断言 `Page::History` 的 `label()`/`icon()` 路径未被调用即可——实现上让 `render_nav` 只 match 三个导航页）。
-- [ ] **Step 2: 确认失败** → **Step 3: 实现** → **Step 4: `cargo test -p gitwho-gui` 全绿 + `cargo clippy --workspace --all-targets -- -D warnings` 干净** → **Step 5: `jj commit -m "gui: history opens from the repos panel and returns"`**
+- [ ] **Step 2: 确认失败** → **Step 3: 实现** → **Step 4: `cargo test -p kova-gui` 全绿 + `cargo clippy --workspace --all-targets -- -D warnings` 干净** → **Step 5: `jj commit -m "gui: history opens from the repos panel and returns"`**
 
 ### Task 6: 收尾验证
 
 **Files:** 无新文件。
 
-- [ ] **Step 1: 全量检查**：`cargo test -p gitwho-gui`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --check` 全绿。
-- [ ] **Step 2: 大仓库冒烟（不写测试，人工验证）**：`cargo run -p gitwho-gui` 打开，进入 gitwho 本仓库历史；另跑 spike 的 deep 仓库对照（`gitwho-graph-spike` 不改动，仅参照）。确认：滚动流畅、选中、搜索、diff、截断提示（gitwho 仓库 267 提交不触发截断，截断提示以 Task 2 单测为准）。
+- [ ] **Step 1: 全量检查**：`cargo test -p kova-gui`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --check` 全绿。
+- [ ] **Step 2: 大仓库冒烟（不写测试，人工验证）**：`cargo run -p kova-gui` 打开，进入 kova 本仓库历史；另跑 spike 的 deep 仓库对照（`kova-graph-spike` 不改动，仅参照）。确认：滚动流畅、选中、搜索、diff、截断提示（kova 仓库 267 提交不触发截断，截断提示以 Task 2 单测为准）。
 - [ ] **Step 3: 视觉核对**：图谱曲线/泳道与 spike 快照观感一致。
 - [ ] **Step 4: 交付说明**：向用户报告入口路径（仓库面板 → 显示本地已 clone → 卡片「历史」）。

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build this working tree and install it over ~/.cargo/bin/gitwho.
+# Build this working tree and install it over ~/.cargo/bin/kova.
 #
 # Not the release installer -- `dist` generates that one, and it downloads a
 # published archive. This builds what is in front of you, including uncommitted
@@ -21,8 +21,8 @@ done
 
 cd "$(dirname "$0")"
 
-if ! grep -q '^name = "gitwho"' Cargo.toml 2>/dev/null; then
-    echo "install.sh: run this from the gitwho repository" >&2
+if ! grep -q '^name = "kova"' Cargo.toml 2>/dev/null; then
+    echo "install.sh: run this from the kova repository" >&2
     exit 1
 fi
 
@@ -40,23 +40,23 @@ fi
 echo "==> cargo install"
 cargo install --path . --locked --force
 
-target="${CARGO_HOME:-$HOME/.cargo}/bin/gitwho"
+target="${CARGO_HOME:-$HOME/.cargo}/bin/kova"
 echo
 "$target" --version
 
 # The failure this catches is not hypothetical: an older binary in a directory
-# earlier on PATH silently keeps serving every `gitwho` you type, and the
+# earlier on PATH silently keeps serving every `kova` you type, and the
 # install looks like it worked.
-found="$(command -v gitwho || true)"
+found="$(command -v kova || true)"
 if [ -z "$found" ]; then
-    echo "warning: no gitwho on PATH; add ${target%/gitwho} to it" >&2
+    echo "warning: no kova on PATH; add ${target%/kova} to it" >&2
 elif [ "$found" != "$target" ]; then
     echo >&2
-    echo "warning: PATH resolves gitwho to $found, not the copy just installed at" >&2
+    echo "warning: PATH resolves kova to $found, not the copy just installed at" >&2
     echo "         $target -- that one will keep answering until you remove it." >&2
 fi
 
-# Deliberately not `gitwho init --write`: it appends to ~/.gitconfig and
+# Deliberately not `kova init --write`: it appends to ~/.gitconfig and
 # ~/.zshrc, which duplicates wiring you already have. Re-run it by hand only
 # when the binary's *path* changes, which a plain reinstall does not do.
 echo

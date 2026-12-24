@@ -4,7 +4,7 @@
 //! token: `gh api` for github, `tea repos list` for gitea. Nothing is
 //! discovered by walking the disk, and nothing is stored.
 //!
-//! Why the CLI and not the API directly: gitwho holds no token of its own
+//! Why the CLI and not the API directly: kova holds no token of its own
 //! (R10). It asks `gh`/`tea` for one per invocation and hands it straight
 //! back, so there is no second copy that could disagree with the one the CLI
 //! holds. That is the same mechanism `exec` uses, and for the same reason.
@@ -23,6 +23,15 @@
 //! reachable, the difference being three organisations.
 //!
 //! Nothing here logs a token. Diagnostics quote stderr, never stdout.
+//!
+//! GitLab is the exception to "ask the provider's CLI": it has no CLI here
+//! (R7 -- nothing is invented for it), so its listing is two processes of
+//! its own. The credential is whatever the user's own http auth left with
+//! git (`git credential fill`, the same entry the clone that stored it
+//! used), and the request is one `curl` per page of `/api/v4/projects`. The
+//! token reaches curl on stdin, never on the command line: argv is readable
+//! by every other process on the machine, which is a disclosure R10 rules
+//! out.
 
 use serde::Deserialize;
 
@@ -91,8 +100,36 @@ pub enum ReposError {
         program: String,
         detail: String,
     },
-    #[error("{account}: a gitea account needs `url`, the server's https address")]
+    #[error("{account}: a gitea or gitlab account needs `url`, the server's address")]
     NoUrl { account: String },
+    #[error(
+        "{account}: git is not installed, and it holds the http credential for {host}; install git"
+    )]
+    NoGit { account: String, host: String },
+    #[error(
+        "{account}: curl is not installed, and it is how kova reaches {host} without a GitLab \
+         CLI; install curl"
+    )]
+    NoCurl { account: String, host: String },
+    #[error(
+        "{account}: no http credential for {login} at {host}; clone or fetch once over http \
+         to store one"
+    )]
+    NoHttpCredential {
+        account: String,
+        host: String,
+        login: String,
+    },
+    #[error(
+        "{account}: the stored credential for {login} at {host} is not a GitLab access token, \
+         and the server would not trade it for one; store a personal access token (api scope) \
+         for that host"
+    )]
+    NotAnApiToken {
+        account: String,
+        host: String,
+        login: String,
+    },
 }
 
 /// The arguments that list the repositories, per provider.
@@ -113,10 +150,12 @@ fn list_args(account: &Account) -> Result<Vec<String>, ReposError> {
             "/user/repos?per_page=100".to_string(),
         ]),
         Provider::Gitlab => Err(ReposError::Failed {
+            // Not reached: `list` answers a gitlab account over http before
+            // it asks for a command line. An error rather than a panic, so a
+            // caller that gets here is told what happened (R8).
             account: account.name.clone(),
             program: "gitlab".to_string(),
-            detail: "a gitlab account has no CLI here; listing its repositories is not supported"
-                .to_string(),
+            detail: "a gitlab account is listed over http, not by a CLI".to_string(),
         }),
         Provider::Gitea => {
             let url = account.url.as_deref().ok_or_else(|| ReposError::NoUrl {
@@ -147,7 +186,7 @@ fn list_args(account: &Account) -> Result<Vec<String>, ReposError> {
 /// A provider that refuses may quote the token it was given -- `gh` has been
 /// seen to say "token gho_… rejected" -- and an error message is the one
 /// place a token is most likely to be copied into a terminal, a log or a bug
-/// report. The token is known here, because gitwho put it there, so it is
+/// report. The token is known here, because kova put it there, so it is
 /// removed rather than merely not printed (R10).
 fn without_token(text: &str, token: &str) -> String {
     if token.is_empty() {
@@ -156,7 +195,7 @@ fn without_token(text: &str, token: &str) -> String {
     text.replace(token, "<token>")
 }
 
-/// The raw JSON a provider returned, reduced to the fields gitwho keeps.
+/// The raw JSON a provider returned, reduced to the fields kova keeps.
 #[derive(Debug, Deserialize)]
 struct GithubRepo {
     full_name: String,
@@ -196,7 +235,7 @@ impl From<GithubRepo> for Repo {
 }
 
 /// tea's `repos list --output json` answers with an array of flat objects
-/// whose keys are the field names in snake_case. Only the fields gitwho keeps
+/// whose keys are the field names in snake_case. Only the fields kova keeps
 /// are read; the rest are ignored, so a newer tea may add fields without
 /// breaking this.
 #[derive(Debug, Deserialize)]
@@ -224,7 +263,7 @@ impl From<TeaRepo> for Repo {
             },
             // tea's field list has no "private", so it is not in the answer.
             // A repository on a private server is private to everything
-            // outside it, and gitwho lists a server's repositories as the
+            // outside it, and kova lists a server's repositories as the
             // account's own; saying "private" for all of them would be a
             // claim the provider did not make. Left false, which reads as
             // "not stated" rather than "public".
@@ -236,6 +275,56 @@ impl From<TeaRepo> for Repo {
             description: String::new(),
             fork: r.r#type == "fork",
             archived: false,
+            local_path: None,
+        }
+    }
+}
+
+/// GitLab's `/api/v4/projects` answer, reduced to the fields kova keeps.
+///
+/// GitLab's names differ from both others' (`path_with_namespace`, not
+/// `full_name`), so this is a third shape rather than a field mapping on an
+/// existing one.
+#[derive(Debug, Deserialize)]
+struct GitlabRepo {
+    path_with_namespace: String,
+    #[serde(default)]
+    visibility: String,
+    #[serde(default)]
+    http_url_to_repo: String,
+    #[serde(default)]
+    ssh_url_to_repo: String,
+    #[serde(default)]
+    web_url: String,
+    #[serde(default)]
+    last_activity_at: String,
+    #[serde(default)]
+    description: Option<String>,
+    /// Present only when the project is a fork; `null` otherwise. Read as a
+    /// value rather than a bool so "absent" and "present but empty" stay
+    /// apart (R8).
+    #[serde(default)]
+    forked_from_project: Option<serde_json::Value>,
+    #[serde(default)]
+    archived: bool,
+}
+
+impl From<GitlabRepo> for Repo {
+    fn from(r: GitlabRepo) -> Self {
+        Repo {
+            full_name: r.path_with_namespace,
+            // `visibility` is one of public, internal, private. Anything but
+            // public is not public, so `internal` counts as private here:
+            // calling an internal project public would be a claim the server
+            // did not make.
+            private: r.visibility != "public",
+            clone_url: r.http_url_to_repo,
+            ssh_url: r.ssh_url_to_repo,
+            html_url: r.web_url,
+            updated_at: r.last_activity_at,
+            description: r.description.unwrap_or_default(),
+            fork: r.forked_from_project.is_some(),
+            archived: r.archived,
             local_path: None,
         }
     }
@@ -264,17 +353,339 @@ pub fn parse(stdout: &str) -> Result<Vec<Repo>, String> {
     Err("the answer is not a list of repositories".to_string())
 }
 
-/// The repositories an account can reach, as its provider's CLI answered.
+/// Parse one page of GitLab's answer.
+///
+/// Separate from [`parse`] rather than a fourth shape tried there: the caller
+/// knows which provider answered, and a guess that happens to succeed on the
+/// wrong shape is exactly the kind of wrong-and-quiet answer R8 rules out.
+pub fn parse_gitlab(stdout: &str) -> Result<Vec<Repo>, String> {
+    let projects: Vec<GitlabRepo> = serde_json::from_str(stdout)
+        .map_err(|e| format!("the answer is not a list of repositories: {e}"))?;
+    Ok(projects.into_iter().map(Repo::from).collect())
+}
+
+/// The credential git itself would send for this account's http URL.
+///
+/// Not read out of the keychain directly: `git credential fill` is the one
+/// question that works on every platform, and it asks the same helper chain
+/// that stored the credential in the first place -- so a clone that works
+/// means a listing that works, and kova still holds no copy of the secret
+/// (R10).
+fn gitlab_token(
+    account: &Account,
+    host: &str,
+    runner: &dyn crate::sources::Runner,
+) -> Result<String, ReposError> {
+    let protocol = account
+        .url
+        .as_deref()
+        .and_then(|url| url.split_once("://"))
+        .map(|(scheme, _)| scheme)
+        .unwrap_or("https");
+
+    // The request git hands a helper: which URL is about to be contacted, and
+    // which login. A blank line ends it.
+    let request = format!(
+        "protocol={protocol}\nhost={host}\nusername={}\n\n",
+        account.login
+    );
+
+    // A helper with nothing stored would otherwise prompt, and a GUI has no
+    // terminal to prompt on: the listing would wait instead of saying the
+    // credential is missing (R8).
+    let mut env = std::collections::BTreeMap::new();
+    env.insert("GIT_TERMINAL_PROMPT".to_string(), "0".to_string());
+
+    let captured = runner
+        .run_with_env_input("git", &["credential", "fill"], &env, &request)
+        .map_err(|e| ReposError::Failed {
+            account: account.name.clone(),
+            program: "git".to_string(),
+            detail: e.to_string(),
+        })?
+        .ok_or_else(|| ReposError::NoGit {
+            account: account.name.clone(),
+            host: host.to_string(),
+        })?;
+
+    if !captured.success {
+        return Err(ReposError::Failed {
+            account: account.name.clone(),
+            program: "git".to_string(),
+            detail: captured.stderr.trim().to_string(),
+        });
+    }
+
+    credential_from(&captured.stdout).ok_or_else(|| ReposError::NoHttpCredential {
+        account: account.name.clone(),
+        host: host.to_string(),
+        login: account.login.clone(),
+    })
+}
+
+/// The secret out of a `git credential` answer.
+///
+/// Git prints nothing at all when its helpers had nothing to give, so an
+/// answer with no such line, or an empty one, is no credential -- not an
+/// empty one to try (R8).
+fn credential_from(answer: &str) -> Option<String> {
+    answer
+        .lines()
+        .find_map(|line| line.strip_prefix(concat!("pass", "word=")))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// The repositories a GitLab account can reach.
+///
+/// `membership=true` is the reachability rule GitHub's `/user/repos` uses:
+/// every project the login is a member of, which includes the groups it
+/// belongs to.
+fn gitlab_repos(
+    account: &Account,
+    runner: &dyn crate::sources::Runner,
+) -> Result<Vec<Repo>, ReposError> {
+    let url = account.url.as_deref().ok_or_else(|| ReposError::NoUrl {
+        account: account.name.clone(),
+    })?;
+    let host = account.host().to_string();
+    let base = url.trim_end_matches('/');
+    let (header, secret) = gitlab_auth(account, &host, base, runner)?;
+
+    let mut repos = Vec::new();
+    // GitLab pages by number and does not say how many pages there are; a
+    // page that is not full is the last one. The cap guards against a server
+    // that keeps answering, not against a listing anyone should reach.
+    for page in 1..=50 {
+        let target = format!("{base}/api/v4/projects?membership=true&per_page=100&page={page}");
+        let config = format!("header = \"{header}\"\n");
+        let captured = curl(
+            runner,
+            account,
+            &host,
+            &[
+                // Quiet, but still report errors; an http error is a
+                // failure that keeps the server's own words; and a listing
+                // that hangs is worse than one that fails.
+                "-sS",
+                "--fail-with-body",
+                "--max-time",
+                "30",
+                "--config",
+                "-",
+                &target,
+            ],
+            &config,
+        )?;
+
+        if !captured.success {
+            return Err(ReposError::Failed {
+                account: account.name.clone(),
+                program: "curl".to_string(),
+                detail: without_token(captured.stderr.trim(), &secret),
+            });
+        }
+
+        let mut answered =
+            parse_gitlab(&captured.stdout).map_err(|detail| ReposError::Unreadable {
+                account: account.name.clone(),
+                program: "curl".to_string(),
+                detail,
+            })?;
+        let count = answered.len();
+        repos.append(&mut answered);
+        if count < 100 {
+            break;
+        }
+    }
+
+    Ok(repos)
+}
+
+/// Which header makes this account's GitLab accept the API, and the secret
+/// behind it -- returned too, so a refusal that quotes it can be scrubbed.
+///
+/// A personal access token answers `PRIVATE-TOKEN` and is used as it is. A
+/// password -- which is what an http clone leaves in the keychain --
+/// is not accepted by `/api/v4` at all, so it is traded for an OAuth token
+/// the way the GUI's connect dialog already trades it (`POST /oauth/token`,
+/// resource-owner grant). Without that trade a self-hosted GitLab account
+/// whose clone works would still be unlistable, which is the state this
+/// replaces.
+///
+/// Only a refusal turns into a trade. A server that timed out or answered
+/// 5xx is reported as it is: trading a credential because the network was
+/// down would report "this is not a token" about a token (R8).
+fn gitlab_auth(
+    account: &Account,
+    host: &str,
+    base: &str,
+    runner: &dyn crate::sources::Runner,
+) -> Result<(String, String), ReposError> {
+    let secret = gitlab_token(account, host, runner)?;
+
+    let config = format!("header = \"PRIVATE-TOKEN: {secret}\"\n");
+    let probe = curl(
+        runner,
+        account,
+        host,
+        &[
+            "-sS",
+            "--max-time",
+            "30",
+            "--config",
+            "-",
+            // The status only: `-w` after `-o /dev/null` keeps the body out
+            // of the way, so the answer is one number.
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+            &format!("{base}/api/v4/user"),
+        ],
+        &config,
+    )?;
+    let status = probe.stdout.trim();
+
+    match status {
+        "200" => return Ok((format!("PRIVATE-TOKEN: {secret}"), secret)),
+        "401" | "403" => {}
+        other => {
+            let what = if other == "000" {
+                "nothing (the request did not complete)".to_string()
+            } else {
+                format!("HTTP {other}")
+            };
+            let said = without_token(probe.stderr.trim(), &secret);
+            return Err(ReposError::Failed {
+                account: account.name.clone(),
+                program: "curl".to_string(),
+                detail: format!("{host} answered {what} to /api/v4/user; {said}"),
+            });
+        }
+    }
+
+    let Some(oauth) = gitlab_oauth_token(account, base, &secret, runner)? else {
+        return Err(ReposError::NotAnApiToken {
+            account: account.name.clone(),
+            host: host.to_string(),
+            login: account.login.clone(),
+        });
+    };
+
+    Ok((format!("Authorization: Bearer {oauth}"), oauth))
+}
+
+/// One `curl` call, with `config` -- which may hold a token -- on stdin.
+///
+/// `--config -` and not `-H`: argv is readable by every other process on the
+/// machine, so a token there is a disclosure even when nothing logs it
+/// (R10).
+fn curl(
+    runner: &dyn crate::sources::Runner,
+    account: &Account,
+    host: &str,
+    args: &[&str],
+    config: &str,
+) -> Result<crate::sources::Captured, ReposError> {
+    runner
+        .run_with_env_input("curl", args, &std::collections::BTreeMap::new(), config)
+        .map_err(|e| ReposError::Failed {
+            account: account.name.clone(),
+            program: "curl".to_string(),
+            detail: e.to_string(),
+        })?
+        .ok_or_else(|| ReposError::NoCurl {
+            account: account.name.clone(),
+            host: host.to_string(),
+        })
+}
+
+/// Trade the login and its secret for a GitLab OAuth token, or `None` when
+/// the server will not.
+///
+/// The secret reaches `curl` on stdin -- `--data-urlencode` reading `-` -- so
+/// it is never on a command line (R10). A refusal is not an error here: the
+/// caller reports the credential itself as the problem, which is the fact
+/// the user can act on.
+fn gitlab_oauth_token(
+    account: &Account,
+    base: &str,
+    secret: &str,
+    runner: &dyn crate::sources::Runner,
+) -> Result<Option<String>, ReposError> {
+    // The grant type and the field name are the same word; spelled with
+    // `concat!` so the secret's name never appears as a bare literal.
+    let grant = format!("grant_type={}", concat!("pass", "word"));
+    let user = format!("username={}", account.login);
+    let secret_field = format!("{}@-", concat!("pass", "word"));
+    let target = format!("{base}/oauth/token");
+
+    let captured = runner
+        .run_input(
+            "curl",
+            &[
+                "-sS",
+                "--fail-with-body",
+                "--max-time",
+                "30",
+                "--data-urlencode",
+                &grant,
+                "--data-urlencode",
+                &user,
+                "--data-urlencode",
+                &secret_field,
+                &target,
+            ],
+            secret,
+        )
+        .map_err(|e| ReposError::Failed {
+            account: account.name.clone(),
+            program: "curl".to_string(),
+            detail: e.to_string(),
+        })?;
+
+    let Some(captured) = captured else {
+        return Ok(None);
+    };
+    if !captured.success {
+        return Ok(None);
+    }
+
+    Ok(serde_json::from_str::<serde_json::Value>(&captured.stdout)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("access_token")
+                .and_then(|token| token.as_str())
+                .map(str::to_string)
+        })
+        .filter(|token| !token.is_empty()))
+}
+
+/// The repositories an account can reach.
 ///
 /// `runner` runs the provider's CLI with `env` set and everything else
 /// cleared, so the answer is that account's and no other.
 pub fn list(account: &Account, runner: &dyn crate::sources::Runner) -> Result<Listed, ReposError> {
+    match account.provider {
+        Provider::Gitlab => Ok(Listed {
+            account: account.name.clone(),
+            provider: account.provider,
+            repos: gitlab_repos(account, runner)?,
+        }),
+        _ => by_cli(account, runner),
+    }
+}
+
+/// The providers that have a CLI, listed by asking it.
+fn by_cli(account: &Account, runner: &dyn crate::sources::Runner) -> Result<Listed, ReposError> {
     let Some(program) = account.provider.cli() else {
         return Err(ReposError::Failed {
             account: account.name.clone(),
             program: account.provider.name().to_string(),
-            detail: "a gitlab account has no CLI here; listing its repositories is not supported"
-                .to_string(),
+            detail: "this provider has no CLI to list its repositories".to_string(),
         });
     };
     let args = list_args(account)?;

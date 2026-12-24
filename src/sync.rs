@@ -1,16 +1,16 @@
 //! Generating the git configuration that selects an identity.
 //!
-//! Everything here is written into gitwho's own directory and nowhere else.
+//! Everything here is written into kova's own directory and nowhere else.
 //! Hand-maintained config is never parsed or rewritten -- it only needs a
 //! single line added once:
 //!
 //! ```ini
 //! [include]
-//!     path = ~/.config/gitwho/git/includes.gitconfig
+//!     path = ~/.config/kova/git/includes.gitconfig
 //! ```
 //!
 //! That boundary is what makes this safe to re-run: there is no marked region
-//! to preserve, no merge to get wrong, and removing gitwho is deleting a
+//! to preserve, no merge to get wrong, and removing kova is deleting a
 //! directory and one line.
 
 use std::path::{Path, PathBuf};
@@ -34,12 +34,12 @@ pub struct Plan {
 
 /// Work out every file that should exist, without touching the disk.
 ///
-/// `gitwho` is the absolute path of this binary, baked into the credential
+/// `kova` is the absolute path of this binary, baked into the credential
 /// helper lines. It is a parameter rather than a `current_exe()` call in here
 /// so the generated text is a pure function of its inputs and a test can assert
 /// on an exact string. The same baked-path hazard applies as to
 /// [`shim::install`](crate::shim::install): move the binary and re-run.
-pub fn plan(config: &Config, dir: &Path, gitwho: &str) -> Plan {
+pub fn plan(config: &Config, dir: &Path, kova: &str) -> Plan {
     let mut files = Vec::new();
 
     for account in &config.accounts {
@@ -51,7 +51,7 @@ pub fn plan(config: &Config, dir: &Path, gitwho: &str) -> Plan {
 
     files.push(GeneratedFile {
         path: dir.join(CREDENTIALS_FILE),
-        contents: credentials_file(config, gitwho),
+        contents: credentials_file(config, kova),
     });
 
     files.push(GeneratedFile {
@@ -64,7 +64,7 @@ pub fn plan(config: &Config, dir: &Path, gitwho: &str) -> Plan {
 
 const CREDENTIALS_FILE: &str = "credentials.gitconfig";
 
-/// The hosts gitwho serves credentials for, in declaration order, deduplicated.
+/// The hosts kova serves credentials for, in declaration order, deduplicated.
 ///
 /// Every account has a token now, so every host an account claims is served.
 /// A hostname only ever used over ssh is harmless here: git consults a
@@ -98,7 +98,7 @@ fn served_hosts(config: &Config) -> Vec<&str> {
 /// - **`useHttpPath = true` is mandatory for multi-account hosts.** Without it
 ///   git passes `github.com` and nothing more, so every account on that host
 ///   resolves identically: a total and silent failure.
-fn credentials_file(config: &Config, gitwho: &str) -> String {
+fn credentials_file(config: &Config, kova: &str) -> String {
     let mut out = String::from(HEADER);
     out.push_str(
         "#\n\
@@ -109,7 +109,7 @@ fn credentials_file(config: &Config, gitwho: &str) -> String {
     for host in served_hosts(config) {
         // A host with a gitlab account is left to the system keychain: the
         // credential was stored there by the user's own http clone/push,
-        // and gitwho never reads or re-injects it. The empty `helper =`
+        // and kova never reads or re-injects it. The empty `helper =`
         // resets the list, then osxkeychain answers.
         let gitlab_url = config
             .accounts
@@ -132,9 +132,9 @@ fn credentials_file(config: &Config, gitwho: &str) -> String {
             None => {
                 out.push_str(&format!("\n[credential \"https://{host}\"]\n"));
                 // Empty value first: this is a reset of the helper list, so a
-                // previously configured helper cannot answer ahead of gitwho.
+                // previously configured helper cannot answer ahead of kova.
                 out.push_str("\thelper =\n");
-                out.push_str(&format!("\thelper = {gitwho} credential\n"));
+                out.push_str(&format!("\thelper = {kova} credential\n"));
                 // Without this the helper is told the host and nothing else, so every
                 // account on it resolves the same way.
                 out.push_str("\tuseHttpPath = true\n");

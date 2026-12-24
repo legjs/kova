@@ -58,9 +58,9 @@ clone 流程，用户想先看看仓库里有什么、搜个关键词、翻一�
   跑 git，`git_status` 跑 git status，Markdown 相对图片读本地文件。
   渲染、语法高亮、标签条、折叠、小地图均为纯 UI，可复用。
 - 仓库列表解析入口：
-  - GitHub/Gitea：`src/repos.rs` 经 `gitwho::repos::list`（gh/tea 子进程），
+  - GitHub/Gitea：`src/repos.rs` 经 `kova::repos::list`（gh/tea 子进程），
     `Repo` 当前没有 `default_branch`。
-  - GitLab：`gitwho-gui/src/model.rs::list_gitlab_group` 已有 keychain →
+  - GitLab：`kova-gui/src/model.rs::list_gitlab_group` 已有 keychain →
     PRIVATE-TOKEN → OAuth password grant → Basic 的完整鉴权链。
 - 2026-12-18 实测公司 GitLab 为 16.8.1：keychain 保存的密码可走
   `POST /oauth/token` 换 Bearer；`/projects` 返回 `default_branch`；
@@ -79,7 +79,7 @@ clone 流程，用户想先看看仓库里有什么、搜个关键词、翻一�
     `GET /repos/{owner}/{repo}/commits/{sha}` 取 files/addition/deletion/patch
     （单次最多 300 个文件，超大/二进制可能无 patch）。
 - 现有 `reqwest`（blocking）、`serde_json`、后台线程 + `Waker` 模式可直接复用；
-  `gitwho::sources::token` 提供 GitHub token 读取（带 `--user`，不切全局账号）。
+  `kova::sources::token` 提供 GitHub token 读取（带 `--user`，不切全局账号）。
 
 ## 方案选择
 
@@ -91,7 +91,7 @@ clone 流程，用户想先看看仓库里有什么、搜个关键词、翻一�
 
 ## 设计
 
-### 1. 远端后端模块：`gitwho-gui/src/remote_repo.rs`（新）
+### 1. 远端后端模块：`kova-gui/src/remote_repo.rs`（新）
 
 纯数据 + provider 适配，不依赖 CPUI：
 
@@ -160,8 +160,8 @@ pub struct RemoteCommitDetail { pub files: Vec<ChangedFile>, pub patches: Vec<St
 
 ### 2. 鉴权与 token 生命周期
 
-- 新增 `gitwho-gui/src/remote_auth.rs`（从 `model::list_gitlab_group` 抽出）：
-  - GitHub：每次远端会话建立时通过 `gitwho::sources::token` +
+- 新增 `kova-gui/src/remote_auth.rs`（从 `model::list_gitlab_group` 抽出）：
+  - GitHub：每次远端会话建立时通过 `kova::sources::token` +
     `ProcessRunner::unshimmed()`（PATH 已由 `ensure_tool_path` 补齐）读取该
     login 的 token；不读环境里其他账号的 token；不调用 `gh auth switch`。
   - GitLab：复用现有 keychain 读取 + PRIVATE-TOKEN / OAuth password grant /
@@ -199,12 +199,12 @@ pub struct RemoteCommitDetail { pub files: Vec<ChangedFile>, pub patches: Vec<St
 ### 4. 后台会话与状态机
 
 - 每个打开的远端仓库创建一个后台 worker 线程（一个请求队列）：
-  - 由 `GitwhoApp` 在打开时把配置路径/账号/仓库信息交给 `FilesView`，
+  - 由 `KovaApp` 在打开时把配置路径/账号/仓库信息交给 `FilesView`，
     worker 自己加载配置找 `Account`、取 token、持有 provider client；
     网络请求永不进入 `ui`。
   - 请求：`LoadTree`、`LoadFile { path }`、`Search { query }`、
     `LoadCommits`、`LoadCommitDetail { sha }`。
-  - 事件通过 mpsc 发回并 `Waker::wake()`；`GitwhoApp::update` 每帧调用
+  - 事件通过 mpsc 发回并 `Waker::wake()`；`KovaApp::update` 每帧调用
     `files.poll_remote()` 应用结果；每个请求带递增 generation，
     切换仓库或切换查询后旧响应丢弃。
   - 切换仓库时 drop 旧会话/通道，worker 退出；不写磁盘缓存。

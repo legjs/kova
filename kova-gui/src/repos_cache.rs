@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use crate::model::{RepoGroup, ReposState};
 
-const HEADER: &str = "gitwho repos cache 1";
+const HEADER: &str = "kova repos cache 1";
 
 /// The cache holding `state`, as text. One line per repository.
 ///
@@ -292,7 +292,7 @@ mod tests {
     #[test]
     fn foreign_text_is_not_a_listing() {
         assert!(decode("").is_none());
-        assert!(decode("gitwho repos cache 1\nonly\tone\tfield\n").is_none());
+        assert!(decode("kova repos cache 1\nonly\tone\tfield\n").is_none());
         assert!(decode("something else\n").is_none());
     }
 

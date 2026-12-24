@@ -1,4 +1,4 @@
-//! The two lines gitwho cannot generate for you.
+//! The two lines kova cannot generate for you.
 //!
 //! Everything else it writes lives inside its own directory, where re-running
 //! is free and uninstalling is deleting a directory. These two do not: one line
@@ -19,7 +19,7 @@
 
 use std::path::Path;
 
-/// A line to be added to a file gitwho does not own.
+/// A line to be added to a file kova does not own.
 pub struct Snippet {
     /// The exact text to append, newline-terminated.
     pub text: String,
@@ -37,7 +37,7 @@ pub struct Snippet {
 }
 
 impl Snippet {
-    /// The one line that connects your gitconfig to everything gitwho
+    /// The one line that connects your gitconfig to everything kova
     /// generates -- identity rules and credential sections alike.
     ///
     /// Written as `~/...` when the file is under `home`: git expands a leading
@@ -54,7 +54,7 @@ impl Snippet {
         Snippet {
             text: format!(
                 "\n# Added by `kova init`. Identity and credential rules,\n\
-                 # generated from ~/.config/gitwho/accounts.toml.\n\
+                 # generated from ~/.config/kova/accounts.toml.\n\
                  [include]\n\tpath = {path}\n"
             ),
             markers,
@@ -165,14 +165,14 @@ pub enum Mode {
 /// Close the store directory down to `0700`, even if something else created it.
 ///
 /// `init` creates the directory 0700 itself, and only tightens one it finds
-/// looser -- an explicit setup command, run deliberately, on gitwho's own
+/// looser -- an explicit setup command, run deliberately, on kova's own
 /// directory, where `doctor` otherwise just prints `chmod 700` and waits.
 ///
 /// This is not hypothetical. dist's shell installer writes its receipt to
-/// `${XDG_CONFIG_HOME:-~/.config}/gitwho/` -- the same directory -- with a
+/// `${XDG_CONFIG_HOME:-~/.config}/kova/` -- the same directory -- with a
 /// plain `mkdir -p`, so the ubiquitous `022` umask leaves it `0755` *before
-/// gitwho has run at all*. Following the recommended install and then running
-/// `init` would fail `doctor` on permissions gitwho never set.
+/// kova has run at all*. Following the recommended install and then running
+/// `init` would fail `doctor` on permissions kova never set.
 pub fn ensure_owner_only(dir: &Path, write: bool) -> std::io::Result<Mode> {
     #[cfg(unix)]
     {

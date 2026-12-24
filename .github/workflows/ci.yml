@@ -30,10 +30,10 @@ jobs:
       # a git older than 2.36 would fail them for the right reason but in a
       # confusing place. Both runners ship far newer; this records what broke.
       - run: git --version
-      # `gitwho` alone: the root package is also the workspace root, so cargo's
-      # default is that package alone and `gitwho-gui` would never be compiled
+      # `kova` alone: the root package is also the workspace root, so cargo's
+      # default is that package alone and `kova-gui` would never be compiled
       # or tested here. The GUI gets its own job below.
-      - run: cargo test --locked -p gitwho
+      - run: cargo test --locked -p kova
 
   # The GUI is a macOS-local tool and is verified on macOS only. Its Linux
   # The GUI is macOS-only for now: CPUI's Linux backend links against the
@@ -52,8 +52,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # The GUI's tests are offscreen -- they drive the views through cpui's
       # test context and open no window -- so this needs no display.
-      - run: cargo test --locked -p gitwho-gui
-      - run: cargo clippy --locked -p gitwho-gui --all-targets -- -D warnings
+      - run: cargo test --locked -p kova-gui
+      - run: cargo clippy --locked -p kova-gui --all-targets -- -D warnings
 
   lint:
     runs-on: ubuntu-latest
@@ -73,7 +73,7 @@ jobs:
   # A wrong claim here does not fail the build -- it fails `cargo install` for
   # whoever is on that version, which is a bug report rather than a red run.
   #
-  # `gitwho` only, deliberately: `gitwho-gui`'s Linux dependency graph needs
+  # `kova` only, deliberately: `kova-gui`'s Linux dependency graph needs
   # rustc 1.92 (`oo7`), which this job's 1.88 cannot build. The GUI is a local
   # tool, so the floor that matters for `cargo install` is the CLI's.
   msrv:
@@ -82,4 +82,4 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.88
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked -p gitwho
+      - run: cargo build --locked -p kova
