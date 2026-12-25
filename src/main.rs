@@ -124,6 +124,7 @@ const SUBCOMMAND_ABOUT: &[(&str, &str)] = &[
         "Check this repository's identity from a git hook",
         "在 git 钩子里检查本仓库的身份",
     ),
+    ("Run the check a hook would run", "运行钩子会跑的那项检查"),
     (
         "List the accounts in accounts.toml -- the names `--account` takes",
         "列出 accounts.toml 中的账号 —— 即 `--account` 接受的名字",
@@ -276,6 +277,11 @@ const ARG_HELP: &[(&str, &str, &str)] = &[
         "Also delete kova's own directory, accounts.toml included. Asks first; `--write` is required",
         "同时删除 kova 自己的目录（含 accounts.toml）。会先确认；必须配合 `--write`",
     ),
+    (
+        "hook",
+        "Which hook is asking: `pre-commit` or `pre-push`",
+        "哪个钩子在问：`pre-commit` 或 `pre-push`",
+    ),
 ];
 
 /// The CLI with the current language's top-level and subcommand `about`.
@@ -402,6 +408,17 @@ fn localized_cli() -> clap::Command {
                      默认保留 kova 自己的目录，给了 `--purge` 才删。",
                 ));
             }
+            if sub.get_name() == "guard" {
+                // Two paragraphs, so `--help` renders the long about: patching
+                // only `about` leaves that half in English.
+                sub = sub.long_about(kova::cli_i18n::t(
+                    "Check this repository's identity from a git hook.\n\
+                     `check` is what the hooks `kova guard install` writes call: the answer is the exit code, and the message goes to stderr so it can never end up in a commit message.",
+                    "在 git 钩子里检查本仓库的身份。\n\
+                     `check` 是 `kova guard install` 写下的钩子所调用的：答案就是退出码，\n\
+                     消息写到 stderr，因此永远不会进入提交信息。",
+                ));
+            }
             if sub.get_name() == "credential" {
                 sub = sub.long_about(kova::cli_i18n::t(
                     "Speak the git credential helper protocol on stdin/stdout.\n\
@@ -440,6 +457,15 @@ fn localized_cli() -> clap::Command {
                     {
                         subsub = subsub.about(kova::cli_i18n::t(english, zh));
                     }
+                }
+                if subsub.get_name() == "check" {
+                    subsub = subsub.long_about(kova::cli_i18n::t(
+                        "Run the check a hook would run.\n\
+                         Exits 0 when the identity belongs to this repository's account, and 1 when it belongs to another one. A warning is printed and does not block.",
+                        "运行钩子会跑的那项检查。\n\
+                         身份属于本仓库的账号时退出 0，属于另一个账号时退出 1。\n\
+                         警告会打印出来，但不阻止提交。",
+                    ));
                 }
                 if subsub.get_name() == "edit" {
                     subsub = subsub.long_about(kova::cli_i18n::t(

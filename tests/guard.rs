@@ -795,3 +795,131 @@ fn the_hook_runs_the_chained_original_first() {
         "chained\n"
     );
 }
+
+#[test]
+fn installing_from_a_linked_worktree_lands_where_git_runs_hooks() {
+    // A linked worktree's `.git` is a file pointing at the main repository's,
+    // and a commit made in the worktree runs the *main* repository's hooks. A
+    // hook written into the worktree's own git dir would be installed, recorded
+    // and reported as kova's, and never run once (R8).
+    let root = tempfile::tempdir().unwrap();
+    let main = root.path().join("main");
+    std::fs::create_dir(&main).unwrap();
+    run(&main, &["git", "init", "-q"]);
+    run(
+        &main,
+        &["git", "config", "user.email", "me@example-corp.com"],
+    );
+    run(&main, &["git", "config", "user.name", "Example"]);
+    run(
+        &main,
+        &[
+            "git",
+            "remote",
+            "add",
+            "origin",
+            "git@github.com:example-corp/app.git",
+        ],
+    );
+    run(
+        &main,
+        &["git", "commit", "-q", "--allow-empty", "-m", "init"],
+    );
+    let checkout = root.path().join("checkout");
+    run(
+        &main,
+        &[
+            "git",
+            "worktree",
+            "add",
+            "-q",
+            checkout.to_str().unwrap(),
+            "-b",
+            "topic",
+        ],
+    );
+
+    let journal = tempfile::tempdir().unwrap();
+    install(&checkout, env!("CARGO_BIN_EXE_kova"), journal.path()).unwrap();
+
+    // The hook is the main repository's, because that is where git looks.
+    assert!(
+        hook(&main, "pre-commit").exists(),
+        "the hook git actually runs is missing"
+    );
+    assert!(
+        hook(&main, "pre-push").exists(),
+        "the hook git actually runs is missing"
+    );
+    // And nothing went into the worktree's own git dir, which no commit reads.
+    let stranded = main.join(".git/worktrees/checkout/hooks");
+    assert!(
+        !stranded.exists(),
+        "kova wrote a hook git never runs: {}",
+        stranded.display()
+    );
+    assert_eq!(status(&checkout), Guarded::Ours);
+
+    // The property the finding is about: the hook has to *run* from here.
+    run(
+        &checkout,
+        &["git", "config", "user.email", "me@personal.dev"],
+    );
+    std::fs::write(checkout.join("file.txt"), "x\n").unwrap();
+    run(&checkout, &["git", "add", "file.txt"]);
+    let accounts = root.path().join("accounts.toml");
+    std::fs::write(&accounts, ACCOUNTS).unwrap();
+    let output = std::process::Command::new("git")
+        .args(["commit", "-q", "-m", "wrong identity"])
+        .current_dir(&checkout)
+        .env("KOVA_CONFIG", &accounts)
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success(),
+        "the hook did not run in the worktree; stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("me@example-corp.com"), "{stderr}");
+}
+
+#[test]
+fn status_reports_a_hooks_path_that_bypasses_the_guard_instead_of_claiming_ours() {
+    // The state `install` refuses to create: kova's hook is in the repository's
+    // own hooks directory, git runs hooks from somewhere else, and it will never
+    // run. `Ours` here would be a guard reported as installed and never
+    // executed (R8).
+    let (repo, journal) = guarded();
+    install(repo.path(), "/usr/local/bin/kova", journal.path()).unwrap();
+    run(repo.path(), &["git", "config", "core.hooksPath", ".husky"]);
+
+    assert_eq!(status(repo.path()), Guarded::Bypassed(".husky".to_string()));
+
+    // The undo still finds the hook, stranded in the repository's own hooks
+    // directory, rather than reporting "nothing of kova's here".
+    let removed = remove(repo.path(), journal.path()).unwrap();
+    assert!(!removed.restored);
+    assert!(!hook(repo.path(), "pre-commit").exists());
+    assert!(!hook(repo.path(), "pre-push").exists());
+    assert_eq!(status(repo.path()), Guarded::Absent);
+}
+
+#[test]
+fn a_hook_that_only_mentions_the_marker_is_still_someone_else_s() {
+    // Matching the marker *text* anywhere in the file would take this hook over,
+    // and taking over a hook is how a guard stops someone's tests from running.
+    let (repo, journal) = guarded();
+    let hook = hook(repo.path(), "pre-commit");
+    let theirs = "#!/bin/sh\n# copied from # kova guard docs\necho husky\n";
+    std::fs::write(&hook, theirs).unwrap();
+
+    assert_eq!(status(repo.path()), Guarded::Absent);
+    let installed = install(repo.path(), "/usr/local/bin/kova", journal.path()).unwrap();
+    assert!(installed.chained);
+    assert_eq!(
+        std::fs::read_to_string(hook.with_file_name("pre-commit.kova-original")).unwrap(),
+        theirs
+    );
+}

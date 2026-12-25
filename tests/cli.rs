@@ -689,3 +689,33 @@ fn config_lang_rejects_an_unknown_language() {
         "the error lists the accepted values: {stderr}"
     );
 }
+
+#[test]
+fn the_guard_check_help_is_chinese_too() {
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["guard", "check", "--help"])
+        .env("KOVA_LANG", "zh-CN")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("运行钩子会跑的那项检查"),
+        "the check subcommand's about must be Chinese: {stdout}"
+    );
+    assert!(
+        stdout.contains("哪个钩子在问"),
+        "the hook argument's help must be Chinese: {stdout}"
+    );
+    // The long help of `guard` itself, which `--help` renders instead of the
+    // one-line about.
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["guard", "--help"])
+        .env("KOVA_LANG", "zh-CN")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("在 git 钩子里检查本仓库的身份。"),
+        "the guard subcommand's long about must be Chinese: {stdout}"
+    );
+}

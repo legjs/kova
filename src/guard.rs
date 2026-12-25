@@ -444,7 +444,7 @@ pub struct Removed {
 }
 
 /// Whether kova's guard is installed in a repository, read from the hook file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Guarded {
     /// No hook of kova's: the file is missing, or it is someone else's.
     Absent,
@@ -452,6 +452,11 @@ pub enum Guarded {
     Ours,
     /// kova's hook is there and runs the hook it found beside it.
     OursChaining,
+    /// kova's hook is in the repository's own hooks directory, but git runs
+    /// hooks from somewhere else (`core.hooksPath`, carried here as git
+    /// reports it). The hook is installed and will never run; `install`
+    /// refuses to create this state, and `status` must not call it `Ours`.
+    Bypassed(String),
 }
 
 /// The hook kova writes for `hook` (`"pre-commit"` or `"pre-push"`).
@@ -513,9 +518,9 @@ pub fn install(repo: &Path, kova: &str, dir: &Path) -> Result<Installed, String>
     if let Some(configured) = custom_hooks_path(repo) {
         return Err(crate::cli_i18n::tf(
             "cannot install the guard: this repository runs its hooks from {} \
-             (core.hooksPath), so a hook in {} would never run",
-            "无法安装 guard：本仓库的钩子来自 {}（core.hooksPath），写进 {} 的钩子永远不会运行",
-            &[&configured, &hooks.display()],
+             (core.hooksPath), so a hook kova wrote into the repository would never run",
+            "无法安装 guard：本仓库的钩子来自 {}（core.hooksPath），kova 写进仓库的钩子永远不会运行",
+            &[&configured],
         ));
     }
 
@@ -578,9 +583,18 @@ pub fn install(repo: &Path, kova: &str, dir: &Path) -> Result<Installed, String>
 
         if let Err(error) = installed::write_atomic(&path, &script(kova, hook)) {
             // The user's hook goes back: taking a hook away and leaving nothing
-            // in its place is the failure the chain exists to prevent.
+            // in its place is the failure the chain exists to prevent. If the
+            // way back fails too, that belongs in the error: a swallowed rename
+            // leaves the user with no hook and no idea where it went.
             if moved {
-                let _ = std::fs::rename(&original, &path);
+                if let Err(back) = std::fs::rename(&original, &path) {
+                    return Err(crate::cli_i18n::tf(
+                        "cannot write {}: {}; and the hook kova moved aside could not be put \
+                         back: {} -- it is at {}",
+                        "无法写入 {}：{}；而且被移开的原钩子也放不回去：{} —— 它位于 {}",
+                        &[&path.display(), &error, &back, &original.display()],
+                    ));
+                }
             }
             return Err(error);
         }
@@ -619,7 +633,16 @@ pub fn install(repo: &Path, kova: &str, dir: &Path) -> Result<Installed, String>
 /// `<hook>.kova-original` kova never moved there is an error rather than
 /// something to overwrite.
 pub fn remove(repo: &Path, dir: &Path) -> Result<Removed, String> {
-    let hooks = hooks_dir(repo)?;
+    // Both directories, because both can hold a hook kova wrote: the one git
+    // runs from (which `core.hooksPath` moves), and the repository's own. A
+    // hook of kova's stranded in the latter is exactly the state `status`
+    // reports as `Bypassed`, and removing it is the undo.
+    let mut places = vec![hooks_dir(repo)?];
+    if let Ok(own) = own_hooks_dir(repo) {
+        if !places.contains(&own) {
+            places.push(own);
+        }
+    }
 
     let mut journal = Journal::load(dir);
     if journal.damaged() {
@@ -631,50 +654,54 @@ pub fn remove(repo: &Path, dir: &Path) -> Result<Removed, String> {
     }
 
     let mut restored = false;
-    for hook in HOOKS {
-        let path = hooks.join(hook);
-        let original = hooks.join(format!("{hook}{ORIGINAL}"));
-        match (is_ours(&path)?, present(&original), present(&path)) {
-            // kova's hook with the original beside it: the original goes back
-            // where it was, byte for byte.
-            (true, true, _) => {
-                rename(&original, &path)?;
-                restored = true;
+    for hooks in places {
+        for hook in HOOKS {
+            let path = hooks.join(hook);
+            let original = hooks.join(format!("{hook}{ORIGINAL}"));
+            match (is_ours(&path)?, present(&original), present(&path)) {
+                // kova's hook with the original beside it: the original goes
+                // back where it was, byte for byte.
+                (true, true, _) => {
+                    rename(&original, &path)?;
+                    restored = true;
+                }
+                // kova's hook and nothing to chain: the file is simply gone.
+                (true, false, _) => {
+                    std::fs::remove_file(&path).map_err(|error| {
+                        crate::cli_i18n::tf(
+                            "cannot remove {}: {}",
+                            "无法删除 {}：{}",
+                            &[&path.display(), &error],
+                        )
+                    })?;
+                }
+                // kova's file is gone and only the moved-aside original is
+                // left -- someone deleted the hook by hand. Putting the
+                // original back is still the undo, and leaving it stranded
+                // would be the silent half of a removal that reported success.
+                (false, true, false) => {
+                    rename(&original, &path)?;
+                    restored = true;
+                }
+                // A hook someone else wrote with an original kova never moved
+                // there: a state kova did not create, and it will not overwrite
+                // it.
+                (false, true, true) => {
+                    return Err(crate::cli_i18n::tf(
+                        "cannot remove {}: it is not kova's hook, and {} is beside it as well; \
+                         kova did not create that state, so it is left alone",
+                        "无法撤掉 {}：它不是 kova 的钩子，旁边还有 {}；这个状态不是 kova 造成的，\
+                         因此不做改动",
+                        &[&path.display(), &original.display()],
+                    ));
+                }
+                // Nothing of kova's here: a hook someone else wrote is not
+                // kova's to delete, and a row claiming kova wrote it is no
+                // longer true.
+                (false, false, _) => {}
             }
-            // kova's hook and nothing to chain: the file is simply gone.
-            (true, false, _) => {
-                std::fs::remove_file(&path).map_err(|error| {
-                    crate::cli_i18n::tf(
-                        "cannot remove {}: {}",
-                        "无法删除 {}：{}",
-                        &[&path.display(), &error],
-                    )
-                })?;
-            }
-            // kova's file is gone and only the moved-aside original is left --
-            // someone deleted the hook by hand. Putting the original back is
-            // still the undo, and leaving it stranded would be the silent half
-            // of a removal that reported success.
-            (false, true, false) => {
-                rename(&original, &path)?;
-                restored = true;
-            }
-            // A hook someone else wrote with an original kova never moved
-            // there: a state kova did not create, and it will not overwrite it.
-            (false, true, true) => {
-                return Err(crate::cli_i18n::tf(
-                    "cannot remove {}: it is not kova's hook, and {} is beside it as well; \
-                     kova did not create that state, so it is left alone",
-                    "无法撤掉 {}：它不是 kova 的钩子，旁边还有 {}；这个状态不是 kova 造成的，\
-                     因此不做改动",
-                    &[&path.display(), &original.display()],
-                ));
-            }
-            // Nothing of kova's here: a hook someone else wrote is not kova's
-            // to delete, and a row claiming kova wrote it is no longer true.
-            (false, false, _) => {}
+            journal.forget(Kind::Hook, &path);
         }
-        journal.forget(Kind::Hook, &path);
     }
 
     journal.save(dir).map_err(|error| {
@@ -691,7 +718,9 @@ pub fn remove(repo: &Path, dir: &Path) -> Result<Removed, String> {
 /// Whether kova's guard is installed in `repo`.
 ///
 /// Read from the `pre-commit` hook -- the one `git commit` always runs -- and
-/// from the file's own content, so the answer survives a moved journal.
+/// from the file's own content, so the answer survives a moved journal. Read
+/// from the directory git actually runs hooks from, so a commit in a linked
+/// worktree reports the hook it really executes.
 ///
 /// `Absent` means "no hook of kova's here", which also covers a repository that
 /// could not be read at all: this function has no error channel, and the places
@@ -700,27 +729,56 @@ pub fn status(repo: &Path) -> Guarded {
     let Ok(hooks) = hooks_dir(repo) else {
         return Guarded::Absent;
     };
-    let hook = hooks.join(HOOKS[0]);
-    if !is_ours(&hook).unwrap_or(false) {
-        return Guarded::Absent;
+    let ours = |dir: &Path| is_ours(&dir.join(HOOKS[0])).unwrap_or(false);
+    if ours(&hooks) {
+        return if present(&hooks.join(format!("{}{ORIGINAL}", HOOKS[0]))) {
+            Guarded::OursChaining
+        } else {
+            Guarded::Ours
+        };
     }
-    if present(&hooks.join(format!("{}{ORIGINAL}", HOOKS[0]))) {
-        Guarded::OursChaining
-    } else {
-        Guarded::Ours
+    // With `core.hooksPath` set, a hook kova left in the repository's own hooks
+    // directory is installed and never run. `install` refuses to create that
+    // state; `Ours` here would be the claim the refusal exists to prevent (R8).
+    if let Some(configured) = custom_hooks_path(repo) {
+        if let Ok(own) = own_hooks_dir(repo) {
+            if own != hooks && ours(&own) {
+                return Guarded::Bypassed(configured);
+            }
+        }
     }
+    Guarded::Absent
 }
 
 /// The directory git runs this repository's hooks from.
 ///
-/// Asked of git rather than assumed to be `<repo>/.git/hooks`: the answer has to
-/// be right from a subdirectory of the repository and in a linked worktree,
-/// whose `.git` is a file pointing elsewhere. Not a repository is an error
-/// carrying git's own words, because "installed nothing" and "installed a hook
-/// that never runs" look the same afterwards.
+/// Asked of git rather than assumed to be `<repo>/.git/hooks`, because the
+/// answer has to be right in three places a derivation gets wrong: a
+/// subdirectory of the repository, a linked worktree (whose `.git` is a file,
+/// and whose commits run the *main* repository's hooks), and a repository with
+/// `core.hooksPath` set, which moves the whole directory. `--git-path hooks`
+/// is git's own answer to "where do you look for hooks". Not a repository is an
+/// error carrying git's own words, because "installed nothing" and "installed a
+/// hook that never runs" look the same afterwards.
 fn hooks_dir(repo: &Path) -> Result<PathBuf, String> {
+    rev_parse_path(repo, &["--git-path", "hooks"])
+}
+
+/// The repository's own hooks directory, where `core.hooksPath` does not move
+/// it.
+///
+/// `--git-common-dir` rather than `--absolute-git-dir`: in a linked worktree the
+/// latter is `<main>/.git/worktrees/<name>`, while the hooks live in the main
+/// repository's `.git/hooks`.
+fn own_hooks_dir(repo: &Path) -> Result<PathBuf, String> {
+    rev_parse_path(repo, &["--git-common-dir"]).map(|dir| dir.join("hooks"))
+}
+
+/// One absolute path asked of git.
+fn rev_parse_path(repo: &Path, what: &[&str]) -> Result<PathBuf, String> {
     let output = std::process::Command::new("git")
-        .args(["rev-parse", "--absolute-git-dir"])
+        .args(["rev-parse", "--path-format=absolute"])
+        .args(what)
         .current_dir(repo)
         .output()
         .map_err(|error| {
@@ -742,7 +800,7 @@ fn hooks_dir(repo: &Path) -> Result<PathBuf, String> {
             &[],
         ));
     }
-    Ok(PathBuf::from(dir).join("hooks"))
+    Ok(PathBuf::from(dir))
 }
 
 /// The repository's `core.hooksPath`, when it sets one.
@@ -768,7 +826,10 @@ fn custom_hooks_path(repo: &Path) -> Option<String> {
 /// lead to moving it aside, and one of them is a guess.
 fn is_ours(path: &Path) -> Result<bool, String> {
     match std::fs::read_to_string(path) {
-        Ok(text) => Ok(text.contains(MARKER)),
+        // The marker *line*, not the marker text: a hook of someone else's that
+        // merely mentions `# kova guard` in a comment is still theirs, and
+        // taking it over would stop their tests from running.
+        Ok(text) => Ok(text.lines().any(|line| line.trim() == MARKER)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(crate::cli_i18n::tf(
             "cannot read {}: {}",
