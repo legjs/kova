@@ -173,3 +173,232 @@ fn a_damaged_journal_reads_as_empty_but_says_that_it_was_damaged() {
     let journal = Journal::load(empty.path());
     assert!(!journal.damaged());
 }
+
+// -- backups and atomic writes ------------------------------------------------
+//
+// The other half of the journal: a row says where the copy went, so the copy
+// has to be somewhere predictable, complete, and private. And every write
+// outside kova's directory goes through the same temporary-file-then-rename,
+// because a crash in the middle must leave the old file, not half of the new
+// one (Review Focus 4).
+
+#[test]
+fn a_backup_keeps_the_bytes_and_lands_under_the_stamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("gitconfig");
+    std::fs::write(&target, "# mine\n[user]\n\temail = a@b\n").unwrap();
+
+    let relative = kova::installed::backup(dir.path(), &target, "2026-12-25T10:00:00Z").unwrap();
+
+    assert_eq!(
+        relative.to_string_lossy(),
+        "backups/2026-12-25T10-00-00Z/gitconfig"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(&relative)).unwrap(),
+        "# mine\n[user]\n\temail = a@b\n"
+    );
+}
+
+#[test]
+fn a_backup_of_nothing_is_an_error_and_not_an_empty_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("nope");
+    assert!(kova::installed::backup(dir.path(), &missing, "2026-12-25T10:00:00Z").is_err());
+    assert!(!dir.path().join("backups").exists());
+}
+
+#[test]
+fn an_atomic_write_leaves_no_temporary_file_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("gitconfig");
+    kova::installed::write_atomic(&target, "new\n").unwrap();
+
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\n");
+    let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|name| name != "gitconfig")
+        .collect();
+    assert!(leftovers.is_empty(), "left behind: {leftovers:?}");
+}
+
+#[test]
+fn a_stamp_is_a_single_legal_path_segment() {
+    // The journal stores `backups/<stamp>/<name>`, and an RFC 3339 timestamp
+    // has colons in it. This is the only substitution the caller should have to
+    // think about.
+    assert_eq!(
+        kova::installed::stamp("2026-12-25T10:00:00Z"),
+        "2026-12-25T10-00-00Z"
+    );
+}
+
+#[test]
+fn a_backup_keeps_bytes_that_are_not_utf8() {
+    // Review Focus 4: a `.zshrc` with a stray byte in it. A backup that went
+    // through `String` would either fail or, worse, write a lossy copy that
+    // restores something the user never had.
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join(".zshrc");
+    let bytes = b"export FOO=\xff\xfe\n";
+    std::fs::write(&target, bytes).unwrap();
+
+    let relative = kova::installed::backup(dir.path(), &target, "2026-12-25T10:00:00Z").unwrap();
+
+    assert_eq!(std::fs::read(dir.path().join(&relative)).unwrap(), bytes);
+}
+
+#[test]
+fn a_backup_is_private_even_when_the_original_is_not() {
+    // The spec's rule: the config directory is 0700 and the journal *and its
+    // backups* are 0600. A `.gitconfig` can hold a credential helper or a
+    // token, so the copy must not be wider than the journal that names it --
+    // and neither must the directories it sits in.
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("gitconfig");
+    std::fs::write(&target, "[user]\n").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let relative = kova::installed::backup(dir.path(), &target, "2026-12-25T10:00:00Z").unwrap();
+
+    let copy = dir.path().join(&relative);
+    let mode = std::fs::metadata(&copy).unwrap().permissions().mode();
+    assert_eq!(mode & 0o077, 0, "copy is {mode:o}");
+    for directory in [
+        copy.parent().unwrap(),
+        copy.parent().unwrap().parent().unwrap(),
+    ] {
+        let mode = std::fs::metadata(directory).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{} is {mode:o}", directory.display());
+    }
+}
+
+#[test]
+fn a_second_backup_in_the_same_instant_does_not_eat_the_first() {
+    // Both writes get the same stamp, so both want the same slot. The copy
+    // taken before the *first* write is the one undo needs -- replacing it with
+    // the state after that write would restore the block kova added.
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("gitconfig");
+    std::fs::write(&target, "first\n").unwrap();
+    let first = kova::installed::backup(dir.path(), &target, "2026-12-25T10:00:00Z").unwrap();
+
+    std::fs::write(&target, "second\n").unwrap();
+    let second = kova::installed::backup(dir.path(), &target, "2026-12-25T10:00:00Z").unwrap();
+
+    assert_ne!(first, second, "the second copy took the first one's slot");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(&first)).unwrap(),
+        "first\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(&second)).unwrap(),
+        "second\n"
+    );
+
+    // Same bytes means the same copy: re-running must not multiply files.
+    let again = kova::installed::backup(dir.path(), &target, "2026-12-25T10:00:00Z").unwrap();
+    assert_eq!(again, second);
+}
+
+#[test]
+fn an_atomic_write_keeps_the_mode_the_file_already_had() {
+    // `write_atomic` is for files kova does not own, so it must not impose the
+    // journal's 0600: a gitconfig the user keeps at 0600 must not come back
+    // 0644, and one at 0640 must not come back 0600 (unreadable by the editor
+    // the user shares it with).
+    for mode in [0o600, 0o640] {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("gitconfig");
+        std::fs::write(&target, "old\n").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode)).unwrap();
+
+        kova::installed::write_atomic(&target, "new\n").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\n");
+        let after = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(after & 0o777, mode, "mode became {after:o}");
+    }
+}
+
+#[test]
+fn an_atomic_write_over_a_dotfile_replaces_it_in_place() {
+    // `.gitconfig` and `.zshrc` are the real targets: the temporary file has to
+    // be named next to them (not `gitconfig.tmp` somewhere else), and the
+    // dotfile itself must be the thing that survives.
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join(".gitconfig");
+    std::fs::write(&target, "old\n").unwrap();
+
+    kova::installed::write_atomic(&target, "new\n").unwrap();
+
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\n");
+    let mut names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec![".gitconfig".to_string()]);
+}
+
+#[test]
+fn an_atomic_write_of_a_new_file_gets_the_umask_default() {
+    // No target means nothing to preserve, and the file must come out the way
+    // any other tool's new file would -- not narrowed to the journal's 0600,
+    // which would leave a `.zshrc` the user's own editor cannot open. Compared
+    // against a plain `std::fs::write` in the same directory rather than against
+    // a hardcoded 0644, so the test says the same thing under any umask.
+    let dir = tempfile::tempdir().unwrap();
+    let reference = dir.path().join("plain");
+    std::fs::write(&reference, "").unwrap();
+
+    let target = dir.path().join("fresh");
+    kova::installed::write_atomic(&target, "new\n").unwrap();
+
+    let expected = std::fs::metadata(&reference).unwrap().permissions().mode() & 0o777;
+    let actual = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+    assert_eq!(
+        actual, expected,
+        "got {actual:o}, umask default is {expected:o}"
+    );
+}
+
+#[test]
+fn a_backup_never_leaves_the_config_directory_wider_than_0700() {
+    // The config directory may not exist yet on a first run, and `create_dir_all`
+    // would make it at the umask -- every copy inside would then sit on a
+    // world-traversable path. The leaf is kova's; its parent is not.
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join(".config").join("kova");
+    let target = dir.path().join("gitconfig");
+    std::fs::write(&target, "[user]\n").unwrap();
+
+    let relative = kova::installed::backup(&store, &target, "2026-12-25T10:00:00Z").unwrap();
+
+    assert!(store.join(&relative).is_file(), "no copy at {relative:?}");
+    let mode = std::fs::metadata(&store).unwrap().permissions().mode();
+    assert_eq!(mode & 0o077, 0, "config dir is {mode:o}");
+}
+
+#[test]
+fn a_stale_temporary_file_does_not_decide_the_mode_of_the_new_one() {
+    // The 0600-or-0640 must come from the target, not from whatever a crashed
+    // run left in `<name>.tmp`: `create` leaves an existing file's mode alone,
+    // so the handle has to be re-set before the rename.
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("gitconfig");
+    std::fs::write(&target, "old\n").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let stale = target.with_extension("tmp");
+    std::fs::write(&stale, "half a write\n").unwrap();
+    std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    kova::installed::write_atomic(&target, "new\n").unwrap();
+
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\n");
+    let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "mode became {mode:o}");
+}

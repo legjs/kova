@@ -22,6 +22,7 @@
 //! returns no entries and [`Journal::damaged`] says why, so the caller can fall
 //! back to reading the files themselves and say so (R8).
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 /// The five kinds of write kova makes outside its own directory.
@@ -308,20 +309,33 @@ pub fn ensure_owner_only_dir(dir: &Path) -> Result<(), String> {
 /// Write a file only its owner can read.
 ///
 /// `accounts.toml` is a redirect vector and the journal names private paths, so
-/// kova's own files are 0600 from the moment they exist. On Unix the mode is
-/// passed to the `open` that creates the file (`OpenOptionsExt::mode`), not
-/// applied afterwards: a create-then-chmod would leave a window in which the
-/// new file is world-readable at 0666 & !umask. `mode` is filtered by the
-/// umask, which can only remove bits, so the file is never wider than 0600.
+/// kova's own files are 0600 from the moment they exist; the 0600 rule itself is
+/// stated once, in [`write_owner_only_bytes`], so that nothing that reuses it
+/// can restate it differently.
+pub fn write_owner_only(path: &Path, contents: &str) -> Result<(), String> {
+    write_owner_only_bytes(path, contents.as_bytes())
+}
+
+/// [`write_owner_only`] for bytes that are not text.
 ///
-/// The handle is re-tightened too, because `mode` says nothing about a file
-/// that already existed -- a temporary file left behind by a crash. That case
-/// has no window either: the descriptor is already ours when the `fchmod`
-/// runs, and it only ever narrows the mode.
+/// Bytes, because a backup copies a config file kova has not read and must not
+/// re-encode: a `.zshrc` with a stray byte in it restores as the same stray
+/// byte, not as something lossy (Review Focus 4).
+///
+/// On Unix the mode is passed to the `open` that creates the file
+/// (`OpenOptionsExt::mode`), not applied afterwards: a create-then-chmod would
+/// leave a window in which the new file is world-readable at 0666 & !umask.
+/// `mode` is filtered by the umask, which can only remove bits, so the file is
+/// never wider than 0600.
+///
+/// The handle is re-tightened too, because `mode` says nothing about a file that
+/// already existed -- a temporary file left behind by a crash. That case has no
+/// window either: the descriptor is already ours when the `fchmod` runs, and it
+/// only ever narrows the mode.
 ///
 /// On other platforms there is no mode to set, so this is a plain write; the
 /// permission rule is Unix-only.
-pub fn write_owner_only(path: &Path, contents: &str) -> Result<(), String> {
+fn write_owner_only_bytes(path: &Path, contents: &[u8]) -> Result<(), String> {
     // On Unix the descriptor is opened at 0600, so the bytes are never visible
     // to another user even for the instant between `create` and the write.
     #[cfg(unix)]
@@ -336,7 +350,7 @@ pub fn write_owner_only(path: &Path, contents: &str) -> Result<(), String> {
             .open(path)
             .and_then(|mut file| {
                 file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-                std::io::Write::write_all(&mut file, contents.as_bytes())
+                std::io::Write::write_all(&mut file, contents)
             })
             .map_err(|error| format!("cannot write {}: {error}", path.display()))
     };
@@ -349,4 +363,180 @@ pub fn write_owner_only(path: &Path, contents: &str) -> Result<(), String> {
         .map_err(|error| format!("cannot write {}: {error}", path.display()));
 
     written
+}
+
+/// The `at` of an [`Entry`], spelled as one path segment.
+///
+/// RFC 3339 has colons in it and a colon is not a legal character in a macOS
+/// path -- Finder shows one as `/`, and a copy filed under it is a copy nobody
+/// can find. Everything else in the timestamp is already path-safe, so this one
+/// substitution is the whole conversion, and it is a function so that whoever
+/// files a copy and whoever looks one up cannot spell the stamp two ways.
+pub fn stamp(at: &str) -> String {
+    at.replace(':', "-")
+}
+
+/// Copy `path` into `dir/backups/<stamp>/` before it is written.
+///
+/// Returns the copy's location **relative to `dir`**, because that is what
+/// [`Entry::backup`] stores: relative keeps working when the config directory is
+/// moved, and an absolute path would be a second, staler record of where `~`
+/// was.
+///
+/// A target that is not there is an error, and nothing is created. Copying
+/// nothing is not a backup, and an empty copy is worse than none: `uninstall`
+/// would restore it over a `.gitconfig` that never existed. What to do about a
+/// missing file is the caller's policy -- a first install into a `~/.zshrc`
+/// that does not exist yet writes fresh content and records no backup -- and it
+/// does not belong here, where it would mean creating a `backups/` directory to
+/// hold a copy of nothing (R8).
+///
+/// The copy is 0600 whatever the original's mode: it lives inside kova's own
+/// directory, under the journal's rule, and a `.gitconfig` can name a credential
+/// helper.
+pub fn backup(dir: &Path, path: &Path, at: &str) -> Result<PathBuf, String> {
+    // Read first, create nothing until it worked: a missing or unreadable
+    // source must not leave an empty backup directory behind (see above). Bytes,
+    // not a string -- a config file kova cannot decode still has to survive a
+    // restore unchanged.
+    let bytes = std::fs::read(path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => {
+            format!("cannot back up {}: it does not exist", path.display())
+        }
+        _ => format!("cannot back up {}: {error}", path.display()),
+    })?;
+
+    let base = path
+        .file_name()
+        .ok_or_else(|| format!("cannot back up {}: it names no file", path.display()))?;
+
+    let stamp = stamp(at);
+    if stamp.is_empty() {
+        return Err(format!(
+            "cannot back up {}: no timestamp to file it under",
+            path.display()
+        ));
+    }
+
+    // Both levels hardened on their own: `ensure_owner_only_dir` sets the mode of
+    // the leaf it is handed, and `backups/` is as much kova's directory as `dir`
+    // is, so leaving it to the umask would be the one 0755 hole in a 0700 tree.
+    // `dir` is asked for first for the same reason: `create_dir_all` would make
+    // it at the umask, and it is the directory the rule is actually about.
+    ensure_owner_only_dir(dir)?;
+    let slot = dir.join("backups").join(&stamp);
+    ensure_owner_only_dir(&dir.join("backups"))?;
+    ensure_owner_only_dir(&slot)?;
+
+    let relative = free_slot(dir, &stamp, base, &bytes)?;
+    write_owner_only_bytes(&dir.join(&relative), &bytes)?;
+    Ok(relative)
+}
+
+/// The name inside `backups/<stamp>/` this copy belongs under, relative to `dir`.
+///
+/// The journal records `backups/<stamp>/<file name>`, and two writes in the same
+/// second both want that name. Overwriting would lose the copy undo needs: the
+/// bytes from before the *first* write are the ones a restore puts back. So a
+/// second copy gets a numeric suffix and both survive. Identical bytes mean it
+/// is the same copy already, which keeps a re-run idempotent instead of
+/// multiplying files nobody can attribute.
+fn free_slot(dir: &Path, stamp: &str, base: &OsStr, bytes: &[u8]) -> Result<PathBuf, String> {
+    for attempt in 0..100u32 {
+        let mut name = base.to_os_string();
+        if attempt > 0 {
+            // Pushed onto the `OsString` rather than through `to_string_lossy`:
+            // a file name that is not UTF-8 must not come back as a different
+            // name, because an entry pointing at the wrong copy is worse than no
+            // entry at all.
+            name.push(format!(".{}", attempt + 1));
+        }
+        let candidate = PathBuf::from("backups").join(stamp).join(&name);
+        match std::fs::read(dir.join(&candidate)) {
+            Ok(existing) if existing == bytes => return Ok(candidate),
+            // Taken by something else: this is a different copy, and the next
+            // name is free.
+            Ok(_) => continue,
+            // Nothing is filed there. An unreadable directory is not a name to
+            // reuse, but the write below fails with its own error anyway, so
+            // there is nothing to invent here.
+            Err(_) => return Ok(candidate),
+        }
+    }
+    Err(format!(
+        "cannot back up {}: too many copies already filed under {stamp}",
+        base.to_string_lossy()
+    ))
+}
+
+/// Replace `path` with `contents`, atomically.
+///
+/// The bytes go to a temporary file in the same directory -- `<name>.tmp`, the
+/// convention the journal already uses -- and are renamed over the target, so a
+/// reader sees the old file or the new one and never half of either. Same
+/// directory rather than `/tmp`: `rename` is only atomic within one filesystem,
+/// and a config file's own directory is the only one guaranteed to be the same
+/// filesystem.
+///
+/// The temporary file takes the target's mode when there is a target, and that
+/// is the opposite of [`write_owner_only`]'s rule on purpose. This writer is for
+/// files kova does not own: a `.gitconfig` the user keeps at 0600 must not come
+/// back 0644, and one at 0640 must not come back 0600 -- kova is putting the
+/// user's own file back, not creating one of its own. With no target there is
+/// nothing to preserve, so the file gets the umask default, the mode any other
+/// tool would have given it.
+///
+/// A failure leaves no temporary file behind: the next run would find it and
+/// have no way to tell a crashed write from a config file of kova's.
+pub fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
+    let temporary = path.with_extension("tmp");
+
+    // On Unix the descriptor is opened at the target's mode, so the temporary
+    // file is never wider than the file it is about to become -- a gitconfig at
+    // 0600 holding a token is not briefly 0644 in a home directory others can
+    // read.
+    #[cfg(unix)]
+    let written = {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+        let existing = match std::fs::metadata(path) {
+            Ok(metadata) => Some(metadata.permissions().mode()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            // Exists but cannot be inspected: refusing beats guessing a mode,
+            // because the guess that widens a 0600 file to 0644 is exactly the
+            // silent widening this writer exists to prevent (R8).
+            Err(error) => return Err(format!("cannot write {}: {error}", path.display())),
+        };
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        if let Some(mode) = existing {
+            options.mode(mode);
+        }
+        options
+            .open(&temporary)
+            .and_then(|mut file| {
+                // A temporary file a crashed run left behind keeps its own mode
+                // through `create`, and the descriptor is ours already: this
+                // only ever makes it the mode the target will have.
+                if let Some(mode) = existing {
+                    file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+                }
+                std::io::Write::write_all(&mut file, contents.as_bytes())
+            })
+            .map_err(|error| format!("cannot write {}: {error}", path.display()))
+    };
+
+    // Not Unix: no mode to carry over, so this is a plain write.
+    #[cfg(not(unix))]
+    let written = std::fs::write(&temporary, contents)
+        .map_err(|error| format!("cannot write {}: {error}", path.display()));
+
+    let renamed = written.and_then(|()| {
+        std::fs::rename(&temporary, path)
+            .map_err(|error| format!("cannot write {}: {error}", path.display()))
+    });
+    if renamed.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    renamed
 }
