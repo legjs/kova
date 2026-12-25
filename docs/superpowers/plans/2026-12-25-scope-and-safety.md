@@ -289,7 +289,7 @@ Expected: FAIL — `no function or associated item named strip`
 
 - [ ] **Step 3: 实现 `strip` 与 `init::write_with_journal`**
 
-`write_with_journal(home: &Path, path: &Path, kind: Kind, contents: &str, markers: &[String], at: &str) -> Result<Wrote, String>`：备份 → 追加（若 marker 已存在则不动）→ 原子写 → 记账 → 返回 `Wrote { recorded: bool, changed: bool }`。`main.rs` 里现有的两处写（gitconfig include、zshrc PATH）改为调用它，`kind` 分别为 `GitconfigInclude` / `ShellPath`。`home` 只用来算 journal 目录（`home/.config/kova`）。
+`write_with_journal(home: &Path, path: &Path, kind: Kind, contents: &str, markers: &[String], at: &str) -> Result<Wrote, String>`：备份 → 追加（若 marker 已存在则不动）→ 原子写 → 记账 → 返回 `Wrote { recorded: bool, changed: bool }`。**目标文件不存在时视为空内容，`backup` 记 `None`**（`~/.zshrc` 常常还没被创建）。`main.rs` 里现有的两处写（gitconfig include、zshrc PATH）改为调用它，`kind` 分别为 `GitconfigInclude` / `ShellPath`。`home` 只用来算 journal 目录（`home/.config/kova`）。
 
 - [ ] **Step 4: 跑测试，确认通过**
 
@@ -394,7 +394,8 @@ jj new
   - `pub enum Outcome { Pending, Removed, AlreadyGone, NeedsManual(String) }`
   - `pub fn plan(dir: &Path, journal: &Journal, home: &Path) -> Vec<Item>`
   - `pub fn apply(items: &mut [Item], dir: &Path, write: bool) -> Result<(), String>`（`write == false` 时把 `Pending` 逐项打印成 `would remove ...`）
-  - `pub fn strip_markers(contents: &str, snippet: &Snippet) -> Option<String>`（供 uninstall 与 init 共用，init 的 `strip` 调它）
+
+`Snippet::strip` 由 Task 3 提供，本任务只用它；不要另写一份删块的逻辑。
 
 - [ ] **Step 1: 写失败的测试**
 
@@ -943,6 +944,29 @@ fn check(repo: &std::path::Path, accounts: &std::path::Path) -> std::process::Ou
         .output()
         .unwrap()
 }
+
+#[test]
+fn installing_where_the_identity_is_already_wrong_is_refused() {
+    // Refusing at install time is a CLI decision: the library installs
+    // unconditionally, so a guard that would block every commit never lands.
+    let repo = tempfile::tempdir().unwrap();
+    run(repo.path(), &["git", "init", "-q"]);
+    run(repo.path(), &["git", "remote", "add", "origin", "git@github.com:example-corp/app.git"]);
+    run(repo.path(), &["git", "config", "user.email", "me@personal.dev"]);
+    let accounts = repo.path().join("accounts.toml");
+    std::fs::write(&accounts, ACCOUNTS).unwrap();
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["guard", "install"])
+        .current_dir(repo.path())
+        .env("KOVA_CONFIG", &accounts)
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!repo.path().join(".git/hooks/pre-commit").exists());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("me@example-corp.com"));
+}
 ```
 
 - [ ] **Step 2: 跑测试，确认失败**
@@ -952,7 +976,7 @@ Expected: FAIL — `unexpected argument 'guard'`
 
 - [ ] **Step 3: 实现子命令**
 
-`install`：解析账号 → `verdict` → 决定装/拒（身份已经不一致时**拒绝安装**并打印修复命令，避免"装了 guard 但每次提交都被拦"）。`--all`：用 `local::scan` 的默认 limits 扫 `accounts.toml` 的 `paths`，打印清单，读一行确认。`status`：逐仓库打印 `Ours` / `OursChaining` / `Absent`。`init` 的输出末尾加一行 `guard 提示`（不装）。
+`install`：**库函数无条件安装**；拒绝发生在 CLI 层——先 `verdict`，身份已经不一致时不装 hook，打印修复命令并退出 1（避免"装了 guard 但每次提交都被拦"）。`--all`：用 `local::scan` 的默认 limits 扫 `accounts.toml` 的 `paths`，打印清单，读一行确认。`status`：逐仓库打印 `Ours` / `OursChaining` / `Absent`。`init` 的输出末尾加一行 `guard 提示`（不装）。
 
 - [ ] **Step 4: 跑测试，确认通过**
 
