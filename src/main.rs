@@ -968,6 +968,7 @@ fn doctor_report() -> Result<ExitCode, String> {
 fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<ExitCode, String> {
     let store = store_dir()?.clone();
     let config_path = config_path()?;
+    let config_dir = config_dir()?;
     let git_dir = path_from_env("KOVA_GIT_DIR", "git")?;
     let shim_dir = match shim_dir {
         Some(dir) => dir,
@@ -1061,7 +1062,7 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
         );
     } else {
         report_snippet(
-            &home_dir()?,
+            &config_dir,
             &gitconfig,
             &snippet,
             kova::installed::Kind::GitconfigInclude,
@@ -1096,7 +1097,7 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
     if installed_any {
         let snippet = kova::init::Snippet::path_export(&shim_dir, &home_dir()?);
         report_snippet(
-            &home_dir()?,
+            &config_dir,
             &shell_rc_path()?,
             &snippet,
             kova::installed::Kind::ShellPath,
@@ -1129,11 +1130,15 @@ fn step(state: &str, detail: String) {
 /// path adds the two things a dry run must not have -- the copy of the file as
 /// it was, and the journal row that makes the edit undoable.
 ///
+/// `dir` is the config directory (the one that honours `KOVA_CONFIG`), and it
+/// goes to [`kova::init::write_with_journal`] unchanged: a row filed anywhere
+/// else is a row `uninstall` never reads.
+///
 /// A missing rc file is still reported rather than conjured, even on `--write`:
 /// writing a `.zshrc` that a login shell may never read is the quiet wrongness
 /// `init` exists to avoid, and the lines to paste are printed instead.
 fn report_snippet(
-    home: &Path,
+    dir: &Path,
     path: &Path,
     snippet: &kova::init::Snippet,
     kind: kova::installed::Kind,
@@ -1164,12 +1169,12 @@ fn report_snippet(
         // run, and is listed only because the enum says it can happen.)
         Applied::WouldAppend | Applied::Appended => {
             let wrote = kova::init::write_with_journal(
-                home,
+                dir,
                 path,
                 kind,
                 &snippet.contents,
                 &snippet.markers,
-                &now_rfc3339(),
+                &kova::installed::now_rfc3339(),
             )?;
             // The file can gain the block between the read above and the write,
             // so the report follows what was actually written, not what was
@@ -1180,52 +1185,6 @@ fn report_snippet(
         }
     }
     Ok(())
-}
-
-/// Now, as the fixed-width RFC 3339 UTC string the journal stores.
-///
-/// Hand-rolled for the one place that needs a timestamp: seconds since the
-/// epoch, then the days-to-civil-date conversion. A clock set before 1970 is
-/// clamped to the epoch rather than refused -- a backup dated 1970 is still a
-/// working undo, and refusing to write because a container has no clock would
-/// be a failure the user cannot act on.
-fn now_rfc3339() -> String {
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or(0);
-    let (year, month, day) = civil_from_days((seconds / 86_400) as i64);
-    let second_of_day = seconds % 86_400;
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        second_of_day / 3_600,
-        (second_of_day % 3_600) / 60,
-        second_of_day % 60
-    )
-}
-
-/// Days since 1970-01-01 as a calendar date (Howard Hinnant's `civil_from_days`,
-/// valid for any day count, including negative ones).
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let shifted = days + 719_468;
-    let era = if shifted >= 0 {
-        shifted
-    } else {
-        shifted - 146_096
-    } / 146_097;
-    let day_of_era = (shifted - era * 146_097) as u64;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era as i64 + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted_month = (5 * day_of_year + 2) / 153;
-    let day = (day_of_year - (153 * shifted_month + 2) / 5 + 1) as u32;
-    let month = if shifted_month < 10 {
-        shifted_month + 3
-    } else {
-        shifted_month - 9
-    } as u32;
-    (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
 fn current_exe_path() -> Result<String, String> {
@@ -2332,6 +2291,24 @@ fn config_path() -> Result<PathBuf, String> {
     path_from_env("KOVA_CONFIG", "accounts.toml")
 }
 
+/// The directory kova's own files live in: beside `accounts.toml`.
+///
+/// Derived from [`config_path`] rather than from `home`, because the two must
+/// agree: `KOVA_CONFIG` moves the store, and everything recorded *about* the
+/// store has to move with it. The journal is the case that matters -- `uninstall`
+/// reads `installed.toml` from here, so a write that recorded its row anywhere
+/// else would be a write with no undo (R8).
+///
+/// `KOVA_CONFIG` with no directory part (`KOVA_CONFIG=accounts.toml`) names a
+/// file in the working directory, and `.` is the directory that is beside it.
+fn config_dir() -> Result<PathBuf, String> {
+    let path = config_path()?;
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => Ok(parent.to_path_buf()),
+        _ => Ok(PathBuf::from(".")),
+    }
+}
+
 /// A command runner that will not find kova's own shims.
 ///
 /// The shim directory sits at the front of `PATH` and its `gh` runs
@@ -2382,45 +2359,4 @@ fn discover_config(roots: &[PathBuf], max_depth: usize) -> Result<ExitCode, Stri
     } else {
         ExitCode::SUCCESS
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The journal's `at` is also a path segment (`installed::stamp` files a
-    /// backup under it), so the shape has to be exactly one fixed-width RFC 3339
-    /// string: a variable-width one would file two different days under the same
-    /// name, and a `:` left in it is a directory Finder cannot show.
-    #[test]
-    fn the_timestamp_is_one_fixed_width_rfc_3339_string() {
-        let at = now_rfc3339();
-
-        assert_eq!(at.len(), 20, "{at}");
-        assert_eq!(&at[4..5], "-", "{at}");
-        assert_eq!(&at[7..8], "-", "{at}");
-        assert_eq!(&at[10..11], "T", "{at}");
-        assert_eq!(&at[13..14], ":", "{at}");
-        assert_eq!(&at[16..17], ":", "{at}");
-        assert!(at.ends_with('Z'), "{at}");
-        assert!(
-            at[..19]
-                .chars()
-                .all(|c| c.is_ascii_digit() || c == '-' || c == 'T' || c == ':'),
-            "{at}"
-        );
-        assert_ne!(
-            kova::installed::stamp(&at),
-            at,
-            "a stamp with no `:` to replace is a backup filed under the raw time"
-        );
-    }
-
-    #[test]
-    fn a_day_count_becomes_the_right_calendar_date() {
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-        assert_eq!(civil_from_days(11_017), (2000, 3, 1));
-        assert_eq!(civil_from_days(19_782), (2024, 2, 29));
-        assert_eq!(civil_from_days(20_812), (2026, 12, 25));
-    }
 }

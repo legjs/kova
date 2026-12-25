@@ -260,7 +260,15 @@ fn fresh_home() -> tempfile::TempDir {
 }
 
 fn kova(home: &Path, args: &[&str], path: &str) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_kova"))
+    kova_at(home, None, args, path)
+}
+
+/// [`kova`] with `KOVA_CONFIG` named explicitly: the store can live away from
+/// `~/.config/kova`, and everything kova records *about* the store has to
+/// follow it there.
+fn kova_at(home: &Path, config: Option<&Path>, args: &[&str], path: &str) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kova"));
+    command
         .args(args)
         .env("HOME", home)
         .env("SHELL", "/bin/zsh")
@@ -272,9 +280,11 @@ fn kova(home: &Path, args: &[&str], path: &str) -> std::process::Output {
         // Either one points git's global config away from the fake HOME, and
         // `init` asks git whether that config already includes the rules.
         .env_remove("GIT_CONFIG_GLOBAL")
-        .env_remove("XDG_CONFIG_HOME")
-        .output()
-        .unwrap()
+        .env_remove("XDG_CONFIG_HOME");
+    if let Some(config) = config {
+        command.env("KOVA_CONFIG", config);
+    }
+    command.output().unwrap()
 }
 
 fn stdout(out: &std::process::Output) -> String {
@@ -603,11 +613,12 @@ fn stripping_a_missing_snippet_says_so_instead_of_guessing() {
 #[test]
 fn an_init_write_records_both_files_in_the_journal() {
     let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".config/kova");
     let gitconfig = home.path().join(".gitconfig");
     std::fs::write(&gitconfig, "# mine\n").unwrap();
 
     let wrote = kova::init::write_with_journal(
-        home.path(),
+        &dir,
         &gitconfig,
         kova::installed::Kind::GitconfigInclude,
         "\n[include]\n\tpath = /x/includes.gitconfig\n",
@@ -617,7 +628,7 @@ fn an_init_write_records_both_files_in_the_journal() {
     .expect("the write should succeed");
 
     assert!(wrote.recorded, "an outside write must be journaled");
-    let journal = kova::installed::Journal::load(&home.path().join(".config/kova"));
+    let journal = kova::installed::Journal::load(&dir);
     assert_eq!(
         journal.entries()[0].kind,
         kova::installed::Kind::GitconfigInclude
@@ -669,6 +680,7 @@ fn stripping_twice_takes_both_copies_and_then_nothing() {
 #[test]
 fn a_second_write_of_the_same_block_records_nothing() {
     let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".config/kova");
     let zshrc = home.path().join(".zshrc");
     std::fs::write(&zshrc, "# existing content\n").unwrap();
     let snippet = Snippet::path_export(
@@ -677,7 +689,7 @@ fn a_second_write_of_the_same_block_records_nothing() {
     );
 
     let first = kova::init::write_with_journal(
-        home.path(),
+        &dir,
         &zshrc,
         kova::installed::Kind::ShellPath,
         &snippet.contents,
@@ -686,7 +698,7 @@ fn a_second_write_of_the_same_block_records_nothing() {
     )
     .unwrap();
     let second = kova::init::write_with_journal(
-        home.path(),
+        &dir,
         &zshrc,
         kova::installed::Kind::ShellPath,
         &snippet.contents,
@@ -698,7 +710,7 @@ fn a_second_write_of_the_same_block_records_nothing() {
     assert!(first.changed && first.recorded);
     assert!(!second.changed, "the block is already there");
     assert!(!second.recorded, "a no-op has nothing to undo");
-    let journal = kova::installed::Journal::load(&home.path().join(".config/kova"));
+    let journal = kova::installed::Journal::load(&dir);
     assert_eq!(journal.entries().len(), 1, "{:?}", journal.entries());
     assert_eq!(
         std::fs::read_to_string(&zshrc)
@@ -715,10 +727,11 @@ fn a_second_write_of_the_same_block_records_nothing() {
 #[test]
 fn a_first_write_into_a_missing_file_records_no_backup() {
     let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".config/kova");
     let zshrc = home.path().join(".zshrc");
 
     let wrote = kova::init::write_with_journal(
-        home.path(),
+        &dir,
         &zshrc,
         kova::installed::Kind::ShellPath,
         "\nexport PATH=\"/opt/shims:$PATH\"\n",
@@ -728,7 +741,7 @@ fn a_first_write_into_a_missing_file_records_no_backup() {
     .expect("a missing rc file is written, not refused");
 
     assert!(wrote.changed && wrote.recorded);
-    let journal = kova::installed::Journal::load(&home.path().join(".config/kova"));
+    let journal = kova::installed::Journal::load(&dir);
     assert_eq!(journal.entries()[0].backup, None);
     assert!(std::fs::read_to_string(&zshrc)
         .unwrap()
@@ -741,13 +754,14 @@ fn a_first_write_into_a_missing_file_records_no_backup() {
 #[test]
 fn a_write_whose_backup_fails_changes_nothing() {
     let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".config/kova");
     let gitconfig = home.path().join(".gitconfig");
     std::fs::write(&gitconfig, "# mine\n").unwrap();
     // A file where kova's directory should be: nothing can be filed there.
     std::fs::write(home.path().join(".config"), "not a directory").unwrap();
 
     let err = kova::init::write_with_journal(
-        home.path(),
+        &dir,
         &gitconfig,
         kova::installed::Kind::GitconfigInclude,
         "\n[include]\n\tpath = /x/includes.gitconfig\n",
@@ -779,7 +793,7 @@ fn a_damaged_journal_is_refused_rather_than_overwritten() {
     std::fs::write(&gitconfig, "# mine\n").unwrap();
 
     let err = kova::init::write_with_journal(
-        home.path(),
+        &dir,
         &gitconfig,
         kova::installed::Kind::GitconfigInclude,
         "\n[include]\n\tpath = /x/includes.gitconfig\n",
@@ -852,5 +866,57 @@ fn an_init_write_puts_both_edits_in_the_journal() {
             .unwrap()
             .contains(&marker),
         "the recorded marker must be a string that is really in the file; got {marker}"
+    );
+}
+
+/// The journal has to land in the directory `uninstall` will read it from, and
+/// `KOVA_CONFIG` moves that directory. A row filed under `~/.config/kova` while
+/// the store lives somewhere else is a write that touched a file and recorded
+/// nothing anyone will look at -- the exact failure the journal exists to
+/// prevent (R8). This is why the journal directory is a parameter of
+/// `write_with_journal` and not something derived from `HOME`.
+#[test]
+fn the_journal_follows_kova_config() {
+    let home = fresh_home();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let config = elsewhere.path().join("accounts.toml");
+    std::fs::create_dir_all(home.path().join(".config/kova")).unwrap();
+    let fakes = complete_setup(home.path());
+    // The store, moved out of `~/.config/kova` -- journal and all.
+    std::fs::copy(home.path().join(".config/kova/accounts.toml"), &config).unwrap();
+
+    let out = kova_at(
+        home.path(),
+        Some(&config),
+        &["init", "--write"],
+        &fakes.path(),
+    );
+    let text = stdout(&out);
+
+    let journal = kova::installed::Journal::load(elsewhere.path());
+    assert!(!journal.damaged(), "report was:\n{text}");
+    let kinds: Vec<kova::installed::Kind> = journal.entries().iter().map(|e| e.kind).collect();
+    assert!(
+        kinds.contains(&kova::installed::Kind::GitconfigInclude)
+            && kinds.contains(&kova::installed::Kind::ShellPath),
+        "both edits must be recorded beside the config KOVA_CONFIG names; \
+         got {kinds:?} in:\n{text}"
+    );
+    assert!(
+        !home.path().join(".config/kova/installed.toml").exists(),
+        "the row must not be filed under HOME when KOVA_CONFIG points elsewhere:\n{text}"
+    );
+    // The copy went with the row: a relative backup path is only resolvable
+    // against the directory that holds the journal.
+    let include = journal
+        .entries()
+        .iter()
+        .find(|entry| entry.kind == kova::installed::Kind::GitconfigInclude)
+        .expect("the gitconfig row");
+    let backup = include.backup.clone().expect("the gitconfig was copied");
+    assert_eq!(
+        std::fs::read_to_string(elsewhere.path().join(&backup)).unwrap(),
+        "[user]\n\tname = Someone\n",
+        "the copy must sit beside the journal"
     );
 }

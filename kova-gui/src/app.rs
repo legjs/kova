@@ -829,16 +829,19 @@ fn apply_wiring_sync_at(
     gitconfig: Option<&std::path::Path>,
 ) -> Result<String, String> {
     let config = kova::config::Config::load(config_path).map_err(|error| error.to_string())?;
-    let dir = config_path
+    // The journal lives beside the accounts file, which is the directory
+    // `uninstall` reads it from -- `KOVA_CONFIG` moves both together.
+    let journal_dir = config_path
         .parent()
-        .map(|parent| parent.join("git"))
-        .ok_or_else(|| "no directory for the accounts file".to_string())?;
+        .ok_or_else(|| "no directory for the accounts file".to_string())?
+        .to_path_buf();
+    let dir = journal_dir.join("git");
     // The generated rules are only reached if the user's gitconfig includes
     // them. `kova init` writes that line; so does saving an account here, so
     // the app is self-sufficient: add an account and the identity switching
     // works, without a terminal.
     if let Some(gitconfig) = gitconfig {
-        ensure_gitconfig_include(&dir.join("includes.gitconfig"), gitconfig)?;
+        ensure_gitconfig_include(&journal_dir, &dir.join("includes.gitconfig"), gitconfig)?;
     }
     let binary = std::env::current_exe()
         .map_err(|error| error.to_string())?
@@ -888,32 +891,40 @@ fn user_gitconfig() -> Option<std::path::PathBuf> {
 /// generated rules through the tilde form is not given a second copy, and
 /// re-saving an account never grows the file (R8: no duplicate rules that
 /// quietly change the order git applies them in).
+///
+/// The write goes through [`kova::init::write_with_journal`], with the journal
+/// in `journal_dir` -- the directory the accounts file lives in, which is the
+/// one `uninstall` reads. This used to be a hand-rolled temporary-file-plus-
+/// rename here: it kept the file from being truncated, and left `uninstall` no
+/// record of the edit at all, so uninstalling after using the app left the
+/// include line behind (R8).
 fn ensure_gitconfig_include(
+    journal_dir: &std::path::Path,
     includes: &std::path::Path,
     gitconfig: &std::path::Path,
 ) -> Result<bool, String> {
-    let existing = std::fs::read_to_string(gitconfig).unwrap_or_default();
     let snippet = match std::env::var_os("HOME").map(std::path::PathBuf::from) {
         Some(home) => kova::init::Snippet::gitconfig_include(includes, &home),
         None => kova::init::Snippet::gitconfig_include(includes, includes),
     };
-    if snippet.is_present_in(&existing) {
-        return Ok(false);
-    }
-    let mut text = existing;
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
-    }
-    text.push_str(&snippet.contents);
+    // `write_with_journal` writes the file it is handed, not the directory above
+    // it. `GIT_CONFIG_GLOBAL` can name a gitconfig in a tree that is not there
+    // yet; when the file itself exists its directory does too, so this only
+    // runs for a first write.
     if let Some(parent) = gitconfig.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
     }
-    // A temporary file and a rename: a crash mid-write must not leave the
-    // user's whole git configuration truncated.
-    let temporary = gitconfig.with_extension("kova-tmp");
-    std::fs::write(&temporary, text).map_err(|error| error.to_string())?;
-    std::fs::rename(&temporary, gitconfig).map_err(|error| error.to_string())?;
-    Ok(true)
+    let wrote = kova::init::write_with_journal(
+        journal_dir,
+        gitconfig,
+        kova::installed::Kind::GitconfigInclude,
+        &snippet.contents,
+        &snippet.markers,
+        &kova::installed::now_rfc3339(),
+    )?;
+    Ok(wrote.changed)
 }
 
 fn check_added_account(
@@ -2081,7 +2092,8 @@ mod tests {
     /// identity files for the new account land under the accounts
     /// directory's `git/` folder without anyone opening a terminal.
     /// The include line is written once, whatever the file looked like
-    /// before, and never twice.
+    /// before, and never twice -- and the one write is in the journal, so
+    /// `uninstall` can take it back out.
     #[test]
     fn the_gitconfig_include_is_added_once() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2090,7 +2102,7 @@ mod tests {
         std::fs::write(&gitconfig, "[user]\n\tname = me").expect("write");
 
         assert!(
-            ensure_gitconfig_include(&includes, &gitconfig).expect("first write"),
+            ensure_gitconfig_include(dir.path(), &includes, &gitconfig).expect("first write"),
             "the first save adds the include"
         );
         let text = std::fs::read_to_string(&gitconfig).expect("read");
@@ -2102,9 +2114,33 @@ mod tests {
             text.contains("[include]") && text.contains("includes.gitconfig"),
             "the include is there: {text}"
         );
+        // The row `uninstall` undoes this with: without it, uninstalling after
+        // using the app leaves the include line in the user's gitconfig (R8).
+        let journal = kova::installed::Journal::load(dir.path());
+        assert!(!journal.damaged(), "the journal must be readable");
+        assert_eq!(
+            journal.entries().len(),
+            1,
+            "the app's write must be journaled: {:?}",
+            journal.entries()
+        );
+        assert_eq!(
+            journal.entries()[0].kind,
+            kova::installed::Kind::GitconfigInclude
+        );
+        assert_eq!(journal.entries()[0].path, gitconfig);
+        let backup = journal.entries()[0]
+            .backup
+            .clone()
+            .expect("the gitconfig existed, so it was copied");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(&backup)).expect("read"),
+            "[user]\n\tname = me",
+            "the copy is the file as it was before the app edited it"
+        );
 
         assert!(
-            !ensure_gitconfig_include(&includes, &gitconfig).expect("second write"),
+            !ensure_gitconfig_include(dir.path(), &includes, &gitconfig).expect("second write"),
             "a second save writes nothing"
         );
         assert_eq!(
@@ -2112,19 +2148,29 @@ mod tests {
             text,
             "and the file is unchanged"
         );
+        assert_eq!(
+            kova::installed::Journal::load(dir.path()).entries().len(),
+            1,
+            "a no-op has nothing to undo, so it adds no row"
+        );
 
         // Somebody else's include is not ours: a file that includes a
         // different directory still gets kova's line.
         let other = dir.path().join("other.gitconfig");
         std::fs::write(&other, "[include]\n\tpath = /somewhere/else.gitconfig\n").expect("write");
         assert!(
-            ensure_gitconfig_include(&includes, &other).expect("write"),
+            ensure_gitconfig_include(dir.path(), &includes, &other).expect("write"),
             "another include does not count as kova's"
         );
         let text = std::fs::read_to_string(&other).expect("read");
         assert!(
             text.contains("/somewhere/else.gitconfig") && text.contains("includes.gitconfig"),
             "both includes are present: {text}"
+        );
+        assert_eq!(
+            kova::installed::Journal::load(dir.path()).entries().len(),
+            2,
+            "a second file is a second row"
         );
     }
 

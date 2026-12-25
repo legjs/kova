@@ -376,6 +376,56 @@ pub fn stamp(at: &str) -> String {
     at.replace(':', "-")
 }
 
+/// Now, as the fixed-width RFC 3339 UTC string an [`Entry`] stores in `at`.
+///
+/// Here rather than at each writer because two of them file rows -- `init` in
+/// the CLI and the GUI when it saves an account -- and a journal whose rows are
+/// dated two different ways is a ledger nobody can sort.
+///
+/// Hand-rolled for the one place that needs a timestamp: seconds since the
+/// epoch, then the days-to-civil-date conversion. A clock set before 1970 is
+/// clamped to the epoch rather than refused -- a backup dated 1970 is still a
+/// working undo, and refusing to write because a container has no clock would
+/// be a failure the user cannot act on.
+pub fn now_rfc3339() -> String {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0);
+    let (year, month, day) = civil_from_days((seconds / 86_400) as i64);
+    let second_of_day = seconds % 86_400;
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        second_of_day / 3_600,
+        (second_of_day % 3_600) / 60,
+        second_of_day % 60
+    )
+}
+
+/// Days since 1970-01-01 as a calendar date (Howard Hinnant's `civil_from_days`,
+/// valid for any day count, including negative ones).
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let shifted = days + 719_468;
+    let era = if shifted >= 0 {
+        shifted
+    } else {
+        shifted - 146_096
+    } / 146_097;
+    let day_of_era = (shifted - era * 146_097) as u64;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era as i64 + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = (day_of_year - (153 * shifted_month + 2) / 5 + 1) as u32;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    } as u32;
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
 /// Copy `path` into `dir/backups/<stamp>/` before it is written.
 ///
 /// Returns the copy's location **relative to `dir`**, because that is what
@@ -590,5 +640,46 @@ fn resolve_through_links(path: &Path) -> Result<PathBuf, String> {
         // Something is there but cannot be inspected, and both guesses are about
         // which file the user's bytes end up in.
         Err(error) => Err(format!("cannot write {}: {error}", path.display())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The journal's `at` is also a path segment ([`stamp`] files a backup
+    /// under it), so the shape has to be exactly one fixed-width RFC 3339
+    /// string: a variable-width one would file two different days under the
+    /// same name, and a `:` left in it is a directory Finder cannot show.
+    #[test]
+    fn the_timestamp_is_one_fixed_width_rfc_3339_string() {
+        let at = now_rfc3339();
+
+        assert_eq!(at.len(), 20, "{at}");
+        assert_eq!(&at[4..5], "-", "{at}");
+        assert_eq!(&at[7..8], "-", "{at}");
+        assert_eq!(&at[10..11], "T", "{at}");
+        assert_eq!(&at[13..14], ":", "{at}");
+        assert_eq!(&at[16..17], ":", "{at}");
+        assert!(at.ends_with('Z'), "{at}");
+        assert!(
+            at[..19]
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '-' || c == 'T' || c == ':'),
+            "{at}"
+        );
+        assert_ne!(
+            stamp(&at),
+            at,
+            "a stamp with no `:` to replace is a backup filed under the raw time"
+        );
+    }
+
+    #[test]
+    fn a_day_count_becomes_the_right_calendar_date() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(11_017), (2000, 3, 1));
+        assert_eq!(civil_from_days(19_782), (2024, 2, 29));
+        assert_eq!(civil_from_days(20_812), (2026, 12, 25));
     }
 }

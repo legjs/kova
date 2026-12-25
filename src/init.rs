@@ -20,9 +20,12 @@
 //! - **Appending never splices.** A file with no trailing newline gets one
 //!   first, so the last existing line survives.
 //! - **Every write is copied and recorded before the first byte changes.** The
-//!   copy goes to `~/.config/kova/backups/<timestamp>/` and the row to
-//!   `installed.toml`; a write kova cannot undo is a write it does not make.
-//!   [`Snippet::strip`] is the inverse, and it is what `uninstall` runs.
+//!   copy goes to `<config dir>/backups/<timestamp>/` and the row to
+//!   `<config dir>/installed.toml`; a write kova cannot undo is a write it does
+//!   not make. The config directory is the caller's to name, because it is the
+//!   same directory `uninstall` reads the journal from -- one that honours
+//!   `KOVA_CONFIG`. [`Snippet::strip`] is the inverse, and it is what
+//!   `uninstall` runs.
 
 use std::path::Path;
 
@@ -259,34 +262,35 @@ pub struct Wrote {
 ///    `init` writes nothing and records nothing;
 /// 2. read the journal, and stop if it cannot be read -- a write that could not
 ///    be recorded must not happen at all;
-/// 3. copy the file into `home/.config/kova/backups/<at>/`, **before** the first
-///    byte changes, so the copy is the file as it was;
+/// 3. copy the file into `dir/backups/<at>/`, **before** the first byte
+///    changes, so the copy is the file as it was;
 /// 4. write through [`installed::write_atomic`], which follows a dotfiles
 ///    symlink and gives the file back the mode it already had;
-/// 5. record it in `home/.config/kova/installed.toml`.
+/// 5. record it in `dir/installed.toml`.
 ///
 /// A missing target is empty content, recorded with no backup. A copy of nothing
 /// is not an undo -- restoring it would write an empty file over one that never
 /// existed -- so a first install into a `~/.zshrc` that is not there yet records
 /// the path and nothing else.
 ///
-/// `home` is a parameter because `init` is handed a home directory, and the
-/// journal has to land beside the store that home implies; nothing here reads
-/// the process environment.
+/// `dir` is the directory the journal lives in, and it is a parameter rather
+/// than something derived from `home` here: it has to be the *same* directory
+/// `uninstall` reads [`Journal::load`] from, and that one honours `KOVA_CONFIG`.
+/// A row filed under `~/.config/kova` while the store lives elsewhere is a write
+/// that touched a file and recorded nothing anyone will look at -- the failure
+/// this ledger exists to prevent (R8). Nothing here reads the environment.
 ///
 /// Every failure is returned, and a failure after step 4 says so in as many
 /// words: the file has changed and there is no row pointing at the copy, which
 /// is a state the user has to be told about rather than left to discover (R8).
 pub fn write_with_journal(
-    home: &Path,
+    dir: &Path,
     path: &Path,
     kind: Kind,
     contents: &str,
     markers: &[String],
     at: &str,
 ) -> Result<Wrote, String> {
-    let dir = home.join(".config").join("kova");
-
     let (existing, present) = match std::fs::read_to_string(path) {
         Ok(existing) => (existing, true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (String::new(), false),
@@ -315,20 +319,20 @@ pub fn write_with_journal(
     // would throw away every earlier row, and leave this write looking like the
     // only one kova ever made. Checked before the write, so the common case
     // leaves the file untouched instead of editing it and then failing.
-    let mut journal = Journal::load(&dir);
+    let mut journal = Journal::load(dir);
     if journal.damaged() {
         return Err(tf(
             "cannot record the write to {}: {} is not a readable journal; \
              move it aside and re-run",
             "无法记账，因此没有写入 {}：{} 不是可读的 journal；请把它移开再重跑",
-            &[&path.display(), &installed::journal_path(&dir).display()],
+            &[&path.display(), &installed::journal_path(dir).display()],
         ));
     }
 
     // Before the write, never after: a file kova has already edited and cannot
     // put back is the failure this ledger exists to prevent.
     let backup = if present {
-        Some(installed::backup(&dir, path, at)?)
+        Some(installed::backup(dir, path, at)?)
     } else {
         None
     };
@@ -356,7 +360,7 @@ pub fn write_with_journal(
         at: at.to_string(),
         backup,
     });
-    journal.save(&dir).map_err(|error| {
+    journal.save(dir).map_err(|error| {
         tf(
             "wrote {} but could not record it: {}",
             "已写入 {}，但记账失败：{}",
