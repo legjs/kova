@@ -211,7 +211,7 @@ impl Journal {
     /// record of what is installed, so a crash in the middle of writing it must
     /// leave the previous version, never half of the new one.
     pub fn save(&self, dir: &Path) -> Result<(), String> {
-        ensure_dir(dir)?;
+        ensure_owner_only_dir(dir)?;
 
         let mut rows = toml_edit::ArrayOfTables::new();
         for entry in &self.entries {
@@ -235,14 +235,16 @@ impl Journal {
 
         let path = journal_path(dir);
         let temporary = path.with_extension("tmp");
-        let written = write_owner_only(&temporary, &document.to_string())
-            .and_then(|()| std::fs::rename(&temporary, &path));
+        let written = write_owner_only(&temporary, &document.to_string()).and_then(|()| {
+            std::fs::rename(&temporary, &path)
+                .map_err(|error| format!("cannot write {}: {error}", path.display()))
+        });
         if written.is_err() {
             // A stale temporary file next to the journal is the one thing that
             // makes a later uninstall look like a second journal exists.
             let _ = std::fs::remove_file(&temporary);
         }
-        written.map_err(|error| format!("cannot write {}: {error}", path.display()))
+        written
     }
 }
 
@@ -262,12 +264,22 @@ fn utf8(path: &Path) -> Result<String, String> {
     })
 }
 
-/// Create kova's config directory if it is not there yet.
+/// Create kova's directory if it is not there yet, with the leaf owner-only.
 ///
 /// Only the leaf gets 0700. `~/.config` belongs to the system's conventions,
 /// not to kova, and creating it owner-only would be kova reaching past its own
 /// directory. Parents keep the default mode, the same way `init` creates it.
-fn ensure_dir(dir: &Path) -> Result<(), String> {
+///
+/// Idempotent: an existing directory is success, including one that another
+/// kova (or `init`) created between the check and the `create` -- reporting
+/// that as a failure would be a fake error the user cannot act on (R8). A
+/// *file* in the way is still an error; "there is a file where the directory
+/// goes" must not be reported as "created".
+///
+/// Lives here rather than in `main.rs` because the journal and `init` both need
+/// it, and two copies of a directory-creation rule drift: the `AlreadyExists`
+/// case above was fixed in one and not the other.
+pub fn ensure_owner_only_dir(dir: &Path) -> Result<(), String> {
     if dir.is_dir() {
         return Ok(());
     }
@@ -295,17 +307,46 @@ fn ensure_dir(dir: &Path) -> Result<(), String> {
 
 /// Write a file only its owner can read.
 ///
-/// The mode is set on the temporary file, before the rename: setting it
-/// afterwards would leave a window in which the journal is world-readable, and
-/// `accounts.toml`'s rule is that kova's own files are 0600.
-fn write_owner_only(path: &Path, contents: &str) -> std::io::Result<()> {
-    std::fs::write(path, contents)?;
-
+/// `accounts.toml` is a redirect vector and the journal names private paths, so
+/// kova's own files are 0600 from the moment they exist. On Unix the mode is
+/// passed to the `open` that creates the file (`OpenOptionsExt::mode`), not
+/// applied afterwards: a create-then-chmod would leave a window in which the
+/// new file is world-readable at 0666 & !umask. `mode` is filtered by the
+/// umask, which can only remove bits, so the file is never wider than 0600.
+///
+/// The handle is re-tightened too, because `mode` says nothing about a file
+/// that already existed -- a temporary file left behind by a crash. That case
+/// has no window either: the descriptor is already ours when the `fchmod`
+/// runs, and it only ever narrows the mode.
+///
+/// On other platforms there is no mode to set, so this is a plain write; the
+/// permission rule is Unix-only.
+pub fn write_owner_only(path: &Path, contents: &str) -> Result<(), String> {
+    // On Unix the descriptor is opened at 0600, so the bytes are never visible
+    // to another user even for the instant between `create` and the write.
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    }
+    let written = {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-    Ok(())
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .and_then(|mut file| {
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+                std::io::Write::write_all(&mut file, contents.as_bytes())
+            })
+            .map_err(|error| format!("cannot write {}: {error}", path.display()))
+    };
+
+    // Not Unix: no file mode to set, so this is a plain write. The permission
+    // rule is Unix-only; on these platforms the file inherits whatever ACLs
+    // the parent directory gives it.
+    #[cfg(not(unix))]
+    let written = std::fs::write(path, contents)
+        .map_err(|error| format!("cannot write {}: {error}", path.display()));
+
+    written
 }

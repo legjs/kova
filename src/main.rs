@@ -991,7 +991,7 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
             }
         }
     } else if write {
-        create_owner_only_dir(&store)?;
+        kova::installed::ensure_owner_only_dir(&store)?;
         step("created", format!("{} (owner-only)", store.display()));
     } else {
         step("would create", format!("{}", store.display()));
@@ -1009,7 +1009,7 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
             return Ok(ExitCode::SUCCESS);
         }
 
-        write_owner_only(&config_path, kova::init::TEMPLATE)?;
+        kova::installed::write_owner_only(&config_path, kova::init::TEMPLATE)?;
         step("created", format!("{}", config_path.display()));
         println!();
         println!("Now the part only you can do:");
@@ -1102,24 +1102,6 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
     doctor_report()
 }
 
-/// Only the leaf gets 0700; creating `~/.config` with that mode would be
-/// kova reaching past its own directory.
-fn create_owner_only_dir(dir: &Path) -> Result<(), String> {
-    if let Some(parent) = dir.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-    }
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder
-        .create(dir)
-        .map_err(|e| format!("cannot create {}: {e}", dir.display()))
-}
-
 /// Print one aligned step line. Every step says what happened, including
 /// "nothing, it was already right" -- a silent step is indistinguishable from a
 /// skipped one.
@@ -1162,22 +1144,6 @@ fn current_exe_path() -> Result<String, String> {
         .map_err(|e| format!("cannot find my own path: {e}"))?
         .to_string_lossy()
         .into_owned())
-}
-
-/// Written at `0600` for the same reason the guide says to: `accounts.toml` is a
-/// redirect vector. Whoever can write it can add a `match` for a host they
-/// control and be handed one of your tokens.
-fn write_owner_only(path: &Path, contents: &str) -> Result<(), String> {
-    std::fs::write(path, contents).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("cannot secure {}: {e}", path.display()))?;
-    }
-
-    Ok(())
 }
 
 /// `$HOME/.gitconfig`. Not `git config --global --edit`'s idea of it: that can
