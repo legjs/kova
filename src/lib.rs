@@ -12,6 +12,7 @@ pub mod discover;
 pub mod doctor;
 pub mod exec;
 pub mod git;
+pub mod guard;
 pub mod init;
 pub mod installed;
 pub mod local;
