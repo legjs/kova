@@ -402,3 +402,109 @@ fn a_stale_temporary_file_does_not_decide_the_mode_of_the_new_one() {
     let mode = std::fs::metadata(&target).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600, "mode became {mode:o}");
 }
+
+#[test]
+fn an_atomic_write_through_a_symlink_keeps_the_link_and_lands_in_the_dotfiles_repo() {
+    // stow and chezmoi users symlink `.gitconfig` into a dotfiles repo, which is
+    // the whole reason the link exists. `rename` replaces the *link*, not what it
+    // points at: without resolving first, one kova write leaves a regular file in
+    // the home directory, the repo stops receiving edits, and nothing reports an
+    // error -- the silent wrong result of R8.
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("dotfiles");
+    std::fs::create_dir(&repo).unwrap();
+    let real = repo.join("gitconfig");
+    std::fs::write(&real, "old\n").unwrap();
+    let link = dir.path().join(".gitconfig");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    kova::installed::write_atomic(&link, "new\n").unwrap();
+
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the link was replaced by a regular file"
+    );
+    assert_eq!(std::fs::read_link(&link).unwrap(), real, "the link moved");
+    assert_eq!(
+        std::fs::read_to_string(&real).unwrap(),
+        "new\n",
+        "the repo did not receive the bytes"
+    );
+    assert_eq!(std::fs::read_to_string(&link).unwrap(), "new\n");
+
+    // The temporary file went next to the *target* and did not survive either.
+    let mut names: Vec<_> = std::fs::read_dir(&repo)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec!["gitconfig".to_string()],
+        "left behind: {names:?}"
+    );
+}
+
+#[test]
+fn an_atomic_write_through_a_chain_of_symlinks_reaches_the_last_file() {
+    // One hop is the common case, not the only one: a home-directory link into a
+    // stow package whose file is itself a link. The whole chain has to resolve,
+    // and the last file is the one that changes.
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("dotfiles").join("gitconfig");
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    std::fs::write(&real, "old\n").unwrap();
+    let middle = dir.path().join("stow-package");
+    std::os::unix::fs::symlink(&real, &middle).unwrap();
+    let link = dir.path().join(".gitconfig");
+    std::os::unix::fs::symlink(&middle, &link).unwrap();
+
+    kova::installed::write_atomic(&link, "new\n").unwrap();
+
+    assert!(std::fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert!(std::fs::symlink_metadata(&middle)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(std::fs::read_to_string(&real).unwrap(), "new\n");
+}
+
+#[test]
+fn an_atomic_write_to_a_dangling_symlink_is_an_error_and_leaves_the_link() {
+    // The target is gone (repo not checked out yet). Writing the link's own name
+    // would replace it with a regular file, and inventing the target would create
+    // a file the user never named. Both are guesses about where the bytes belong,
+    // so this refuses and says which path it refused.
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("dotfiles")).unwrap();
+    let missing = dir.path().join("dotfiles").join("gitconfig");
+    let link = dir.path().join(".gitconfig");
+    std::os::unix::fs::symlink(&missing, &link).unwrap();
+
+    let error = kova::installed::write_atomic(&link, "new\n").unwrap_err();
+
+    assert!(
+        error.contains(".gitconfig"),
+        "the error does not name the path: {error}"
+    );
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the link was replaced by a regular file"
+    );
+    assert_eq!(
+        std::fs::read_link(&link).unwrap(),
+        missing,
+        "the link moved"
+    );
+    assert!(!missing.exists(), "guessed a target and wrote it");
+}

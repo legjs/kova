@@ -488,8 +488,20 @@ fn free_slot(dir: &Path, stamp: &str, base: &OsStr, bytes: &[u8]) -> Result<Path
 ///
 /// A failure leaves no temporary file behind: the next run would find it and
 /// have no way to tell a crashed write from a config file of kova's.
+///
+/// A symlink is resolved first and the *target* is what gets replaced -- see
+/// [`resolve_through_links`]. The link survives; the dotfiles repo it points at
+/// receives the new bytes.
 pub fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
-    let temporary = path.with_extension("tmp");
+    let target = resolve_through_links(path)?;
+    // What the messages call the file: the path the caller named, plus the file
+    // it turned out to be when that is a different one.
+    let named = if target.as_path() == path {
+        path.display().to_string()
+    } else {
+        format!("{} (-> {})", path.display(), target.display())
+    };
+    let temporary = target.with_extension("tmp");
 
     // On Unix the descriptor is opened at the target's mode, so the temporary
     // file is never wider than the file it is about to become -- a gitconfig at
@@ -499,13 +511,13 @@ pub fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
     let written = {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-        let existing = match std::fs::metadata(path) {
+        let existing = match std::fs::metadata(&target) {
             Ok(metadata) => Some(metadata.permissions().mode()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             // Exists but cannot be inspected: refusing beats guessing a mode,
             // because the guess that widens a 0600 file to 0644 is exactly the
             // silent widening this writer exists to prevent (R8).
-            Err(error) => return Err(format!("cannot write {}: {error}", path.display())),
+            Err(error) => return Err(format!("cannot write {named}: {error}")),
         };
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create(true).truncate(true);
@@ -523,20 +535,60 @@ pub fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
                 }
                 std::io::Write::write_all(&mut file, contents.as_bytes())
             })
-            .map_err(|error| format!("cannot write {}: {error}", path.display()))
+            .map_err(|error| format!("cannot write {named}: {error}"))
     };
 
     // Not Unix: no mode to carry over, so this is a plain write.
     #[cfg(not(unix))]
     let written = std::fs::write(&temporary, contents)
-        .map_err(|error| format!("cannot write {}: {error}", path.display()));
+        .map_err(|error| format!("cannot write {named}: {error}"));
 
     let renamed = written.and_then(|()| {
-        std::fs::rename(&temporary, path)
-            .map_err(|error| format!("cannot write {}: {error}", path.display()))
+        std::fs::rename(&temporary, &target)
+            .map_err(|error| format!("cannot write {named}: {error}"))
     });
     if renamed.is_err() {
         let _ = std::fs::remove_file(&temporary);
     }
     renamed
+}
+
+/// The file `path` really is: `path` itself when nothing is there yet, and the
+/// end of the link chain when there is.
+///
+/// `.gitconfig` and `.zshrc` are very often symlinks into a dotfiles repo (stow,
+/// chezmoi). `rename` replaces the *link*, not the file it points at, so a write
+/// aimed at `path` would leave a regular file in the home directory, a dotfiles
+/// repo that quietly stops receiving edits, and no error anywhere -- the silent
+/// wrong result R8 forbids. So the chain is resolved once here and the whole
+/// write happens at the end of it; the link survives and its target carries the
+/// new bytes.
+///
+/// A dangling link is an error naming `path`: replacing it with a regular file
+/// would be kova deciding the link was a mistake, and guessing a target would be
+/// kova inventing a file the user never named.
+fn resolve_through_links(path: &Path) -> Result<PathBuf, String> {
+    // `symlink_metadata` answers "is anything at `path`", which `canonicalize`
+    // cannot: it reports a dangling link and an absent path the same way, and the
+    // two need opposite answers (write a new file vs. refuse).
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            let link = metadata.file_type().is_symlink();
+            std::fs::canonicalize(path).map_err(|error| {
+                if link {
+                    format!(
+                        "cannot write {}: it is a symlink whose target does not exist ({error})",
+                        path.display()
+                    )
+                } else {
+                    format!("cannot write {}: {error}", path.display())
+                }
+            })
+        }
+        // Nothing at `path`: a new file, so there is no link to respect.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(path.to_path_buf()),
+        // Something is there but cannot be inspected, and both guesses are about
+        // which file the user's bytes end up in.
+        Err(error) => Err(format!("cannot write {}: {error}", path.display())),
+    }
 }
