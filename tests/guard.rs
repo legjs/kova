@@ -923,3 +923,385 @@ fn a_hook_that_only_mentions_the_marker_is_still_someone_else_s() {
         theirs
     );
 }
+
+// ---------------------------------------------------------------------------
+// The CLI: `kova guard install|remove|status`, the `check` a hook runs, and the
+// line `init` prints about it. These spawn the binary, because what is under
+// test is the command's contract -- exit codes, which stream, and whether
+// anything was written.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn guard_install_outside_a_repository_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["guard", "install"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("not a git repository"), "{stderr}");
+}
+
+#[test]
+fn guard_check_exits_one_and_explains_on_stderr() {
+    let repo = tempfile::tempdir().unwrap();
+    run(repo.path(), &["git", "init", "-q"]);
+    run(
+        repo.path(),
+        &[
+            "git",
+            "remote",
+            "add",
+            "origin",
+            "git@github.com:example-corp/app.git",
+        ],
+    );
+    run(
+        repo.path(),
+        &["git", "config", "user.email", "me@personal.dev"],
+    );
+    let accounts = repo.path().join("accounts.toml");
+    std::fs::write(&accounts, ACCOUNTS).unwrap();
+
+    let wrong = check(repo.path(), &accounts);
+    assert_eq!(wrong.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("me@example-corp.com"));
+
+    run(
+        repo.path(),
+        &["git", "config", "user.email", "me@example-corp.com"],
+    );
+    let right = check(repo.path(), &accounts);
+    assert_eq!(right.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&right.stderr).is_empty());
+}
+
+#[test]
+fn init_mentions_the_guard_without_installing_it() {
+    let home = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["init"])
+        .current_dir(home.path())
+        .env("HOME", home.path())
+        .env("KOVA_CONFIG", home.path().join("accounts.toml"))
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("guard"),
+        "init should mention the guard: {stdout}"
+    );
+    assert!(
+        !home.path().join(".gitconfig").exists(),
+        "init without --write must write nothing"
+    );
+}
+
+/// `kova guard check pre-commit` in `repo`, as the hook would run it.
+fn check(repo: &std::path::Path, accounts: &std::path::Path) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["guard", "check", "pre-commit"])
+        .current_dir(repo)
+        .env("KOVA_CONFIG", accounts)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn installing_where_the_identity_is_already_wrong_is_refused() {
+    // Refusing at install time is a CLI decision: the library installs
+    // unconditionally, so a guard that would block every commit never lands.
+    let repo = tempfile::tempdir().unwrap();
+    run(repo.path(), &["git", "init", "-q"]);
+    run(
+        repo.path(),
+        &[
+            "git",
+            "remote",
+            "add",
+            "origin",
+            "git@github.com:example-corp/app.git",
+        ],
+    );
+    run(
+        repo.path(),
+        &["git", "config", "user.email", "me@personal.dev"],
+    );
+    let accounts = repo.path().join("accounts.toml");
+    std::fs::write(&accounts, ACCOUNTS).unwrap();
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["guard", "install"])
+        .current_dir(repo.path())
+        .env("KOVA_CONFIG", &accounts)
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!repo.path().join(".git/hooks/pre-commit").exists());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("me@example-corp.com"));
+}
+
+/// `kova` in `dir`, with `accounts` as `KOVA_CONFIG` and the answer a prompt
+/// would read on stdin. English on purpose: the assertions below are on the
+/// words, and a developer machine's saved language must not decide them.
+fn kova(dir: &std::path::Path, accounts: &std::path::Path, args: &[&str]) -> std::process::Output {
+    kova_answering(dir, accounts, args, "")
+}
+
+fn kova_answering(
+    dir: &std::path::Path,
+    accounts: &std::path::Path,
+    args: &[&str],
+    answer: &str,
+) -> std::process::Output {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(args)
+        .current_dir(dir)
+        .env("KOVA_CONFIG", accounts)
+        .env("KOVA_LANG", "en")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(answer.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// A repository of `example-corp` whose identity already belongs to that
+/// account, so the guard has something to agree with. The name is explicit
+/// because two repositories with one origin URL are one repository to the
+/// scan -- it deduplicates by URL.
+fn clean_repo(dir: &std::path::Path, name: &str) {
+    run(dir, &["git", "init", "-q"]);
+    run(
+        dir,
+        &[
+            "git",
+            "remote",
+            "add",
+            "origin",
+            &format!("git@github.com:example-corp/{name}.git"),
+        ],
+    );
+    run(dir, &["git", "config", "user.email", "me@example-corp.com"]);
+    run(dir, &["git", "config", "user.name", "Example"]);
+}
+
+#[test]
+fn the_cli_installs_reports_and_removes_the_guard() {
+    let repo = tempfile::tempdir().unwrap();
+    clean_repo(repo.path(), "app");
+    let accounts = repo.path().join("accounts.toml");
+    std::fs::write(&accounts, ACCOUNTS).unwrap();
+
+    let installed = kova(repo.path(), &accounts, &["guard", "install"]);
+    let stdout = String::from_utf8_lossy(&installed.stdout);
+    let stderr = String::from_utf8_lossy(&installed.stderr);
+    assert_eq!(installed.status.code(), Some(0), "stderr={stderr}");
+    assert!(stdout.contains("installed the guard"), "{stdout}");
+    assert!(stdout.contains("Work"), "it names the account: {stdout}");
+    assert!(hook(repo.path(), "pre-commit").exists());
+    assert!(hook(repo.path(), "pre-push").exists());
+
+    let reported = kova(repo.path(), &accounts, &["guard", "status"]);
+    let stdout = String::from_utf8_lossy(&reported.stdout);
+    assert_eq!(reported.status.code(), Some(0));
+    assert!(stdout.contains("the guard is installed"), "{stdout}");
+
+    let removed = kova(repo.path(), &accounts, &["guard", "remove"]);
+    let stdout = String::from_utf8_lossy(&removed.stdout);
+    assert_eq!(removed.status.code(), Some(0));
+    assert!(stdout.contains("removed the guard"), "{stdout}");
+    assert!(!hook(repo.path(), "pre-commit").exists());
+    assert!(!hook(repo.path(), "pre-push").exists());
+
+    let after = kova(repo.path(), &accounts, &["guard", "status"]);
+    let stdout = String::from_utf8_lossy(&after.stdout);
+    assert!(stdout.contains("the guard is not installed"), "{stdout}");
+
+    // Removing what is not there is an answer, not a failure: it says so.
+    let again = kova(repo.path(), &accounts, &["guard", "remove"]);
+    let stdout = String::from_utf8_lossy(&again.stdout);
+    assert_eq!(again.status.code(), Some(0));
+    assert!(stdout.contains("nothing was removed"), "{stdout}");
+}
+
+#[test]
+fn the_cli_status_names_a_hooks_path_that_bypasses_the_guard() {
+    let repo = tempfile::tempdir().unwrap();
+    clean_repo(repo.path(), "app");
+    let accounts = repo.path().join("accounts.toml");
+    std::fs::write(&accounts, ACCOUNTS).unwrap();
+    kova(repo.path(), &accounts, &["guard", "install"]);
+    run(repo.path(), &["git", "config", "core.hooksPath", ".husky"]);
+
+    let reported = kova(repo.path(), &accounts, &["guard", "status"]);
+    let stdout = String::from_utf8_lossy(&reported.stdout);
+
+    assert!(
+        stdout.contains(".husky"),
+        "status must name where git runs hooks: {stdout}"
+    );
+    assert!(
+        !stdout.contains("the guard is installed"),
+        "a hook git never runs is not an installed guard: {stdout}"
+    );
+
+    // And the undo still finds it.
+    let removed = kova(repo.path(), &accounts, &["guard", "remove"]);
+    assert_eq!(removed.status.code(), Some(0));
+    assert!(!hook(repo.path(), "pre-commit").exists());
+}
+
+/// The same two accounts, with the directory the repositories live under.
+fn accounts_under(root: &std::path::Path) -> String {
+    format!(
+        r#"
+        [defaults]
+        account = "Personal"
+
+        [[accounts]]
+        name = "Personal"
+        provider = "github"
+        login = "me"
+        email = "me@personal.dev"
+        match = ["github.com/me/**"]
+        paths = ["{}"]
+
+        [[accounts]]
+        name = "Work"
+        provider = "github"
+        login = "me-work"
+        email = "me@example-corp.com"
+        match = ["github.com/example-corp/**"]
+        paths = ["{}"]
+        "#,
+        root.display(),
+        root.display()
+    )
+}
+
+#[test]
+fn install_all_lists_the_repositories_and_writes_nothing_without_a_yes() {
+    // One confirmation, before anything is written: this command writes into
+    // every repository a person owns, and a `--all` that silently did that
+    // would be the wrong side of an irreversible mistake.
+    let root = tempfile::tempdir().unwrap();
+    let one = root.path().join("one");
+    let two = root.path().join("two");
+    for (dir, name) in [(&one, "one"), (&two, "two")] {
+        std::fs::create_dir(dir).unwrap();
+        clean_repo(dir, name);
+    }
+    let accounts = root.path().join("accounts.toml");
+    std::fs::write(&accounts, accounts_under(root.path())).unwrap();
+
+    let declined = kova_answering(
+        root.path(),
+        &accounts,
+        &["guard", "install", "--all"],
+        "n\n",
+    );
+    let stdout = String::from_utf8_lossy(&declined.stdout);
+    assert_eq!(declined.status.code(), Some(0));
+    assert!(
+        stdout.contains(&one.display().to_string()) && stdout.contains(&two.display().to_string()),
+        "the list names the repositories it would touch: {stdout}"
+    );
+    assert!(!hook(&one, "pre-commit").exists(), "a no writes nothing");
+    assert!(!hook(&two, "pre-commit").exists(), "a no writes nothing");
+
+    let accepted = kova_answering(
+        root.path(),
+        &accounts,
+        &["guard", "install", "--all"],
+        "y\n",
+    );
+    let stdout = String::from_utf8_lossy(&accepted.stdout);
+    let stderr = String::from_utf8_lossy(&accepted.stderr);
+    assert_eq!(accepted.status.code(), Some(0), "stderr={stderr}");
+    assert!(stdout.contains("installed the guard"), "{stdout}");
+    assert!(hook(&one, "pre-commit").exists());
+    assert!(hook(&two, "pre-commit").exists());
+}
+
+#[test]
+fn install_all_refuses_a_repository_whose_identity_is_already_wrong() {
+    // The same refusal as the single-repository install, in a batch: the one
+    // repository keeps no hook, the other one gets one, and the run says so.
+    let root = tempfile::tempdir().unwrap();
+    let good = root.path().join("good");
+    let wrong = root.path().join("wrong");
+    for (dir, name) in [(&good, "good"), (&wrong, "wrong")] {
+        std::fs::create_dir(dir).unwrap();
+        clean_repo(dir, name);
+    }
+    run(&wrong, &["git", "config", "user.email", "me@personal.dev"]);
+    let accounts = root.path().join("accounts.toml");
+    std::fs::write(&accounts, accounts_under(root.path())).unwrap();
+
+    let output = kova_answering(
+        root.path(),
+        &accounts,
+        &["guard", "install", "--all"],
+        "y\n",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(1), "one was left unguarded");
+    assert!(
+        stderr.contains("me@example-corp.com"),
+        "the refusal carries the fix: {stderr}"
+    );
+    assert!(
+        !hook(&wrong, "pre-commit").exists(),
+        "nothing was installed"
+    );
+    assert!(hook(&good, "pre-commit").exists(), "the rest went ahead");
+}
+
+#[test]
+fn the_cli_installs_from_a_subdirectory_into_the_repository() {
+    // A hook is a property of the repository, not of the directory a command
+    // was run in, and the report has to name the repository it wrote into.
+    let repo = tempfile::tempdir().unwrap();
+    clean_repo(repo.path(), "app");
+    let accounts = repo.path().join("accounts.toml");
+    std::fs::write(&accounts, ACCOUNTS).unwrap();
+    let nested = repo.path().join("src/deep");
+    std::fs::create_dir_all(&nested).unwrap();
+
+    let installed = kova(&nested, &accounts, &["guard", "install"]);
+    let stdout = String::from_utf8_lossy(&installed.stdout);
+    let stderr = String::from_utf8_lossy(&installed.stderr);
+    assert_eq!(installed.status.code(), Some(0), "stderr={stderr}");
+    assert!(hook(repo.path(), "pre-commit").exists());
+    assert!(!hook(&nested, "pre-commit").exists());
+
+    let root = repo.path().canonicalize().unwrap();
+    assert!(
+        stdout.contains(&root.display().to_string()),
+        "the report names the repository: {stdout}"
+    );
+
+    // And the same for the two read-only commands.
+    let reported = kova(&nested, &accounts, &["guard", "status"]);
+    assert!(String::from_utf8_lossy(&reported.stdout).contains("the guard is installed"));
+    let removed = kova(&nested, &accounts, &["guard", "remove"]);
+    assert_eq!(removed.status.code(), Some(0));
+    assert!(!hook(repo.path(), "pre-commit").exists());
+}

@@ -124,6 +124,18 @@ const SUBCOMMAND_ABOUT: &[(&str, &str)] = &[
         "Check this repository's identity from a git hook",
         "在 git 钩子里检查本仓库的身份",
     ),
+    (
+        "Install the guard's git hooks in this repository",
+        "在本仓库安装 guard 的 git 钩子",
+    ),
+    (
+        "Take the guard's git hooks out of this repository",
+        "从本仓库撤掉 guard 的 git 钩子",
+    ),
+    (
+        "Say whether this repository is guarded",
+        "说明本仓库是否装有 guard",
+    ),
     ("Run the check a hook would run", "运行钩子会跑的那项检查"),
     (
         "List the accounts in accounts.toml -- the names `--account` takes",
@@ -282,6 +294,11 @@ const ARG_HELP: &[(&str, &str, &str)] = &[
         "Which hook is asking: `pre-commit` or `pre-push`",
         "哪个钩子在问：`pre-commit` 或 `pre-push`",
     ),
+    (
+        "all",
+        "Install into every repository under the accounts' `paths` instead of this one, after showing the list and asking once",
+        "装进账号 `paths` 下的每个仓库（不只本仓库）；先列出清单并确认一次",
+    ),
 ];
 
 /// The CLI with the current language's top-level and subcommand `about`.
@@ -305,6 +322,7 @@ fn localize_arg_help(mut sub: clap::Command) -> clap::Command {
         "json",
         "local",
         "purge",
+        "all",
     ];
     for (id, en, zh) in ARG_HELP {
         if sub.get_arguments().any(|arg| arg.get_id() == id) {
@@ -413,11 +431,83 @@ fn localized_cli() -> clap::Command {
                 // only `about` leaves that half in English.
                 sub = sub.long_about(kova::cli_i18n::t(
                     "Check this repository's identity from a git hook.\n\
-                     `check` is what the hooks `kova guard install` writes call: the answer is the exit code, and the message goes to stderr so it can never end up in a commit message.",
+                     `install` writes the hooks, `remove` takes them out, `status` says which of\n\
+                     them is in place, and `check` is what the hooks call: the answer is the exit\n\
+                     code, and the message goes to stderr so it can never end up in a commit message.",
                     "在 git 钩子里检查本仓库的身份。\n\
-                     `check` 是 `kova guard install` 写下的钩子所调用的：答案就是退出码，\n\
+                     `install` 写入钩子，`remove` 撤掉钩子，`status` 说明装着哪几个；\n\
+                     `check` 是钩子自己调用的：答案就是退出码，\n\
                      消息写到 stderr，因此永远不会进入提交信息。",
                 ));
+                // This level is where `guard`'s own subcommands live. They are
+                // patched here rather than in the loop below because `install`
+                // is a name `guard` and `shim` share, and a loop that matches on
+                // the name alone gives one of them the other's description.
+                sub = sub.mut_subcommands(|mut subsub| {
+                    if subsub.get_name() == "install" {
+                        subsub = subsub.long_about(kova::cli_i18n::t(
+                            "Install the guard's git hooks in this repository.\n\
+                             Writes `pre-commit` and `pre-push` where git runs hooks, and chains a hook\n\
+                             that was already there instead of replacing it. Refuses when this\n\
+                             repository's identity is already another account's: that guard would block\n\
+                             every commit, so nothing is installed and the fix is printed instead.\n\
+                             With `--all`, the repositories under the accounts' `paths` are listed and\n\
+                             one confirmation is asked before anything is written.",
+                            "在本仓库安装 guard 的 git 钩子。\n\
+                             把 `pre-commit` 与 `pre-push` 写到 git 实际读取钩子的位置；\n\
+                             已经存在的钩子会被串联执行，而不是被替换掉。\n\
+                             本仓库的身份已经属于另一个账号时拒绝安装：那样的 guard 会拦下每一次提交，\n\
+                             所以什么都不装，只打印修复命令。\n\
+                             给了 `--all` 时，先列出账号 `paths` 下的仓库，确认一次之后再写入。",
+                        ));
+                    }
+                    if subsub.get_name() == "remove" {
+                        subsub = subsub.long_about(kova::cli_i18n::t(
+                            "Take the guard's git hooks out of this repository.\n\
+                             A hook that was here before kova is put back byte for byte, and the journal\n\
+                             rows that recorded the hooks are forgotten. Removing a guard that is not\n\
+                             there says so and is not an error.",
+                            "从本仓库撤掉 guard 的 git 钩子。\n\
+                             kova 之前就存在的钩子会原样放回，记账中记录这两个钩子的行会被删掉。\n\
+                             本仓库本来就没有 guard 时也会明说，而且不算失败。",
+                        ));
+                    }
+                    if subsub.get_name() == "status" {
+                        subsub = subsub.long_about(kova::cli_i18n::t(
+                            "Say whether this repository is guarded.\n\
+                             Names the state it found: installed, installed with a hook chained in front\n\
+                             of it, not installed, or installed in the repository's own hooks directory\n\
+                             while git runs hooks from elsewhere (`core.hooksPath`), which is a guard\n\
+                             that never runs. Read-only.",
+                            "说明本仓库是否装有 guard。\n\
+                             会点名实际状态：已安装、已安装且串联了原有钩子、未安装，\n\
+                             以及钩子写在仓库自己的 hooks 目录里、而 git 从别处读取钩子\n\
+                             （`core.hooksPath`）—— 那种情况下 guard 永远不会运行。只读。",
+                        ));
+                    }
+                    subsub
+                });
+            }
+            if sub.get_name() == "shim" {
+                // Patched here, where the parent is known: `install` is a name
+                // `guard` carries too, and a loop that matches on the name
+                // alone gives one of them the other's description.
+                sub = sub.mut_subcommands(|mut subsub| {
+                    if subsub.get_name() == "install" {
+                        subsub = subsub
+                            .about(kova::cli_i18n::t(
+                                "Write a shim for each named CLI",
+                                "为每个指定的 CLI 写一个包装脚本",
+                            ))
+                            .long_about(kova::cli_i18n::t(
+                                "Write a shim for each named CLI.\n\
+                                 The shim runs the CLI through `kova exec`, so the account is resolved per repository.",
+                                "为每个指定的 CLI 写一个包装脚本。\n\
+                                 包装脚本让 CLI 经过 `kova exec` 运行，因此按仓库解析账号。",
+                            ));
+                    }
+                    subsub
+                });
             }
             if sub.get_name() == "credential" {
                 sub = sub.long_about(kova::cli_i18n::t(
@@ -478,19 +568,6 @@ fn localized_cli() -> clap::Command {
                          编辑器关闭后会校验该文件；如果由它生成的 git 规则已过期，\n\
                          会提示运行 `kova sync --write`。",
                     ));
-                }
-                if subsub.get_name() == "install" {
-                    subsub = subsub
-                        .about(kova::cli_i18n::t(
-                            "Write a shim for each named CLI",
-                            "为每个指定的 CLI 写一个包装脚本",
-                        ))
-                        .long_about(kova::cli_i18n::t(
-                            "Write a shim for each named CLI.\n\
-                             The shim runs the CLI through `kova exec`, so the account is resolved per repository.",
-                            "为每个指定的 CLI 写一个包装脚本。\n\
-                             包装脚本让 CLI 经过 `kova exec` 运行，因此按仓库解析账号。",
-                        ));
                 }
                 if subsub.get_name() == "sync" {
                     subsub = subsub
@@ -687,9 +764,10 @@ enum Command {
 
     /// Check this repository's identity from a git hook.
     ///
-    /// `check` is what the hooks `kova guard install` writes call: the answer is
-    /// the exit code, and the message goes to stderr so it can never end up in a
-    /// commit message.
+    /// `install` writes the hooks, `remove` takes them out and `status` says
+    /// which of them is in place. `check` is what those hooks call: the answer
+    /// is the exit code, and the message goes to stderr so it can never end up
+    /// in a commit message.
     Guard {
         #[command(subcommand)]
         action: GuardAction,
@@ -789,7 +867,29 @@ enum ConfigAction {
 
 #[derive(Subcommand)]
 enum GuardAction {
-    /// Run the check a hook would run.
+    /// Install the guard's git hooks in this repository
+    ///
+    /// Refuses where the identity is already wrong: a hook that would refuse
+    /// every commit is worse than none, and it would never be noticed as a
+    /// mistake. Nothing is installed unless the identity check passes.
+    Install {
+        /// Install into every repository under the accounts' `paths` instead
+        /// of this one, after showing the list and asking once.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Take the guard's git hooks out of this repository
+    ///
+    /// A hook that was here before kova is put back byte for byte, and the
+    /// rows recording the hooks are forgotten.
+    Remove,
+    /// Say whether this repository is guarded
+    ///
+    /// Read-only, and it names the state it found: installed, installed with a
+    /// hook chained in front of it, absent, or installed where git does not
+    /// look for hooks.
+    Status,
+    /// Run the check a hook would run
     ///
     /// Exits 0 when the identity belongs to this repository's account, and 1
     /// when it belongs to another one. A warning is printed and does not block.
@@ -986,61 +1086,502 @@ fn main() -> ExitCode {
     }
 }
 
-/// `kova guard check <hook>`: the question a hook asks, answered by exit code.
+/// `kova guard <action>`: the hook that keeps a commit from going out under the
+/// wrong account, and the commands that put it there.
 ///
-/// Every rule is the library's ([`kova::guard::verdict`] and
-/// [`kova::guard::ssh_verdict`]); this reads the facts they need -- the account
-/// that owns the repository, the identity git would use, and the
-/// `core.sshCommand` a push would go out with.
+/// Every rule is the library's ([`kova::guard::verdict`],
+/// [`kova::guard::ssh_verdict`], [`kova::guard::install`],
+/// [`kova::guard::remove`] and [`kova::guard::status`]). What lives here is the
+/// CLI's half of it: which repository, what to print, and the one decision the
+/// library deliberately leaves open -- refusing to install a guard that would
+/// block every commit.
+fn guard(action: GuardAction) -> Result<ExitCode, String> {
+    match action {
+        GuardAction::Check { hook } => guard_check(&hook),
+        GuardAction::Install { all } => guard_install(all),
+        GuardAction::Remove => guard_remove(),
+        GuardAction::Status => guard_status(),
+    }
+}
+
+/// `kova guard check <hook>`: the question a hook asks, answered by exit code.
 ///
 /// A repository no account claims is not judged: the account would be the
 /// declared default, chosen by luck, and refusing commits on that basis is the
 /// friction that teaches people `--no-verify`. Being unmatched is a fact about
 /// the config, and `kova doctor` is where it is reported.
-fn guard(action: GuardAction) -> Result<ExitCode, String> {
-    match action {
-        GuardAction::Check { hook } => {
-            let config = Config::load(&config_path()?).map_err(|error| error.to_string())?;
-            let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
-            let resolved = resolve_repo(&config, &cwd).map_err(|error| error.to_string())?;
-            if !resolved.reason.identifies_an_account() {
-                return Ok(ExitCode::SUCCESS);
-            }
+fn guard_check(hook: &str) -> Result<ExitCode, String> {
+    let config = Config::load(&config_path()?).map_err(|error| error.to_string())?;
+    let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+    let resolved = resolve_repo(&config, &cwd).map_err(|error| error.to_string())?;
+    if !resolved.reason.identifies_an_account() {
+        return Ok(ExitCode::SUCCESS);
+    }
 
-            let account = resolved.account;
-            let repo = cwd.display().to_string();
-            let verdict = if hook == "pre-push" {
-                let ssh_command = kova::git::effective(&cwd, "core.sshCommand");
-                kova::guard::ssh_verdict(account, ssh_command.as_deref(), &repo)
-            } else {
-                kova::guard::verdict(
-                    account,
-                    &kova::guard::Identity {
-                        name: kova::git::effective(&cwd, "user.name"),
-                        email: kova::git::effective(&cwd, "user.email"),
-                        pinned: kova::git::identity_pinned(&cwd),
-                    },
-                    &config.accounts,
-                    &config.defaults,
-                    &repo,
+    let account = resolved.account;
+    let repo = cwd.display().to_string();
+    let verdict = if hook == "pre-push" {
+        let ssh_command = kova::git::effective(&cwd, "core.sshCommand");
+        kova::guard::ssh_verdict(account, ssh_command.as_deref(), &repo)
+    } else {
+        kova::guard::verdict(
+            account,
+            &kova::guard::Identity {
+                name: kova::git::effective(&cwd, "user.name"),
+                email: kova::git::effective(&cwd, "user.email"),
+                pinned: kova::git::identity_pinned(&cwd),
+            },
+            &config.accounts,
+            &config.defaults,
+            &repo,
+        )
+    };
+
+    match verdict {
+        kova::guard::Verdict::Ok => Ok(ExitCode::SUCCESS),
+        // A warning is worth saying and not worth blocking: the identity
+        // was inherited, not chosen by this repository.
+        kova::guard::Verdict::Warn(message) => {
+            eprintln!("{message}");
+            Ok(ExitCode::SUCCESS)
+        }
+        kova::guard::Verdict::Refuse(message) => {
+            eprintln!("{message}");
+            Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
+/// `kova guard install [--all]`.
+///
+/// The library installs unconditionally, which is why the refusal lives here:
+/// where this repository's identity is already another account's, the hook
+/// would refuse every commit. That is a guard nobody can use -- the first thing
+/// it does is teach `--no-verify` -- so nothing is installed and the fix is
+/// printed instead (R8).
+fn guard_install(all: bool) -> Result<ExitCode, String> {
+    let config = Config::load(&config_path()?).map_err(|error| error.to_string())?;
+    // The hook runs whatever binary is put in it, and a hook inherits the
+    // commit's `PATH` rather than a shell's: the absolute path of the running
+    // binary is the only spelling that is still there when the hook runs.
+    let kova = current_exe_path()?;
+    let journal = config_dir()?;
+
+    if all {
+        return install_all(&config, &kova, &journal);
+    }
+
+    let root = repository_root()?;
+    match preflight(&config, &root)? {
+        Preflight::Refused(message) => Err(kova::cli_i18n::tf(
+            "not installing the guard: it would refuse every commit in {} right now, so nothing was \
+             installed.\n{}",
+            "不安装 guard：它现在会拦下 {} 的每一次提交，所以什么都没装。\n{}",
+            &[&root.display(), &message],
+        )),
+        Preflight::Unclaimed(reason) => Err(kova::cli_i18n::tf(
+            "not installing the guard: no account identifies {} ({}), so the hook would judge \
+             nothing. Give the repository a `match` or `paths` entry in accounts.toml and re-run",
+            "不安装 guard：没有账号能确定 {}（{}），钩子没有可判断的对象。\
+             在 accounts.toml 里为它写一条 `match` 或 `paths`，然后重跑",
+            &[&root.display(), &reason],
+        )),
+        Preflight::Ready { account } => {
+            let installed = kova::guard::install(&root, &kova, &journal)?;
+            report_installed(&root, account, &installed);
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+/// `kova guard install --all`: every repository under the accounts' `paths`.
+///
+/// One confirmation, before anything is written, and the list shown before it
+/// is the list of what will actually happen -- every repository is checked
+/// first, so a repository whose identity is wrong is named as left alone rather
+/// than discovered halfway through.
+fn install_all(config: &Config, kova: &str, journal: &Path) -> Result<ExitCode, String> {
+    let found = kova::local::scan(
+        &kova::local::roots_for(config),
+        &kova::local::Limits::default(),
+        &kova::local::GitRemotes,
+    );
+    if found.is_empty() {
+        return Err(kova::cli_i18n::t(
+            "no repositories under the accounts' `paths`, so there is nothing to guard",
+            "账号 `paths` 下没有仓库，没有可安装 guard 的对象",
+        )
+        .to_string());
+    }
+
+    let mut ready: Vec<(&std::path::Path, &str)> = Vec::new();
+    let mut refused = 0;
+    for repo in &found {
+        match preflight(config, &repo.path)? {
+            Preflight::Ready { account } => ready.push((&repo.path, account)),
+            Preflight::Unclaimed(reason) => eprintln!(
+                "kova: {}",
+                kova::cli_i18n::tf(
+                    "skipping {}: no account identifies it ({}), so the guard would judge nothing",
+                    "跳过 {}：没有账号能确定它（{}），钩子没有可判断的对象",
+                    &[&repo.path.display(), &reason],
                 )
-            };
-
-            match verdict {
-                kova::guard::Verdict::Ok => Ok(ExitCode::SUCCESS),
-                // A warning is worth saying and not worth blocking: the identity
-                // was inherited, not chosen by this repository.
-                kova::guard::Verdict::Warn(message) => {
-                    eprintln!("{message}");
-                    Ok(ExitCode::SUCCESS)
-                }
-                kova::guard::Verdict::Refuse(message) => {
-                    eprintln!("{message}");
-                    Ok(ExitCode::FAILURE)
-                }
+            ),
+            Preflight::Refused(message) => {
+                refused += 1;
+                eprintln!(
+                    "kova: {}",
+                    kova::cli_i18n::tf(
+                        "skipping {}: the guard would refuse every commit there right now, so \
+                         nothing is installed.\n{}",
+                        "跳过 {}：guard 现在会拦下那里的每一次提交，所以什么都没装。\n{}",
+                        &[&repo.path.display(), &message],
+                    )
+                );
             }
         }
     }
+
+    if ready.is_empty() {
+        return Err(kova::cli_i18n::tf(
+            "nothing was installed: none of the {} repositories found would accept the guard",
+            "什么都没装：找到的 {} 个仓库都不接受 guard",
+            &[&found.len()],
+        ));
+    }
+
+    println!(
+        "{}",
+        kova::cli_i18n::tf(
+            "the guard will be installed in these {} repositories:",
+            "将在这 {} 个仓库安装 guard：",
+            &[&ready.len()],
+        )
+    );
+    for (path, account) in &ready {
+        println!("  {:<48} {account}", path.display());
+    }
+    let question = kova::cli_i18n::tf(
+        "install the guard in these {}? [y/N] ",
+        "在这 {} 个仓库安装 guard？[y/N] ",
+        &[&ready.len()],
+    );
+    if !confirm(&question)? {
+        println!(
+            "{}",
+            kova::cli_i18n::t("nothing was written", "什么都没有写",)
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let mut installed = 0;
+    let mut failed = 0;
+    let total = ready.len();
+    for (path, account) in ready {
+        match kova::guard::install(path, kova, journal) {
+            Ok(done) => {
+                installed += 1;
+                report_installed(path, account, &done);
+            }
+            // One repository that cannot take the hook does not undo the ones
+            // that did, and the exit code says something was left unguarded.
+            Err(error) => {
+                failed += 1;
+                eprintln!("kova: {error}");
+            }
+        }
+    }
+
+    println!(
+        "{}",
+        kova::cli_i18n::tf(
+            "installed the guard in {} of {} repositories",
+            "已在 {} / {} 个仓库安装 guard",
+            &[&installed, &total],
+        )
+    );
+    if failed + refused > 0 {
+        eprintln!(
+            "kova: {}",
+            kova::cli_i18n::tf(
+                "{} repositories are not guarded; each one is named above",
+                "{} 个仓库没有装上 guard；原因见上文",
+                &[&(failed + refused)],
+            )
+        );
+    }
+
+    Ok(if failed + refused == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+/// `kova guard remove`.
+///
+/// Removing a guard that is not there is an answer rather than an error -- the
+/// undo of something that is not installed is "it is not installed" -- but it is
+/// said out loud, because a removal that prints nothing is indistinguishable
+/// from one that found nothing to do for the wrong reason.
+fn guard_remove() -> Result<ExitCode, String> {
+    let journal = config_dir()?;
+    let root = repository_root()?;
+    let before = kova::guard::status(&root);
+    let removed = kova::guard::remove(&root, &journal)?;
+
+    match (&before, removed.restored) {
+        (kova::guard::Guarded::Absent, false) => println!(
+            "{}",
+            kova::cli_i18n::tf(
+                "nothing was removed: there is no guard of kova's in {}",
+                "什么都没撤：{} 里没有 kova 的 guard",
+                &[&root.display()],
+            )
+        ),
+        (_, restored) => {
+            println!(
+                "{}",
+                kova::cli_i18n::tf(
+                    "removed the guard from {}",
+                    "已从 {} 撤掉 guard",
+                    &[&root.display()],
+                )
+            );
+            if restored {
+                println!(
+                    "{}",
+                    kova::cli_i18n::t(
+                        "the hook that was here before kova is back where it was, byte for byte",
+                        "kova 之前就有的钩子已原样放回",
+                    )
+                );
+            }
+        }
+    }
+
+    if let kova::guard::Guarded::Bypassed(configured) = &before {
+        println!(
+            "{}",
+            kova::cli_i18n::tf(
+                "it had been installed where git does not look: this repository runs hooks from {} \
+                 (core.hooksPath)",
+                "它原先装在 git 不看的位置：本仓库的钩子来自 {}（core.hooksPath）",
+                &[configured],
+            )
+        );
+    }
+
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `kova guard status`: which of the four states this repository is in.
+///
+/// All four are reported, `Bypassed` included: a hook that is installed where
+/// git does not look is the one state a person cannot see by looking at
+/// `.git/hooks`, and calling it "installed" would be a guard reported as
+/// working while it never runs (R8).
+///
+/// The exit code is 0 for every state, `Bypassed` included: this command
+/// answers a question, and each answer is an answer. The state that needs
+/// acting on is said in words rather than in an exit code a caller would have
+/// to map back to them.
+fn guard_status() -> Result<ExitCode, String> {
+    let root = repository_root()?;
+    match kova::guard::status(&root) {
+        kova::guard::Guarded::Ours => guard_installed(&root),
+        kova::guard::Guarded::OursChaining => {
+            guard_installed(&root);
+            println!(
+                "{}",
+                kova::cli_i18n::t(
+                    "it runs the hook that was here before kova first, which is still beside it as \
+                     <hook>.kova-original",
+                    "它会先运行 kova 之前就有的那个钩子，后者仍以 <hook>.kova-original 放在旁边",
+                )
+            );
+        }
+        kova::guard::Guarded::Absent => println!(
+            "{}",
+            kova::cli_i18n::tf(
+                "the guard is not installed in {}",
+                "{} 没有安装 guard",
+                &[&root.display()],
+            )
+        ),
+        kova::guard::Guarded::Bypassed(configured) => {
+            println!(
+                "{}",
+                kova::cli_i18n::tf(
+                    "the guard is in {}, but git runs this repository's hooks from {} \
+                     (core.hooksPath), so it never runs",
+                    "guard 在 {} 里，但本仓库的钩子来自 {}（core.hooksPath），因此它永远不会运行",
+                    &[&root.display(), &configured],
+                )
+            );
+            println!(
+                "{}",
+                kova::cli_i18n::t(
+                    "unset core.hooksPath and re-run `kova guard install` to put it where git looks, \
+                     or move the check into that directory yourself; `kova guard remove` takes this \
+                     one out",
+                    "取消 core.hooksPath 再跑一次 `kova guard install`，把它放到 git 读取的位置；\
+                     或者自己把这项检查搬进那个目录；`kova guard remove` 可以撤掉现在这个",
+                )
+            );
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The half of `status` that two of the four states share.
+fn guard_installed(root: &Path) {
+    println!(
+        "{}",
+        kova::cli_i18n::tf(
+            "the guard is installed in {}: pre-commit and pre-push",
+            "{} 已安装 guard：pre-commit 与 pre-push",
+            &[&root.display()],
+        )
+    );
+}
+
+/// What a read-only check of one repository says about installing the guard
+/// there.
+enum Preflight<'a> {
+    /// The identity (and ssh key) are this account's: install.
+    Ready {
+        /// The account the repository resolves to, for the report.
+        account: &'a str,
+    },
+    /// No account claims the repository, so the hook would judge nothing.
+    Unclaimed(String),
+    /// The identity is another account's: a hook would refuse every commit.
+    Refused(String),
+}
+
+/// The account owning `repo`, and whether the guard could safely go in.
+///
+/// The same facts `check` reads, asked before anything is written: the
+/// verdict's own message is the one printed, so the refusal a person sees when
+/// installing is the one the hook would have printed on every commit.
+fn preflight<'a>(config: &'a Config, repo: &Path) -> Result<Preflight<'a>, String> {
+    let resolved = resolve_repo(config, repo).map_err(|error| error.to_string())?;
+    if !resolved.reason.identifies_an_account() {
+        return Ok(Preflight::Unclaimed(reason_text(resolved.reason)));
+    }
+
+    let account = resolved.account;
+    let path = repo.display().to_string();
+    let verdicts = [
+        kova::guard::verdict(
+            account,
+            &kova::guard::Identity {
+                name: kova::git::effective(repo, "user.name"),
+                email: kova::git::effective(repo, "user.email"),
+                pinned: kova::git::identity_pinned(repo),
+            },
+            &config.accounts,
+            &config.defaults,
+            &path,
+        ),
+        kova::guard::ssh_verdict(
+            account,
+            kova::git::effective(repo, "core.sshCommand").as_deref(),
+            &path,
+        ),
+    ];
+    for verdict in verdicts {
+        if let kova::guard::Verdict::Refuse(message) = verdict {
+            return Ok(Preflight::Refused(message));
+        }
+    }
+    Ok(Preflight::Ready {
+        account: &account.name,
+    })
+}
+
+/// [`Reason::describe`] in the current language. The reasons that reach the
+/// guard are the two that identify no account, but every variant is spelled
+/// out: a new one must not fall through to a blank line (R8).
+fn reason_text(reason: Reason) -> String {
+    let (english, chinese) = match reason {
+        Reason::UrlMatch => ("matched a remote URL", "匹配到 remote URL"),
+        Reason::OriginUrl => ("matched the origin remote", "匹配到 origin"),
+        Reason::PathFallback => ("matched a directory prefix", "匹配到目录前缀"),
+        Reason::Unmatched => ("no account claims this remote", "没有账号认领这个 remote"),
+        Reason::Default => ("the declared default account", "声明的默认账号"),
+    };
+    kova::cli_i18n::t(english, chinese).to_string()
+}
+
+/// What was installed, said in full: which repository, which account, whether
+/// an earlier hook is now chained, and how to undo it.
+fn report_installed(root: &Path, account: &str, installed: &kova::guard::Installed) {
+    println!(
+        "{}",
+        kova::cli_i18n::tf(
+            "installed the guard in {} (pre-commit and pre-push) for the {} account",
+            "已在 {} 安装 guard（pre-commit 与 pre-push），对应 {} 账号",
+            &[&root.display(), &account],
+        )
+    );
+    if installed.chained {
+        println!(
+            "{}",
+            kova::cli_i18n::t(
+                "the hook that was already here runs first, and is still beside it as \
+                 <hook>.kova-original",
+                "之前就有的钩子会先运行，它仍以 <hook>.kova-original 放在旁边",
+            )
+        );
+    }
+    println!(
+        "{}",
+        kova::cli_i18n::t(
+            "`kova guard remove` takes it out; a single commit can bypass it with --no-verify",
+            "`kova guard remove` 可以撤掉它；单次提交可以用 --no-verify 绕过",
+        )
+    );
+}
+
+/// The repository the working directory is in, as git reports it.
+///
+/// git's own answer, asked rather than derived: a subdirectory then names the
+/// repository it belongs to, a linked worktree names the main repository, and
+/// "not a git repository" is git's sentence rather than kova's paraphrase of it.
+fn repository_root() -> Result<PathBuf, String> {
+    let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+    let output = std::process::Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(&cwd)
+        .output()
+        .map_err(|error| kova::cli_i18n::tf("cannot run git: {}", "无法运行 git：{}", &[&error]))?;
+    if !output.status.success() {
+        let said = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if said.is_empty() {
+            kova::cli_i18n::tf(
+                "cannot use the guard here: git named no repository",
+                "无法在这里使用 guard：git 没有给出仓库",
+                &[],
+            )
+        } else {
+            kova::cli_i18n::tf(
+                "cannot use the guard here: {}",
+                "无法在这里使用 guard：{}",
+                &[&said],
+            )
+        });
+    }
+    let root = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if root.is_empty() {
+        return Err(kova::cli_i18n::t(
+            "cannot use the guard here: git named no repository",
+            "无法在这里使用 guard：git 没有给出仓库",
+        )
+        .to_string());
+    }
+    Ok(PathBuf::from(root))
 }
 
 fn doctor_report() -> Result<ExitCode, String> {
@@ -1173,6 +1714,7 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
             );
             println!();
             println!("nothing was written; re-run with --write to apply");
+            guard_hint();
             return Ok(ExitCode::SUCCESS);
         }
 
@@ -1274,6 +1816,7 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
     if !write {
         println!();
         println!("nothing was written; re-run with --write to apply");
+        guard_hint();
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -1286,6 +1829,24 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
 /// skipped one.
 fn step(state: &str, detail: String) {
     println!("{state:<13} {detail}");
+}
+
+/// The one line `init`'s dry run ends with, pointing at the guard.
+///
+/// A suggestion, never an install: a hook is written per repository, and `init`
+/// runs on a machine rather than in one. Installing one from here would be
+/// writing into a repository the person has not chosen.
+fn guard_hint() {
+    println!();
+    println!(
+        "{}",
+        kova::cli_i18n::t(
+            "and in a repository: `kova guard install` puts this identity check into its git \
+             hooks, so a commit made as the wrong account is refused instead of pushed",
+            "另外，在仓库里：`kova guard install` 会把这项身份检查装进它的 git 钩子，\
+             以错误账号提交时会被拦下，而不是推上去",
+        )
+    );
 }
 
 /// Handle one of the two files kova does not own.

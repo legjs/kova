@@ -719,3 +719,55 @@ fn the_guard_check_help_is_chinese_too() {
         "the guard subcommand's long about must be Chinese: {stdout}"
     );
 }
+
+#[test]
+fn the_guard_lifecycle_help_is_chinese_too() {
+    // The other three guard subcommands and their flag: `check` is covered
+    // above, and every one of them is a name a person reads before running it.
+    let help = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_kova"))
+            .args(args)
+            .env("KOVA_LANG", "zh-CN")
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+
+    let text = help(&["guard", "install", "--help"]);
+    assert!(
+        text.contains("在本仓库安装 guard 的 git 钩子"),
+        "the install subcommand's long about must be Chinese: {text}"
+    );
+    assert!(
+        text.contains("先列出清单并确认一次"),
+        "the --all flag's help must be Chinese: {text}"
+    );
+
+    let text = help(&["guard", "remove", "--help"]);
+    assert!(
+        text.contains("从本仓库撤掉 guard 的 git 钩子"),
+        "the remove subcommand's about must be Chinese: {text}"
+    );
+
+    let text = help(&["guard", "status", "--help"]);
+    assert!(
+        text.contains("说明本仓库是否装有 guard"),
+        "the status subcommand's about must be Chinese: {text}"
+    );
+}
+
+#[test]
+fn the_shim_install_help_is_still_the_shims_own() {
+    // `install` is a name `guard` and `shim` share; the guard's description
+    // must not have been written over the shim's.
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["shim", "install", "--help"])
+        .env("KOVA_LANG", "en")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Write a shim for each named CLI"),
+        "the shim's install help is its own: {stdout}"
+    );
+}
