@@ -7,7 +7,7 @@
 //! globally is exactly what this project refuses to do (R9).
 
 use kova::config::{Account, Config};
-use kova::guard::{verdict, verdict_with_defaults, Identity, Verdict};
+use kova::guard::{ssh_verdict, verdict, verdict_with_defaults, Identity, Verdict};
 
 const ACCOUNTS: &str = r#"
     [defaults]
@@ -51,6 +51,29 @@ const NAMED: &str = r#"
     match = ["github.com/example-corp/**"]
 "#;
 
+/// The same shape, but both accounts declare an ssh key: the fourth item on
+/// the spec's guard checklist is that `core.sshCommand` points at it.
+const SSH: &str = r#"
+    [defaults]
+    account = "Personal"
+
+    [[accounts]]
+    name = "Personal"
+    provider = "github"
+    login = "me"
+    email = "me@personal.dev"
+    sshKey = "~/.ssh/id_ed25519_personal"
+    match = ["github.com/me/**"]
+
+    [[accounts]]
+    name = "Work"
+    provider = "github"
+    login = "me-work"
+    email = "me@example-corp.com"
+    sshKey = "~/.ssh/id_ed25519_work"
+    match = ["github.com/example-corp/**"]
+"#;
+
 fn account(name: &str) -> Account {
     Config::parse(ACCOUNTS)
         .unwrap()
@@ -65,6 +88,10 @@ fn named(name: &str) -> Account {
         .account(name)
         .cloned()
         .unwrap()
+}
+
+fn ssh(name: &str) -> Account {
+    Config::parse(SSH).unwrap().account(name).cloned().unwrap()
 }
 
 #[test]
@@ -123,6 +150,133 @@ fn an_identity_inherited_from_the_global_config_is_a_warning() {
         "/repo",
     );
     assert!(matches!(verdict, Verdict::Warn(_)), "got {verdict:?}");
+}
+
+// ---------------------------------------------------------------------------
+// The ssh half of the checklist: an account that declares a key expects
+// `core.sshCommand` to point at it, because that is what makes the push
+// authenticate as this account rather than as whoever ssh picks.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_account_without_an_ssh_key_makes_no_claim_about_ssh() {
+    // `Work` in ACCOUNTS declares no `sshKey`, so whatever the repository pins
+    // is none of the guard's business.
+    assert!(matches!(
+        ssh_verdict(&account("Work"), Some("ssh -i /tmp/anything"), "/repo"),
+        Verdict::Ok
+    ));
+    assert!(matches!(
+        ssh_verdict(&account("Work"), None, "/repo"),
+        Verdict::Ok
+    ));
+
+    // An empty `sshKey = ""` is not a claim either.
+    let mut blank = account("Work");
+    blank.ssh_key = Some(String::new());
+    assert!(matches!(ssh_verdict(&blank, None, "/repo"), Verdict::Ok));
+}
+
+#[test]
+fn a_repository_that_pins_no_ssh_key_is_a_warning() {
+    for unpinned in [None, Some(""), Some("   ")] {
+        let verdict = ssh_verdict(&ssh("Work"), unpinned, "/repo");
+        match verdict {
+            Verdict::Warn(message) => {
+                assert!(
+                    message.contains("~/.ssh/id_ed25519_work"),
+                    "the key the account declares is missing from: {message}"
+                );
+                assert!(
+                    message.contains("git -C /repo config core.sshCommand"),
+                    "{message}"
+                );
+                assert!(!message.contains("--global"), "{message}");
+            }
+            other => panic!("expected a warning, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn the_accounts_own_ssh_key_passes() {
+    for command in [
+        "ssh -i ~/.ssh/id_ed25519_work",
+        "ssh -i ~/.ssh/id_ed25519_work -o IdentitiesOnly=yes",
+        "ssh -o StrictHostKeyChecking=yes -i ~/.ssh/id_ed25519_work",
+    ] {
+        assert!(
+            matches!(
+                ssh_verdict(&ssh("Work"), Some(command), "/repo"),
+                Verdict::Ok
+            ),
+            "{command} should pass"
+        );
+    }
+}
+
+#[test]
+fn another_accounts_ssh_key_is_refused_with_the_fix() {
+    let verdict = ssh_verdict(
+        &ssh("Work"),
+        Some("ssh -i ~/.ssh/id_ed25519_personal"),
+        "/repo",
+    );
+
+    match verdict {
+        Verdict::Refuse(message) => {
+            // The key that would be used, and the one that should be.
+            assert!(message.contains("~/.ssh/id_ed25519_personal"), "{message}");
+            assert!(message.contains("~/.ssh/id_ed25519_work"), "{message}");
+            assert!(
+                message.contains("git -C /repo config core.sshCommand"),
+                "{message}"
+            );
+            // Per repository, never a global switch (R9).
+            assert!(!message.contains("--global"), "{message}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_key_path_that_merely_prefixes_another_is_not_a_match() {
+    // `~/.ssh/id_ed25519` is a prefix of `~/.ssh/id_ed25519_work`. Accepting
+    // that as "the same key" is the wrong-but-silent failure this rule exists
+    // to prevent.
+    let mut account = ssh("Work");
+    account.ssh_key = Some("~/.ssh/id_ed25519".into());
+
+    assert!(matches!(
+        ssh_verdict(&account, Some("ssh -i ~/.ssh/id_ed25519_work"), "/repo"),
+        Verdict::Refuse(_)
+    ));
+    assert!(matches!(
+        ssh_verdict(&account, Some("ssh -i ~/.ssh/id_ed25519"), "/repo"),
+        Verdict::Ok
+    ));
+}
+
+#[test]
+fn an_ssh_command_without_a_visible_key_still_names_the_right_one() {
+    // A wrapper or a `ProxyCommand` gives us no key to point at, so the message
+    // cannot name what was found -- but it must still say what to set.
+    let verdict = ssh_verdict(
+        &ssh("Work"),
+        Some("ssh -o ProxyCommand=none -F /dev/null"),
+        "/repo",
+    );
+
+    match verdict {
+        Verdict::Refuse(message) => {
+            assert!(message.contains("~/.ssh/id_ed25519_work"), "{message}");
+            assert!(
+                message.contains("git -C /repo config core.sshCommand"),
+                "{message}"
+            );
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
 }
 
 #[test]
