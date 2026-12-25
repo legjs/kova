@@ -121,6 +121,10 @@ const SUBCOMMAND_ABOUT: &[(&str, &str)] = &[
         "说明这个仓库解析到哪个账号，以及为什么",
     ),
     (
+        "Check this repository's identity from a git hook",
+        "在 git 钩子里检查本仓库的身份",
+    ),
+    (
         "List the accounts in accounts.toml -- the names `--account` takes",
         "列出 accounts.toml 中的账号 —— 即 `--account` 接受的名字",
     ),
@@ -655,6 +659,16 @@ enum Command {
         quiet: bool,
     },
 
+    /// Check this repository's identity from a git hook.
+    ///
+    /// `check` is what the hooks `kova guard install` writes call: the answer is
+    /// the exit code, and the message goes to stderr so it can never end up in a
+    /// commit message.
+    Guard {
+        #[command(subcommand)]
+        action: GuardAction,
+    },
+
     /// List the accounts in accounts.toml -- the names `--account` takes.
     Accounts {
         /// Print only the names, one per line.
@@ -748,6 +762,19 @@ enum ConfigAction {
 }
 
 #[derive(Subcommand)]
+enum GuardAction {
+    /// Run the check a hook would run.
+    ///
+    /// Exits 0 when the identity belongs to this repository's account, and 1
+    /// when it belongs to another one. A warning is printed and does not block.
+    Check {
+        /// Which hook is asking: `pre-commit` or `pre-push`.
+        #[arg(value_parser = ["pre-commit", "pre-push"])]
+        hook: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum McpAction {
     /// Rewrite `.mcp.json` so provider servers launch through `exec`.
     ///
@@ -815,6 +842,13 @@ fn main() -> ExitCode {
             }
         }
         Command::Whoami { quiet } => match whoami(quiet) {
+            Ok(code) => code,
+            Err(message) => {
+                eprintln!("kova: {message}");
+                ExitCode::FAILURE
+            }
+        },
+        Command::Guard { action } => match guard(action) {
             Ok(code) => code,
             Err(message) => {
                 eprintln!("kova: {message}");
@@ -920,6 +954,63 @@ fn main() -> ExitCode {
                 Err(message) => {
                     eprintln!("kova: {message}");
                     ExitCode::FAILURE
+                }
+            }
+        }
+    }
+}
+
+/// `kova guard check <hook>`: the question a hook asks, answered by exit code.
+///
+/// Every rule is the library's ([`kova::guard::verdict`] and
+/// [`kova::guard::ssh_verdict`]); this reads the facts they need -- the account
+/// that owns the repository, the identity git would use, and the
+/// `core.sshCommand` a push would go out with.
+///
+/// A repository no account claims is not judged: the account would be the
+/// declared default, chosen by luck, and refusing commits on that basis is the
+/// friction that teaches people `--no-verify`. Being unmatched is a fact about
+/// the config, and `kova doctor` is where it is reported.
+fn guard(action: GuardAction) -> Result<ExitCode, String> {
+    match action {
+        GuardAction::Check { hook } => {
+            let config = Config::load(&config_path()?).map_err(|error| error.to_string())?;
+            let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+            let resolved = resolve_repo(&config, &cwd).map_err(|error| error.to_string())?;
+            if !resolved.reason.identifies_an_account() {
+                return Ok(ExitCode::SUCCESS);
+            }
+
+            let account = resolved.account;
+            let repo = cwd.display().to_string();
+            let verdict = if hook == "pre-push" {
+                let ssh_command = kova::git::effective(&cwd, "core.sshCommand");
+                kova::guard::ssh_verdict(account, ssh_command.as_deref(), &repo)
+            } else {
+                kova::guard::verdict(
+                    account,
+                    &kova::guard::Identity {
+                        name: kova::git::effective(&cwd, "user.name"),
+                        email: kova::git::effective(&cwd, "user.email"),
+                        pinned: kova::git::identity_pinned(&cwd),
+                    },
+                    &config.accounts,
+                    &config.defaults,
+                    &repo,
+                )
+            };
+
+            match verdict {
+                kova::guard::Verdict::Ok => Ok(ExitCode::SUCCESS),
+                // A warning is worth saying and not worth blocking: the identity
+                // was inherited, not chosen by this repository.
+                kova::guard::Verdict::Warn(message) => {
+                    eprintln!("{message}");
+                    Ok(ExitCode::SUCCESS)
+                }
+                kova::guard::Verdict::Refuse(message) => {
+                    eprintln!("{message}");
+                    Ok(ExitCode::FAILURE)
                 }
             }
         }

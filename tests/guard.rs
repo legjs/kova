@@ -480,3 +480,318 @@ fn an_account_that_declares_no_name_anywhere_does_not_judge_the_name() {
     );
     assert!(matches!(verdict, Verdict::Ok), "got {verdict:?}");
 }
+
+// ---------------------------------------------------------------------------
+// The hook in the repository: a chained `pre-commit` that runs whatever was
+// already there and then asks kova. These tests shell out to real git.
+// ---------------------------------------------------------------------------
+
+use kova::guard::{install, remove, status, Guarded, MARKER};
+use kova::installed::{Journal, Kind};
+
+/// Run a program in `dir` and fail loudly when it does not succeed.
+fn run(dir: &std::path::Path, command: &[&str]) {
+    let output = std::process::Command::new(command[0])
+        .args(&command[1..])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{command:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A fresh repository, plus a journal directory of its own.
+///
+/// Two directories on purpose: the journal is the caller's and is never derived
+/// from the repository, so a test that handed the repository over as well would
+/// not notice if the implementation started deriving it.
+fn guarded() -> (tempfile::TempDir, tempfile::TempDir) {
+    let repo = tempfile::tempdir().unwrap();
+    run(repo.path(), &["git", "init", "-q"]);
+    (repo, tempfile::tempdir().unwrap())
+}
+
+/// Where git looks for the hook `name` of `repo`.
+fn hook(repo: &std::path::Path, name: &str) -> std::path::PathBuf {
+    repo.join(".git").join("hooks").join(name)
+}
+
+/// The husky-shaped hook the chaining tests start from.
+const ORIGINAL: &str = "#!/bin/sh\necho husky\n";
+
+/// Put a hook kova did not write where git will find it.
+fn foreign_hook(repo: &std::path::Path) -> std::path::PathBuf {
+    let hook = hook(repo, "pre-commit");
+    std::fs::write(&hook, ORIGINAL).unwrap();
+    hook
+}
+
+#[test]
+fn installing_chains_an_existing_hook_instead_of_eating_it() {
+    // Review Focus 2: husky, lefthook and git-lfs all write this file, and a
+    // guard that replaced it would silently stop running someone's tests.
+    let (repo, journal) = guarded();
+    let hook = foreign_hook(repo.path());
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let installed = install(repo.path(), "/usr/local/bin/kova", journal.path()).unwrap();
+
+    assert!(installed.chained);
+    let script = std::fs::read_to_string(&hook).unwrap();
+    assert!(script.starts_with("#!/bin/sh"), "{script}");
+    assert!(script.contains("kova guard"), "{script}");
+    assert!(script.contains("pre-commit.kova-original"), "{script}");
+    assert_eq!(
+        std::fs::read_to_string(hook.with_file_name("pre-commit.kova-original")).unwrap(),
+        ORIGINAL
+    );
+}
+
+#[test]
+fn removing_a_chained_hook_puts_the_original_back_byte_for_byte() {
+    // The undo has to be exact: a "restored" hook that differs by a newline is
+    // a hook that behaves differently.
+    let (repo, journal) = guarded();
+    let hook = foreign_hook(repo.path());
+
+    install(repo.path(), "/usr/local/bin/kova", journal.path()).unwrap();
+    remove(repo.path(), journal.path()).unwrap();
+
+    assert_eq!(std::fs::read_to_string(&hook).unwrap(), ORIGINAL);
+    assert!(!hook.with_file_name("pre-commit.kova-original").exists());
+}
+
+#[test]
+fn the_hook_exits_non_zero_and_names_the_fix_when_the_identity_is_wrong() {
+    let (repo, journal) = guarded();
+    run(
+        repo.path(),
+        &[
+            "git",
+            "remote",
+            "add",
+            "origin",
+            "git@github.com:example-corp/app.git",
+        ],
+    );
+    run(
+        repo.path(),
+        &["git", "config", "user.email", "me@personal.dev"],
+    );
+    install(repo.path(), env!("CARGO_BIN_EXE_kova"), journal.path()).unwrap();
+
+    // The guard's check reads accounts through KOVA_CONFIG, like every other command.
+    let accounts = repo.path().join("accounts.toml");
+    std::fs::write(&accounts, ACCOUNTS).unwrap();
+
+    let output = std::process::Command::new(hook(repo.path(), "pre-commit"))
+        .current_dir(repo.path())
+        .env("KOVA_CONFIG", &accounts)
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("me@example-corp.com"), "{stderr}");
+}
+
+#[test]
+fn installing_records_one_hook_row_per_hook_written() {
+    // Nothing else forgets a hook row: uninstall refuses to touch Kind::Hook
+    // and points at `kova guard remove`, so the bookkeeping is this pair's.
+    let (repo, dir) = guarded();
+
+    install(repo.path(), "/usr/local/bin/kova", dir.path()).unwrap();
+
+    let journal = Journal::load(dir.path());
+    assert!(!journal.damaged());
+    let rows: Vec<_> = journal
+        .entries()
+        .iter()
+        .filter(|entry| entry.kind == Kind::Hook)
+        .collect();
+    let mut paths: Vec<std::path::PathBuf> = rows.iter().map(|row| row.path.clone()).collect();
+    paths.sort();
+    // Canonical, because the hooks directory is what git itself names -- a
+    // temporary directory on macOS lives under a symlinked `/var`.
+    let expected: Vec<std::path::PathBuf> = ["pre-commit", "pre-push"]
+        .iter()
+        .map(|name| std::fs::canonicalize(hook(repo.path(), name)).unwrap())
+        .collect();
+    assert_eq!(paths, expected, "{rows:?}");
+    for row in &rows {
+        assert_eq!(row.marker.as_deref(), Some(MARKER), "{row:?}");
+        assert!(
+            !row.at.is_empty(),
+            "a row with no date cannot be told fresh: {row:?}"
+        );
+        // A hook is kova's own artefact and the chained original lives beside
+        // it, so there is nothing to copy.
+        assert_eq!(row.backup, None, "{row:?}");
+    }
+
+    remove(repo.path(), dir.path()).unwrap();
+    assert!(
+        Journal::load(dir.path())
+            .entries()
+            .iter()
+            .all(|entry| entry.kind != Kind::Hook),
+        "a removed hook left a row pointing at a file that is gone"
+    );
+}
+
+#[test]
+fn status_tells_absent_ours_and_ours_chaining_apart() {
+    // Read from the file, not from the journal: the journal moves with
+    // KOVA_CONFIG, the hook stays in the repository.
+    let (repo, journal) = guarded();
+    assert_eq!(status(repo.path()), Guarded::Absent);
+
+    // Someone else's hook is not kova's, so there is no guard here.
+    foreign_hook(repo.path());
+    assert_eq!(status(repo.path()), Guarded::Absent);
+
+    install(repo.path(), "/usr/local/bin/kova", journal.path()).unwrap();
+    assert_eq!(status(repo.path()), Guarded::OursChaining);
+
+    // A second install over kova's own hook is an update, not a second chain.
+    let again = install(repo.path(), "/usr/local/bin/kova", journal.path()).unwrap();
+    assert!(again.chained);
+    assert_eq!(status(repo.path()), Guarded::OursChaining);
+
+    remove(repo.path(), journal.path()).unwrap();
+    assert_eq!(status(repo.path()), Guarded::Absent);
+
+    // And a repository with no hook of its own gets a plain kova hook.
+    let (plain, journal) = guarded();
+    let installed = install(plain.path(), "/usr/local/bin/kova", journal.path()).unwrap();
+    assert!(!installed.chained);
+    assert_eq!(status(plain.path()), Guarded::Ours);
+}
+
+#[test]
+fn remove_leaves_a_hook_that_is_not_kova_s_alone() {
+    // Deleting someone else's hook is the "touched something I did not expect"
+    // failure; `guard remove` reports that there is nothing of kova's instead.
+    let (repo, journal) = guarded();
+    let hook = foreign_hook(repo.path());
+
+    let removed = remove(repo.path(), journal.path()).unwrap();
+
+    assert!(!removed.restored);
+    assert_eq!(std::fs::read_to_string(&hook).unwrap(), ORIGINAL);
+}
+
+#[test]
+fn an_original_kova_did_not_move_there_is_reported_rather_than_overwritten() {
+    // `pre-commit.kova-original` next to a hook kova did not write is a state
+    // kova never creates; overwriting it would destroy a file it cannot put
+    // back.
+    let (repo, journal) = guarded();
+    let hook = foreign_hook(repo.path());
+    let stranded = hook.with_file_name("pre-commit.kova-original");
+    std::fs::write(&stranded, "someone else's copy\n").unwrap();
+
+    let error = install(repo.path(), "/usr/local/bin/kova", journal.path()).unwrap_err();
+
+    assert!(error.contains("pre-commit.kova-original"), "{error}");
+    assert_eq!(std::fs::read_to_string(&hook).unwrap(), ORIGINAL);
+    assert_eq!(
+        std::fs::read_to_string(&stranded).unwrap(),
+        "someone else's copy\n"
+    );
+}
+
+#[test]
+fn a_custom_hooks_path_is_reported_rather_than_silently_bypassed() {
+    // With `core.hooksPath` set, a hook in `.git/hooks` never runs. Reporting
+    // success there would be a guard that is not guarding anything (R8).
+    let (repo, journal) = guarded();
+    run(repo.path(), &["git", "config", "core.hooksPath", ".husky"]);
+
+    let error = install(repo.path(), "/usr/local/bin/kova", journal.path()).unwrap_err();
+
+    assert!(error.contains(".husky"), "{error}");
+    assert!(!hook(repo.path(), "pre-commit").exists());
+}
+
+#[test]
+fn installing_from_a_subdirectory_finds_the_repository_s_hooks() {
+    let (repo, journal) = guarded();
+    let nested = repo.path().join("src/deep");
+    std::fs::create_dir_all(&nested).unwrap();
+
+    install(&nested, "/usr/local/bin/kova", journal.path()).unwrap();
+
+    assert!(hook(repo.path(), "pre-commit").exists());
+}
+
+#[test]
+fn the_hook_still_runs_when_the_binary_sits_under_a_path_with_a_space() {
+    // The path is baked into the script, so an unquoted one would run the
+    // wrong thing and fail on every commit.
+    let (repo, journal) = guarded();
+    let bin = tempfile::tempdir().unwrap();
+    let dir = bin.path().join("with space");
+    std::fs::create_dir_all(&dir).unwrap();
+    let kova = dir.join("kova");
+    std::fs::write(&kova, "#!/bin/sh\nexit 0\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&kova, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    install(repo.path(), kova.to_str().unwrap(), journal.path()).unwrap();
+
+    let output = std::process::Command::new(hook(repo.path(), "pre-commit"))
+        .current_dir(repo.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn the_hook_runs_the_chained_original_first() {
+    // The chain is the whole point, so run it: the original writes a file, and
+    // kova's check is a no-op script here, so the marker has to appear.
+    let (repo, journal) = guarded();
+    let hook = hook(repo.path(), "pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\necho chained > ran.txt\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let bin = tempfile::tempdir().unwrap();
+    let kova = bin.path().join("kova");
+    std::fs::write(&kova, "#!/bin/sh\nexit 0\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&kova, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    install(repo.path(), kova.to_str().unwrap(), journal.path()).unwrap();
+
+    let output = std::process::Command::new(&hook)
+        .current_dir(repo.path())
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("ran.txt")).unwrap(),
+        "chained\n"
+    );
+}
