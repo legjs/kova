@@ -904,7 +904,7 @@ fn ensure_gitconfig_include(
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
-    text.push_str(&snippet.text);
+    text.push_str(&snippet.contents);
     if let Some(parent) = gitconfig.parent() {
         let _ = std::fs::create_dir_all(parent);
     }

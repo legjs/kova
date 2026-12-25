@@ -11,18 +11,33 @@
 //! - **Presence is decided by a marker, not by an exact string.** Someone who
 //!   pasted the line by hand, or let an editor reindent it, must not end up
 //!   with two.
-//! - **Nothing is created.** A missing `~/.zshrc` is reported, not conjured --
-//!   writing one that a login shell may never read is exactly the kind of
-//!   quiet wrongness this project exists to avoid (R8).
+//! - **The dry run creates nothing.** A missing `~/.zshrc` is reported by
+//!   [`ensure`], not conjured -- writing one that a login shell may never read
+//!   is exactly the kind of quiet wrongness this project exists to avoid (R8).
+//!   [`write_with_journal`], which is what a real run uses, takes a missing
+//!   target as empty content: a first install into a file that is not there yet
+//!   is a real situation, and it records no backup of nothing.
 //! - **Appending never splices.** A file with no trailing newline gets one
 //!   first, so the last existing line survives.
+//! - **Every write is copied and recorded before the first byte changes.** The
+//!   copy goes to `~/.config/kova/backups/<timestamp>/` and the row to
+//!   `installed.toml`; a write kova cannot undo is a write it does not make.
+//!   [`Snippet::strip`] is the inverse, and it is what `uninstall` runs.
 
 use std::path::Path;
+
+use crate::cli_i18n::tf;
+use crate::installed::{self, Entry, Journal, Kind};
 
 /// A line to be added to a file kova does not own.
 pub struct Snippet {
     /// The exact text to append, newline-terminated.
-    pub text: String,
+    ///
+    /// It opens with a blank line on purpose: the block must not splice onto
+    /// the last line of whatever was already there. [`Snippet::strip`] takes
+    /// that separator back out with the block, so an init/uninstall round trip
+    /// returns the file to the bytes it had.
+    pub contents: String,
     /// Distinctive substrings, any one of which anywhere in the file means this
     /// is already wired.
     ///
@@ -52,7 +67,7 @@ impl Snippet {
             None => (absolute.clone(), vec![absolute]),
         };
         Snippet {
-            text: format!(
+            contents: format!(
                 "\n# Added by `kova init`. Identity and credential rules,\n\
                  # generated from ~/.config/kova/accounts.toml.\n\
                  [include]\n\tpath = {path}\n"
@@ -87,7 +102,7 @@ impl Snippet {
             None => (absolute.clone(), vec![absolute]),
         };
         Snippet {
-            text: format!(
+            contents: format!(
                 "\n# Added by `kova init`. Must stay ahead of the real gh/tea,\n\
                  # so keep it at the end of this file.\n\
                  export PATH=\"{path}:$PATH\"\n"
@@ -101,6 +116,71 @@ impl Snippet {
         self.markers
             .iter()
             .any(|marker| contents.contains(marker.as_str()))
+    }
+
+    /// The file with this block taken out, or `None` when it is not there.
+    ///
+    /// The block is *found* by marker, exactly as [`Snippet::is_present_in`]
+    /// finds it, but its *extent* comes from [`Snippet::contents`]: the marker
+    /// line plus the contiguous run of lines around it that are, ignoring
+    /// indentation, lines kova wrote. Deleting "to the next blank line" instead
+    /// would be one line too many here, and it is the wrong line -- an
+    /// `[include]` is very often followed straight by the user's own `[user]`
+    /// section with no blank line between them, and a strip that takes a line
+    /// it did not write is worse than one that reports it could not find its
+    /// block (R8, Review Focus 1).
+    ///
+    /// The blank line the block opens with goes with it: it is the separator
+    /// that kept the append from splicing, so taking the block out and leaving
+    /// it would add a blank line on every init/uninstall round trip.
+    ///
+    /// `None` means "this file does not have my block", which is a fact the
+    /// caller can report; it is never an empty string standing in for one.
+    pub fn strip(&self, contents: &str) -> Option<String> {
+        let lines: Vec<&str> = contents.split_inclusive('\n').collect();
+        let mine: Vec<&str> = self
+            .contents
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+
+        let marker_at = lines.iter().position(|line| {
+            self.markers
+                .iter()
+                .any(|marker| line.contains(marker.as_str()))
+        })?;
+
+        // The header kova writes sits above the marker line, so the block starts
+        // there; the body may have more than one line below it, so it ends at the
+        // first line that is not kova's.
+        let mut start = marker_at;
+        while start > 0 && mine.contains(&lines[start - 1].trim()) {
+            start -= 1;
+        }
+        let mut end = marker_at + 1;
+        while end < lines.len() && mine.contains(&lines[end].trim()) {
+            end += 1;
+        }
+
+        // Only when what was found is kova's own text: a hand-written spelling of
+        // the same wiring is not a block with a separator of kova's above it.
+        let is_ours = mine.contains(&lines[marker_at].trim());
+        if is_ours
+            && self.contents.starts_with('\n')
+            && start > 0
+            && lines[start - 1].trim().is_empty()
+        {
+            start -= 1;
+        }
+
+        Some(
+            lines[..start]
+                .iter()
+                .chain(lines[end..].iter())
+                .copied()
+                .collect(),
+        )
     }
 }
 
@@ -146,10 +226,148 @@ pub fn ensure(path: &Path, snippet: &Snippet, write: bool) -> std::io::Result<Ap
     if !updated.is_empty() && !updated.ends_with('\n') {
         updated.push('\n');
     }
-    updated.push_str(&snippet.text);
-    std::fs::write(path, updated)?;
+    updated.push_str(&snippet.contents);
+    // Through the same writer the journaled path uses: a `~/.zshrc` that is a
+    // symlink into a dotfiles repo must not become a regular file here, and a
+    // crash mid-write must not leave half a shell rc file. No backup and no row
+    // on this path -- that is `write_with_journal`, and it is what `init` calls.
+    installed::write_atomic(path, &updated).map_err(std::io::Error::other)?;
 
     Ok(Applied::Appended)
+}
+
+/// What [`write_with_journal`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wrote {
+    /// Whether the file's bytes changed.
+    pub changed: bool,
+    /// Whether a row was added to the journal.
+    ///
+    /// Always `false` when nothing changed: the marker was already in the file,
+    /// so there is nothing new to undo, and a second row for the same block
+    /// would be a second thing for `uninstall` to try to remove.
+    pub recorded: bool,
+}
+
+/// Append `contents` to `path` unless one of `markers` is already in it, filing
+/// the copy and the journal row that make the write undoable.
+///
+/// The order is the whole reason this is a function and not three lines at each
+/// call site:
+///
+/// 1. read the file, and stop if a marker is already there -- a re-run of
+///    `init` writes nothing and records nothing;
+/// 2. read the journal, and stop if it cannot be read -- a write that could not
+///    be recorded must not happen at all;
+/// 3. copy the file into `home/.config/kova/backups/<at>/`, **before** the first
+///    byte changes, so the copy is the file as it was;
+/// 4. write through [`installed::write_atomic`], which follows a dotfiles
+///    symlink and gives the file back the mode it already had;
+/// 5. record it in `home/.config/kova/installed.toml`.
+///
+/// A missing target is empty content, recorded with no backup. A copy of nothing
+/// is not an undo -- restoring it would write an empty file over one that never
+/// existed -- so a first install into a `~/.zshrc` that is not there yet records
+/// the path and nothing else.
+///
+/// `home` is a parameter because `init` is handed a home directory, and the
+/// journal has to land beside the store that home implies; nothing here reads
+/// the process environment.
+///
+/// Every failure is returned, and a failure after step 4 says so in as many
+/// words: the file has changed and there is no row pointing at the copy, which
+/// is a state the user has to be told about rather than left to discover (R8).
+pub fn write_with_journal(
+    home: &Path,
+    path: &Path,
+    kind: Kind,
+    contents: &str,
+    markers: &[String],
+    at: &str,
+) -> Result<Wrote, String> {
+    let dir = home.join(".config").join("kova");
+
+    let (existing, present) = match std::fs::read_to_string(path) {
+        Ok(existing) => (existing, true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (String::new(), false),
+        // Not UTF-8, or unreadable. Appending to bytes kova could not read would
+        // be appending to a guess about what is in them (Review Focus 4).
+        Err(error) => {
+            return Err(tf(
+                "cannot read {}: {}",
+                "无法读取 {}：{}",
+                &[&path.display(), &error],
+            ))
+        }
+    };
+
+    if markers
+        .iter()
+        .any(|marker| existing.contains(marker.as_str()))
+    {
+        return Ok(Wrote {
+            changed: false,
+            recorded: false,
+        });
+    }
+
+    // A journal that cannot be read is refused, not replaced: saving over it
+    // would throw away every earlier row, and leave this write looking like the
+    // only one kova ever made. Checked before the write, so the common case
+    // leaves the file untouched instead of editing it and then failing.
+    let mut journal = Journal::load(&dir);
+    if journal.damaged() {
+        return Err(tf(
+            "cannot record the write to {}: {} is not a readable journal; \
+             move it aside and re-run",
+            "无法记账，因此没有写入 {}：{} 不是可读的 journal；请把它移开再重跑",
+            &[&path.display(), &installed::journal_path(&dir).display()],
+        ));
+    }
+
+    // Before the write, never after: a file kova has already edited and cannot
+    // put back is the failure this ledger exists to prevent.
+    let backup = if present {
+        Some(installed::backup(&dir, path, at)?)
+    } else {
+        None
+    };
+
+    let mut updated = existing;
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    updated.push_str(contents);
+    installed::write_atomic(path, &updated)?;
+
+    // A marker that is actually in the bytes just written. `markers[0]` is often
+    // the absolute spelling while the block is written with the `~`/`$HOME` one,
+    // and a row naming a string no file contains is a row an uninstall searching
+    // for it finds nothing for.
+    let marker = markers
+        .iter()
+        .find(|marker| updated.contains(marker.as_str()))
+        .cloned();
+
+    journal.record(Entry {
+        kind,
+        path: path.to_path_buf(),
+        marker,
+        at: at.to_string(),
+        backup,
+    });
+    journal.save(&dir).map_err(|error| {
+        tf(
+            "wrote {} but could not record it: {}",
+            "已写入 {}，但记账失败：{}",
+            &[&path.display(), &error],
+        )
+    })?;
+
+    Ok(Wrote {
+        changed: true,
+        recorded: true,
+    })
 }
 
 /// What `ensure_owner_only` found, or would have done.

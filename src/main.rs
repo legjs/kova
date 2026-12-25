@@ -1060,7 +1060,13 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
             format!("{} ({})", gitconfig.display(), snippet.purpose),
         );
     } else {
-        report_snippet(&gitconfig, &snippet, write)?;
+        report_snippet(
+            &home_dir()?,
+            &gitconfig,
+            &snippet,
+            kova::installed::Kind::GitconfigInclude,
+            write,
+        )?;
     }
 
     // --- 5. the shims -------------------------------------------------------
@@ -1089,7 +1095,13 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
     // --- 6. the line that puts them ahead of the real ones ------------------
     if installed_any {
         let snippet = kova::init::Snippet::path_export(&shim_dir, &home_dir()?);
-        report_snippet(&shell_rc_path()?, &snippet, write)?;
+        report_snippet(
+            &home_dir()?,
+            &shell_rc_path()?,
+            &snippet,
+            kova::installed::Kind::ShellPath,
+            write,
+        )?;
     }
 
     if !write {
@@ -1110,19 +1122,31 @@ fn step(state: &str, detail: String) {
 }
 
 /// Handle one of the two files kova does not own.
-fn report_snippet(path: &Path, snippet: &kova::init::Snippet, write: bool) -> Result<(), String> {
+///
+/// The dry run and the real run ask the same question first: `ensure` decides
+/// "already there / would append / missing" without touching the file, so a
+/// `--write` run cannot decide one thing and then do another. Only the write
+/// path adds the two things a dry run must not have -- the copy of the file as
+/// it was, and the journal row that makes the edit undoable.
+///
+/// A missing rc file is still reported rather than conjured, even on `--write`:
+/// writing a `.zshrc` that a login shell may never read is the quiet wrongness
+/// `init` exists to avoid, and the lines to paste are printed instead.
+fn report_snippet(
+    home: &Path,
+    path: &Path,
+    snippet: &kova::init::Snippet,
+    kind: kova::installed::Kind,
+    write: bool,
+) -> Result<(), String> {
     use kova::init::Applied;
 
-    let applied = kova::init::ensure(path, snippet, write)
-        .map_err(|e| format!("cannot update {}: {e}", path.display()))?;
+    let applied = kova::init::ensure(path, snippet, false)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
 
     match applied {
         Applied::AlreadyPresent => step("ok", format!("{} ({})", path.display(), snippet.purpose)),
-        Applied::Appended => step(
-            "appended",
-            format!("{} ({})", path.display(), snippet.purpose),
-        ),
-        Applied::WouldAppend => step(
+        Applied::WouldAppend if !write => step(
             "would append",
             format!("{} ({})", path.display(), snippet.purpose),
         ),
@@ -1131,12 +1155,77 @@ fn report_snippet(path: &Path, snippet: &kova::init::Snippet, write: bool) -> Re
                 "missing",
                 format!("{} -- add this yourself:", path.display()),
             );
-            for line in snippet.text.lines().filter(|l| !l.trim().is_empty()) {
+            for line in snippet.contents.lines().filter(|l| !l.trim().is_empty()) {
                 println!("               {line}");
             }
         }
+        // `ensure` was asked not to write, so this is a real run with a block
+        // that is not in the file yet. (`Appended` cannot come back from a dry
+        // run, and is listed only because the enum says it can happen.)
+        Applied::WouldAppend | Applied::Appended => {
+            let wrote = kova::init::write_with_journal(
+                home,
+                path,
+                kind,
+                &snippet.contents,
+                &snippet.markers,
+                &now_rfc3339(),
+            )?;
+            // The file can gain the block between the read above and the write,
+            // so the report follows what was actually written, not what was
+            // decided: "appended" over a file kova did not change is a report
+            // of something that did not happen (R8).
+            let state = if wrote.changed { "appended" } else { "ok" };
+            step(state, format!("{} ({})", path.display(), snippet.purpose));
+        }
     }
     Ok(())
+}
+
+/// Now, as the fixed-width RFC 3339 UTC string the journal stores.
+///
+/// Hand-rolled for the one place that needs a timestamp: seconds since the
+/// epoch, then the days-to-civil-date conversion. A clock set before 1970 is
+/// clamped to the epoch rather than refused -- a backup dated 1970 is still a
+/// working undo, and refusing to write because a container has no clock would
+/// be a failure the user cannot act on.
+fn now_rfc3339() -> String {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0);
+    let (year, month, day) = civil_from_days((seconds / 86_400) as i64);
+    let second_of_day = seconds % 86_400;
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        second_of_day / 3_600,
+        (second_of_day % 3_600) / 60,
+        second_of_day % 60
+    )
+}
+
+/// Days since 1970-01-01 as a calendar date (Howard Hinnant's `civil_from_days`,
+/// valid for any day count, including negative ones).
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let shifted = days + 719_468;
+    let era = if shifted >= 0 {
+        shifted
+    } else {
+        shifted - 146_096
+    } / 146_097;
+    let day_of_era = (shifted - era * 146_097) as u64;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era as i64 + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = (day_of_year - (153 * shifted_month + 2) / 5 + 1) as u32;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    } as u32;
+    (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
 fn current_exe_path() -> Result<String, String> {
@@ -2293,4 +2382,45 @@ fn discover_config(roots: &[PathBuf], max_depth: usize) -> Result<ExitCode, Stri
     } else {
         ExitCode::SUCCESS
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The journal's `at` is also a path segment (`installed::stamp` files a
+    /// backup under it), so the shape has to be exactly one fixed-width RFC 3339
+    /// string: a variable-width one would file two different days under the same
+    /// name, and a `:` left in it is a directory Finder cannot show.
+    #[test]
+    fn the_timestamp_is_one_fixed_width_rfc_3339_string() {
+        let at = now_rfc3339();
+
+        assert_eq!(at.len(), 20, "{at}");
+        assert_eq!(&at[4..5], "-", "{at}");
+        assert_eq!(&at[7..8], "-", "{at}");
+        assert_eq!(&at[10..11], "T", "{at}");
+        assert_eq!(&at[13..14], ":", "{at}");
+        assert_eq!(&at[16..17], ":", "{at}");
+        assert!(at.ends_with('Z'), "{at}");
+        assert!(
+            at[..19]
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '-' || c == 'T' || c == ':'),
+            "{at}"
+        );
+        assert_ne!(
+            kova::installed::stamp(&at),
+            at,
+            "a stamp with no `:` to replace is a backup filed under the raw time"
+        );
+    }
+
+    #[test]
+    fn a_day_count_becomes_the_right_calendar_date() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(11_017), (2000, 3, 1));
+        assert_eq!(civil_from_days(19_782), (2024, 2, 29));
+        assert_eq!(civil_from_days(20_812), (2026, 12, 25));
+    }
 }

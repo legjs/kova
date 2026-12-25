@@ -20,18 +20,18 @@ fn includes() -> Snippet {
 fn the_gitconfig_snippet_is_an_include_naming_the_generated_file() {
     let snippet = includes();
 
-    assert!(snippet.text.contains("[include]"));
+    assert!(snippet.contents.contains("[include]"));
     assert!(
         snippet
-            .text
+            .contents
             .contains("path = ~/.config/kova/git/includes.gitconfig"),
         "git expands a leading ~ in include.path, so no username is needed; got: {}",
-        snippet.text
+        snippet.contents
     );
     assert!(
-        !snippet.text.contains("/home/someone"),
+        !snippet.contents.contains("/home/someone"),
         "got: {}",
-        snippet.text
+        snippet.contents
     );
 }
 
@@ -78,9 +78,11 @@ fn a_store_outside_home_is_included_by_its_full_path() {
     let snippet = Snippet::gitconfig_include(Path::new("/opt/kova/includes.gitconfig"), home());
 
     assert!(
-        snippet.text.contains("path = /opt/kova/includes.gitconfig"),
+        snippet
+            .contents
+            .contains("path = /opt/kova/includes.gitconfig"),
         "got: {}",
-        snippet.text
+        snippet.contents
     );
 }
 
@@ -94,18 +96,18 @@ fn the_path_snippet_prepends_the_shim_directory() {
 
     assert!(
         snippet
-            .text
+            .contents
             .contains("\"$HOME/.local/share/kova/shims:$PATH\""),
         "the shim dir must come first, or the real gh wins; got: {}",
-        snippet.text
+        snippet.contents
     );
     assert!(
         snippet
-            .text
+            .contents
             .lines()
             .any(|line| line.starts_with("export PATH=")),
         "the snippet must contain an export line of its own; got: {}",
-        snippet.text
+        snippet.contents
     );
 }
 
@@ -116,9 +118,9 @@ fn the_path_snippet_does_not_spell_out_the_home_directory() {
     let snippet = default_shims();
 
     assert!(
-        !snippet.text.contains("/home/someone"),
+        !snippet.contents.contains("/home/someone"),
         "got: {}",
-        snippet.text
+        snippet.contents
     );
 }
 
@@ -155,9 +157,9 @@ fn a_shim_directory_outside_home_is_written_as_is() {
     let snippet = Snippet::path_export(Path::new("/opt/shims"), home());
 
     assert!(
-        snippet.text.contains("\"/opt/shims:$PATH\""),
+        snippet.contents.contains("\"/opt/shims:$PATH\""),
         "got: {}",
-        snippet.text
+        snippet.contents
     );
     assert!(snippet.is_present_in("export PATH=\"/opt/shims:$PATH\"\n"));
 }
@@ -565,4 +567,290 @@ fn a_dry_run_does_not_tighten_anything() {
         "a dry run must not change permissions"
     );
     assert!(stdout(&out).contains("would fix"), "got:\n{}", stdout(&out));
+}
+
+// --- Undoing a block, and recording the write ------------------------------
+//
+// `strip` is what `uninstall` removes a block with, and `write_with_journal` is
+// the only writer `init` has for the two files kova does not own: a write that
+// is neither backed up nor in the journal is a write that cannot be undone.
+
+#[test]
+fn stripping_a_snippet_removes_exactly_that_block() {
+    let snippet = kova::init::Snippet::path_export(
+        std::path::Path::new("/home/x/.local/share/kova/shims"),
+        std::path::Path::new("/home/x"),
+    );
+    let before = format!("export FOO=1\n{}export BAR=2\n", snippet.contents);
+    let after = snippet.strip(&before).expect("the block should be found");
+
+    assert!(!after.contains("kova/shims"), "{after}");
+    assert!(
+        after.contains("export FOO=1") && after.contains("export BAR=2"),
+        "{after}"
+    );
+}
+
+#[test]
+fn stripping_a_missing_snippet_says_so_instead_of_guessing() {
+    let snippet = kova::init::Snippet::path_export(
+        std::path::Path::new("/home/x/.local/share/kova/shims"),
+        std::path::Path::new("/home/x"),
+    );
+    assert!(snippet.strip("export FOO=1\n").is_none());
+}
+
+#[test]
+fn an_init_write_records_both_files_in_the_journal() {
+    let home = tempfile::tempdir().unwrap();
+    let gitconfig = home.path().join(".gitconfig");
+    std::fs::write(&gitconfig, "# mine\n").unwrap();
+
+    let wrote = kova::init::write_with_journal(
+        home.path(),
+        &gitconfig,
+        kova::installed::Kind::GitconfigInclude,
+        "\n[include]\n\tpath = /x/includes.gitconfig\n",
+        &["path = /x/includes.gitconfig".to_string()],
+        "2026-12-25T10:00:00Z",
+    )
+    .expect("the write should succeed");
+
+    assert!(wrote.recorded, "an outside write must be journaled");
+    let journal = kova::installed::Journal::load(&home.path().join(".config/kova"));
+    assert_eq!(
+        journal.entries()[0].kind,
+        kova::installed::Kind::GitconfigInclude
+    );
+    assert!(std::fs::read_to_string(&gitconfig)
+        .unwrap()
+        .starts_with("# mine\n"));
+}
+
+/// The line kova writes next to a block it did not put there is not kova's to
+/// delete. An `[include]` is very often followed straight by the user's own
+/// `[user]` section, with no blank line in between (Review Focus 1).
+#[test]
+fn stripping_keeps_the_section_that_follows_immediately() {
+    let snippet = Snippet::gitconfig_include(
+        Path::new("/home/x/.config/kova/git/includes.gitconfig"),
+        Path::new("/home/x"),
+    );
+    let before = format!("# mine\n{}[user]\n\temail = a@b\n", snippet.contents);
+
+    let after = snippet.strip(&before).expect("the block should be found");
+
+    assert_eq!(after, "# mine\n[user]\n\temail = a@b\n");
+}
+
+/// Strip is what `uninstall` calls in a loop, so each call must take one block
+/// and leave the file readable.
+#[test]
+fn stripping_twice_takes_both_copies_and_then_nothing() {
+    let snippet = Snippet::gitconfig_include(
+        Path::new("/home/x/.config/kova/git/includes.gitconfig"),
+        Path::new("/home/x"),
+    );
+    let twice = format!("{}{}", snippet.contents, snippet.contents);
+
+    let once = snippet
+        .strip(&twice)
+        .expect("the first block should be found");
+    let gone = snippet
+        .strip(&once)
+        .expect("the second block should be found");
+
+    assert_eq!(gone, "");
+    assert!(snippet.strip(&gone).is_none());
+}
+
+/// A re-run of `init` is a no-op, and a no-op must not add a row: the journal
+/// describes what is on the machine now, and there is nothing new to undo.
+#[test]
+fn a_second_write_of_the_same_block_records_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let zshrc = home.path().join(".zshrc");
+    std::fs::write(&zshrc, "# existing content\n").unwrap();
+    let snippet = Snippet::path_export(
+        Path::new("/home/x/.local/share/kova/shims"),
+        Path::new("/home/x"),
+    );
+
+    let first = kova::init::write_with_journal(
+        home.path(),
+        &zshrc,
+        kova::installed::Kind::ShellPath,
+        &snippet.contents,
+        &snippet.markers,
+        "2026-12-25T10:00:00Z",
+    )
+    .unwrap();
+    let second = kova::init::write_with_journal(
+        home.path(),
+        &zshrc,
+        kova::installed::Kind::ShellPath,
+        &snippet.contents,
+        &snippet.markers,
+        "2026-12-25T10:01:00Z",
+    )
+    .unwrap();
+
+    assert!(first.changed && first.recorded);
+    assert!(!second.changed, "the block is already there");
+    assert!(!second.recorded, "a no-op has nothing to undo");
+    let journal = kova::installed::Journal::load(&home.path().join(".config/kova"));
+    assert_eq!(journal.entries().len(), 1, "{:?}", journal.entries());
+    assert_eq!(
+        std::fs::read_to_string(&zshrc)
+            .unwrap()
+            .matches("kova/shims")
+            .count(),
+        1
+    );
+}
+
+/// `~/.zshrc` often does not exist yet. That is not a reason to fail the write,
+/// and it is not a reason to file a backup of nothing either -- an empty copy is
+/// what `uninstall` would restore over a file that never existed.
+#[test]
+fn a_first_write_into_a_missing_file_records_no_backup() {
+    let home = tempfile::tempdir().unwrap();
+    let zshrc = home.path().join(".zshrc");
+
+    let wrote = kova::init::write_with_journal(
+        home.path(),
+        &zshrc,
+        kova::installed::Kind::ShellPath,
+        "\nexport PATH=\"/opt/shims:$PATH\"\n",
+        &["/opt/shims".to_string()],
+        "2026-12-25T10:00:00Z",
+    )
+    .expect("a missing rc file is written, not refused");
+
+    assert!(wrote.changed && wrote.recorded);
+    let journal = kova::installed::Journal::load(&home.path().join(".config/kova"));
+    assert_eq!(journal.entries()[0].backup, None);
+    assert!(std::fs::read_to_string(&zshrc)
+        .unwrap()
+        .contains("/opt/shims"));
+}
+
+/// R8: if the copy cannot be filed, the write does not happen. A file kova has
+/// already edited and cannot put back is exactly the failure this ledger exists
+/// to prevent.
+#[test]
+fn a_write_whose_backup_fails_changes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let gitconfig = home.path().join(".gitconfig");
+    std::fs::write(&gitconfig, "# mine\n").unwrap();
+    // A file where kova's directory should be: nothing can be filed there.
+    std::fs::write(home.path().join(".config"), "not a directory").unwrap();
+
+    let err = kova::init::write_with_journal(
+        home.path(),
+        &gitconfig,
+        kova::installed::Kind::GitconfigInclude,
+        "\n[include]\n\tpath = /x/includes.gitconfig\n",
+        &["path = /x/includes.gitconfig".to_string()],
+        "2026-12-25T10:00:00Z",
+    )
+    .expect_err("a backup that cannot be filed must fail the write");
+
+    assert!(err.contains(".config"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&gitconfig).unwrap(),
+        "# mine\n",
+        "the file must be untouched when the backup failed"
+    );
+}
+
+/// A damaged journal is refused rather than replaced: saving over it would
+/// throw away every earlier row, and leave the new write looking like the only
+/// one kova ever made. Refused *before* the file is touched, so nothing is
+/// edited that kova could not put back.
+#[test]
+fn a_damaged_journal_is_refused_rather_than_overwritten() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".config/kova");
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal = dir.join("installed.toml");
+    std::fs::write(&journal, "this is not a journal\n").unwrap();
+    let gitconfig = home.path().join(".gitconfig");
+    std::fs::write(&gitconfig, "# mine\n").unwrap();
+
+    let err = kova::init::write_with_journal(
+        home.path(),
+        &gitconfig,
+        kova::installed::Kind::GitconfigInclude,
+        "\n[include]\n\tpath = /x/includes.gitconfig\n",
+        &["path = /x/includes.gitconfig".to_string()],
+        "2026-12-25T10:00:00Z",
+    )
+    .expect_err("a damaged journal must not be silently replaced");
+
+    assert!(err.contains("installed.toml"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&journal).unwrap(),
+        "this is not a journal\n",
+        "the rows kova cannot read are still the only record of the earlier writes"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&gitconfig).unwrap(),
+        "# mine\n",
+        "a write that cannot be recorded must not happen"
+    );
+}
+
+/// The payoff of the journaled write, end to end: both of the files kova edits
+/// outside its own directory are recorded, with a copy of each as it was, so
+/// `uninstall` has something to undo with rather than a guess to make.
+#[test]
+fn an_init_write_puts_both_edits_in_the_journal() {
+    let home = fresh_home();
+    let path = std::env::var("PATH").unwrap_or_default();
+    // The first run scaffolds the config and stops on purpose; the fake tools
+    // make it a completed setup so the wiring steps actually run.
+    kova(home.path(), &["init", "--write"], &path);
+    let fakes = complete_setup(home.path());
+
+    let out = kova(home.path(), &["init", "--write"], &fakes.path());
+    let text = stdout(&out);
+
+    let dir = home.path().join(".config/kova");
+    let journal = kova::installed::Journal::load(&dir);
+    assert!(!journal.damaged(), "report was:\n{text}");
+    let kinds: Vec<kova::installed::Kind> = journal.entries().iter().map(|e| e.kind).collect();
+    assert!(
+        kinds.contains(&kova::installed::Kind::GitconfigInclude),
+        "the gitconfig edit must be journaled; got {kinds:?} in:\n{text}"
+    );
+    assert!(
+        kinds.contains(&kova::installed::Kind::ShellPath),
+        "the shell rc edit must be journaled; got {kinds:?} in:\n{text}"
+    );
+
+    let include = journal
+        .entries()
+        .iter()
+        .find(|entry| entry.kind == kova::installed::Kind::GitconfigInclude)
+        .unwrap();
+    let backup = include
+        .backup
+        .clone()
+        .expect("the gitconfig existed, so it was copied before it was edited");
+    assert_eq!(
+        std::fs::read_to_string(dir.join(&backup)).unwrap(),
+        "[user]\n\tname = Someone\n",
+        "the copy must be the file as it was before kova appended to it"
+    );
+    let marker = include
+        .marker
+        .clone()
+        .expect("a row without a marker cannot be undone");
+    assert!(
+        std::fs::read_to_string(home.path().join(".gitconfig"))
+            .unwrap()
+            .contains(&marker),
+        "the recorded marker must be a string that is really in the file; got {marker}"
+    );
 }
