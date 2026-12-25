@@ -17,7 +17,11 @@
 //! `sshKey` expects the repository's `core.sshCommand` to point at it. The
 //! caller reads `git config` for the identity anyway, so it has that value too.
 //!
-//! Both functions are called by `kova guard check` (the same facts, two
+//! [`push_verdict`] is the same question asked about a *push*, which has a
+//! target: the remote being pushed to decides whether the key is the wrong one,
+//! and only a push to that account's own remote is refused.
+//!
+//! All of them are called by `kova guard check` (the same facts, three
 //! questions).
 //!
 //! The other half of the module is the hook those decisions run in: [`script`]
@@ -132,12 +136,7 @@ pub fn verdict(
 /// surgery would produce a half-correct command, and a user told plainly what
 /// was replaced can put back what they still need.
 pub fn ssh_verdict(account: &Account, ssh_command: Option<&str>, repo: &str) -> Verdict {
-    let Some(key) = account
-        .ssh_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
-    else {
+    let Some(key) = account_key(account) else {
         return Verdict::Ok;
     };
 
@@ -167,32 +166,8 @@ pub fn ssh_verdict(account: &Account, ssh_command: Option<&str>, repo: &str) -> 
         ));
     }
 
-    // The authoritative parse first: a command that spells the key out is
-    // compared as a path, so `-i<key>` and `-i '<key>'` -- spellings a plain
-    // text match refuses -- read the same as `-i <key>`. A correct
-    // configuration must never be refused (R8).
-    if identity_file(command).is_some_and(|found| found == key) {
+    let Some(problem) = key_problem(account, key, command) else {
         return Verdict::Ok;
-    }
-    // The text match stays as the fallback for the spellings `identity_file`
-    // cannot parse (a key behind a wrapper, `IdentityFile` in an `-o` word it
-    // does not split).
-    if mentions(command, key) {
-        return Verdict::Ok;
-    }
-
-    let problem = match identity_file(command) {
-        Some(found) => crate::cli_i18n::tf(
-            "this repository's core.sshCommand uses {}, but the {} account pushes with {}",
-            "本仓库的 core.sshCommand 用的是 {}，但 {} 账号用 {} 推送",
-            &[&found, &account.name, &key],
-        ),
-        None => crate::cli_i18n::tf(
-            "this repository's core.sshCommand does not use {}, which is the {} account's \
-             sshKey",
-            "本仓库的 core.sshCommand 没有用 {}，那是 {} 账号的 sshKey",
-            &[&key, &account.name],
-        ),
     };
 
     let replaces = crate::cli_i18n::tf(
@@ -212,6 +187,160 @@ pub fn ssh_verdict(account: &Account, ssh_command: Option<&str>, repo: &str) -> 
         &[problem, replaces],
         &[fix],
     ))
+}
+
+/// Decide what to say about a push to `remote`, whose URL is `url`.
+///
+/// The spec's pre-push rule, and the reason this is not [`ssh_verdict`] on its
+/// own: a push has a *target*, and the URL being pushed to is what says whether
+/// the push leaves as the right person. `core.sshCommand` is per repository, so
+/// judging it alone would refuse every push of a work repository to a personal
+/// fork -- a legitimate thing to do -- with a fix that breaks the work remote.
+///
+/// So the remote's own URL decides, in this order:
+///
+/// - It is not an ssh URL: [`Verdict::Ok`]. `core.sshCommand` is not in play.
+/// - The account declares no ssh key, or the repository pins none:
+///   [`Verdict::Ok`]. `guard install` already said so once; saying it on every
+///   push is the noise that teaches `--no-verify`.
+/// - The key is this account's: [`Verdict::Ok`].
+/// - The key is someone else's and the URL is this account's:
+///   [`Verdict::Refuse`]. That push would land as the wrong person, and the fix
+///   is this repository's.
+/// - The key is someone else's and the URL is anyone else's -- a personal fork,
+///   an upstream, a host no account claims: [`Verdict::Warn`]. The push is
+///   allowed, because a personal key on a personal fork is exactly how a fork
+///   is used, and blocking it would teach `--no-verify` on the one command the
+///   guard exists to protect.
+pub fn push_verdict(
+    config: &crate::config::Config,
+    account: &Account,
+    remote: &str,
+    url: &str,
+    ssh_command: Option<&str>,
+    repo: &str,
+) -> Verdict {
+    let Some(key) = account_key(account) else {
+        return Verdict::Ok;
+    };
+    if !is_ssh_url(url) || !ssh_command.is_some_and(|command| !command.trim().is_empty()) {
+        return Verdict::Ok;
+    }
+
+    let command = ssh_command.unwrap_or_default().trim();
+    let Some(problem) = key_problem(account, key, command) else {
+        return Verdict::Ok;
+    };
+    let fix = format!(
+        "git -C {} config core.sshCommand {}",
+        quoted(repo),
+        quoted(&format!("ssh -i {key} -o IdentitiesOnly=yes"))
+    );
+
+    // Who owns the URL being pushed to. `Some` only when exactly one account
+    // claims it: a URL two accounts both claim is not an answer, and an
+    // ambiguous config is not a reason to block a push.
+    let owner = crate::resolve::resolve_url(config, url)
+        .ok()
+        .map(|resolved| resolved.account.name.clone());
+
+    if owner.as_deref() == Some(account.name.as_str()) {
+        return Verdict::Refuse(compose(
+            crate::cli_i18n::t(
+                "kova guard: refusing to push to this account's remote with another account's \
+                 ssh key",
+                "kova guard: 拒绝用别的账号的 ssh 密钥推送到本账号的 remote",
+            )
+            .to_string(),
+            &[
+                crate::cli_i18n::tf(
+                    "{} ({}) belongs to the {} account",
+                    "{}（{}）属于 {} 账号",
+                    &[&remote, &url, &account.name],
+                ),
+                problem,
+            ],
+            &[fix],
+        ));
+    }
+
+    let target = match owner {
+        Some(owner) => crate::cli_i18n::tf(
+            "{} ({}) belongs to the {} account, not to {}",
+            "{}（{}）属于 {} 账号，不属于 {}",
+            &[&remote, &url, &owner, &account.name],
+        ),
+        None => crate::cli_i18n::tf(
+            "{} ({}) belongs to no declared account, so kova cannot tell whose push this is",
+            "{}（{}）不属于任何已声明的账号，因此 kova 判断不了这次推送该是谁的",
+            &[&remote, &url],
+        ),
+    };
+
+    Verdict::Warn(compose(
+        crate::cli_i18n::t(
+            "kova guard: pushing with an ssh key that is not this account's; the push is allowed",
+            "kova guard: 用不属于这个账号的 ssh 密钥推送；这次推送不会被拦下",
+        )
+        .to_string(),
+        &[target, problem],
+        &[fix],
+    ))
+}
+
+/// The account's ssh key, when it declares one. The one place "declares a key"
+/// is spelled, so the two ssh questions cannot disagree about it.
+fn account_key(account: &Account) -> Option<&str> {
+    account
+        .ssh_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+}
+
+/// Whether `command` names someone else's key: the problem, in words that name
+/// what was found.
+///
+/// `None` when the command names the account's key, which is the answer that
+/// must never be refused (R8): a correct configuration spelled another way is
+/// still correct.
+fn key_problem(account: &Account, key: &str, command: &str) -> Option<String> {
+    // The authoritative parse first: a command that spells the key out is
+    // compared as a path, so `-i<key>` and `-i '<key>'` -- spellings a plain
+    // text match refuses -- read the same as `-i <key>`.
+    if identity_file(command).is_some_and(|found| found == key) {
+        return None;
+    }
+    // The text match stays as the fallback for the spellings `identity_file`
+    // cannot parse (a key behind a wrapper, `IdentityFile` in an `-o` word it
+    // does not split).
+    if mentions(command, key) {
+        return None;
+    }
+
+    Some(match identity_file(command) {
+        Some(found) => crate::cli_i18n::tf(
+            "this repository's core.sshCommand uses {}, but the {} account pushes with {}",
+            "本仓库的 core.sshCommand 用的是 {}，但 {} 账号用 {} 推送",
+            &[&found, &account.name, &key],
+        ),
+        None => crate::cli_i18n::tf(
+            "this repository's core.sshCommand does not use {}, which is the {} account's \
+             sshKey",
+            "本仓库的 core.sshCommand 没有用 {}，那是 {} 账号的 sshKey",
+            &[&key, &account.name],
+        ),
+    })
+}
+
+/// Whether a remote URL would be fetched over ssh, which is the only case where
+/// `core.sshCommand` has anything to do with a push.
+///
+/// Two shapes: `ssh://[user@]host/path`, and git's scp-like `[user@]host:path`.
+/// An `https://` URL with a username in it is not ssh, which is why the scheme
+/// is checked before the `@`.
+fn is_ssh_url(url: &str) -> bool {
+    url.starts_with("ssh://") || (url.contains('@') && !url.contains("://"))
 }
 
 /// Whether `command` names `key` as a whole path, rather than merely starting
@@ -377,14 +506,18 @@ fn compose(title: String, found: &[String], fixes: &[String]) -> String {
         message.push_str("\n  ");
         message.push_str(line);
     }
-    message.push_str("\n  ");
-    message.push_str(crate::cli_i18n::t(
-        "fix (this repository only):",
-        "修复（只改本仓库）：",
-    ));
-    for fix in fixes {
-        message.push_str("\n    ");
-        message.push_str(fix);
+    // A message with nothing to do about it says what it found and stops: a
+    // "fix" header with no command under it is a heading for an empty list.
+    if !fixes.is_empty() {
+        message.push_str("\n  ");
+        message.push_str(crate::cli_i18n::t(
+            "fix (this repository only):",
+            "修复（只改本仓库）：",
+        ));
+        for fix in fixes {
+            message.push_str("\n    ");
+            message.push_str(fix);
+        }
     }
     message
 }
@@ -426,7 +559,7 @@ const HOOKS: [&str; 2] = ["pre-commit", "pre-push"];
 ///
 /// Beside and not into a backup directory: it is the user's hook, not kova's,
 /// and it goes back byte for byte when the guard is removed.
-const ORIGINAL: &str = ".kova-original";
+pub(crate) const ORIGINAL: &str = ".kova-original";
 
 /// What [`install`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -471,6 +604,15 @@ pub fn script(kova: &str, hook: &str) -> String {
     } else {
         "git commit --no-verify"
     };
+    // git hands a `pre-push` hook the remote it is pushing to as its first
+    // argument, and which remote it is decides everything about that push: a
+    // work repository pushed to a personal fork is legitimate, and a hook that
+    // cannot see the difference has to guess (R8).
+    let checked = if hook == "pre-push" {
+        "pre-push \"$1\""
+    } else {
+        "pre-commit"
+    };
     format!(
         "#!/bin/sh\n\
          {marker}\n\
@@ -480,7 +622,7 @@ pub fn script(kova: &str, hook: &str) -> String {
          if [ -x \"$0{original}\" ]; then\n\
          \x20   \"$0{original}\" \"$@\" || exit $?\n\
          fi\n\
-         exec {kova} guard check {hook}\n",
+         exec {kova} guard check {checked}\n",
         marker = MARKER,
         written = crate::cli_i18n::t(
             "Written by `kova guard install`; `kova guard remove` takes it out.",

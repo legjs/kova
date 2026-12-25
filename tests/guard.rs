@@ -1111,16 +1111,211 @@ fn init_mentions_the_guard_without_installing_it() {
         !home.path().join(".gitconfig").exists(),
         "init without --write must write nothing"
     );
+    assert!(
+        !home.path().join(".local/share/kova/shims").exists(),
+        "not even a shim: a dry run writes no file at all"
+    );
 }
 
 /// `kova guard check pre-commit` in `repo`, as the hook would run it.
 fn check(repo: &std::path::Path, accounts: &std::path::Path) -> std::process::Output {
+    check_hook(repo, accounts, &["pre-commit"])
+}
+
+/// `kova guard check <hook> [remote]` in `repo`, as the hook would run it.
+fn check_hook(
+    repo: &std::path::Path,
+    accounts: &std::path::Path,
+    args: &[&str],
+) -> std::process::Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_kova"))
-        .args(["guard", "check", "pre-commit"])
+        .args(["guard", "check"])
+        .args(args)
         .current_dir(repo)
         .env("KOVA_CONFIG", accounts)
+        .env("KOVA_LANG", "en")
         .output()
         .unwrap()
+}
+
+#[test]
+fn a_push_to_a_fork_warns_and_is_not_refused() {
+    // The spec's pre-push rule. A work repository pushed to a personal fork is
+    // legitimate -- the fork is the user's own -- and `core.sshCommand` alone
+    // cannot tell that push from one to the work remote, which is why the hook
+    // passes the remote and this decides from its URL.
+    let config = config(SSH);
+    let verdict = kova::guard::push_verdict(
+        &config,
+        &ssh("Work"),
+        "fork",
+        "git@github.com:me/app.git",
+        Some("ssh -i ~/.ssh/id_ed25519_personal"),
+        "/repo",
+    );
+
+    match verdict {
+        Verdict::Warn(message) => {
+            assert!(message.contains("allowed"), "{message}");
+            assert!(message.contains("id_ed25519_work"), "{message}");
+        }
+        other => panic!("a fork push must not be blocked, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_push_to_this_accounts_own_remote_with_another_key_is_refused() {
+    let config = config(SSH);
+    let verdict = kova::guard::push_verdict(
+        &config,
+        &ssh("Work"),
+        "origin",
+        "git@github.com:example-corp/app.git",
+        Some("ssh -i ~/.ssh/id_ed25519_personal"),
+        "/repo",
+    );
+
+    match verdict {
+        Verdict::Refuse(message) => {
+            assert!(message.contains("id_ed25519_work"), "{message}");
+            assert!(
+                message.contains("git -C /repo config core.sshCommand"),
+                "{message}"
+            );
+            assert!(!message.contains("--global"), "{message}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_push_over_https_is_not_judged_by_the_ssh_key() {
+    // `core.sshCommand` has nothing to do with an https push, and refusing one
+    // over it would block a legitimate push for a reason that does not apply.
+    let config = config(SSH);
+    let verdict = kova::guard::push_verdict(
+        &config,
+        &ssh("Work"),
+        "origin",
+        "https://github.com/example-corp/app.git",
+        Some("ssh -i ~/.ssh/id_ed25519_personal"),
+        "/repo",
+    );
+
+    assert_eq!(verdict, Verdict::Ok);
+}
+
+#[test]
+fn a_push_to_this_accounts_remote_with_the_right_key_is_ok() {
+    let config = config(SSH);
+    for spelling in [
+        "ssh -i ~/.ssh/id_ed25519_work",
+        "ssh -i~/.ssh/id_ed25519_work",
+    ] {
+        let verdict = kova::guard::push_verdict(
+            &config,
+            &ssh("Work"),
+            "origin",
+            "git@github.com:example-corp/app.git",
+            Some(spelling),
+            "/repo",
+        );
+        assert_eq!(verdict, Verdict::Ok, "{spelling}");
+    }
+}
+
+#[test]
+fn a_push_to_an_account_that_declares_no_key_is_not_judged() {
+    let config = config(ACCOUNTS);
+    let verdict = kova::guard::push_verdict(
+        &config,
+        &account("Work"),
+        "origin",
+        "git@github.com:example-corp/app.git",
+        Some("ssh -i ~/.ssh/id_ed25519_personal"),
+        "/repo",
+    );
+
+    assert_eq!(verdict, Verdict::Ok);
+}
+
+#[test]
+fn a_push_to_a_remote_no_account_claims_is_a_warning_not_a_refusal() {
+    // kova cannot say whose push this is, and a push it cannot judge is not a
+    // push it may block.
+    let config = config(SSH);
+    let verdict = kova::guard::push_verdict(
+        &config,
+        &ssh("Work"),
+        "mirror",
+        "git@git.example.net:someone/app.git",
+        Some("ssh -i ~/.ssh/id_ed25519_personal"),
+        "/repo",
+    );
+
+    match verdict {
+        Verdict::Warn(message) => {
+            assert!(message.contains("no declared account"), "{message}");
+            assert!(message.contains("allowed"), "{message}");
+        }
+        other => panic!("expected a warning, got {other:?}"),
+    }
+}
+
+/// The hook has to say which remote is being pushed to, or the check above is
+/// deciding from a URL it never saw.
+#[test]
+fn the_pre_push_hook_tells_the_check_which_remote_is_being_pushed_to() {
+    let push = kova::guard::script("/usr/local/bin/kova", "pre-push");
+    assert!(push.contains("guard check pre-push \"$1\""), "{push}");
+
+    let commit = kova::guard::script("/usr/local/bin/kova", "pre-commit");
+    assert!(commit.contains("guard check pre-commit"), "{commit}");
+    assert!(!commit.contains("$1"), "{commit}");
+}
+
+/// The CLI half of the same rule, in a real repository: the work remote refuses
+/// with the personal key pinned, and the personal fork -- the same repository,
+/// the same key -- only says so.
+#[test]
+fn the_cli_judges_a_push_by_the_remote_being_pushed_to() {
+    let repo = tempfile::tempdir().unwrap();
+    clean_repo(repo.path(), "app");
+    run(
+        repo.path(),
+        &[
+            "git",
+            "config",
+            "core.sshCommand",
+            "ssh -i ~/.ssh/id_ed25519_personal",
+        ],
+    );
+    run(
+        repo.path(),
+        &["git", "remote", "add", "fork", "git@github.com:me/app.git"],
+    );
+    let accounts = repo.path().join("accounts.toml");
+    std::fs::write(&accounts, SSH).unwrap();
+
+    let own = check_hook(repo.path(), &accounts, &["pre-push", "origin"]);
+    let stderr = String::from_utf8_lossy(&own.stderr);
+    assert_eq!(own.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("id_ed25519_work"), "{stderr}");
+
+    let fork = check_hook(repo.path(), &accounts, &["pre-push", "fork"]);
+    let stderr = String::from_utf8_lossy(&fork.stderr);
+    assert_eq!(
+        fork.status.code(),
+        Some(0),
+        "a fork push is not blocked: {stderr}"
+    );
+    assert!(stderr.contains("allowed"), "{stderr}");
+
+    // A remote that does not exist has nothing to judge, and blocking on that
+    // would be a hook that fails on a repository it does not understand.
+    let missing = check_hook(repo.path(), &accounts, &["pre-push", "nope"]);
+    assert_eq!(missing.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no remote named nope"));
 }
 
 #[test]

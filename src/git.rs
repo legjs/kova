@@ -47,6 +47,26 @@ pub fn editor(dir: &Path) -> Option<String> {
     (!editor.is_empty()).then_some(editor)
 }
 
+/// The URL a push to `remote` would go to: `remote.<name>.pushurl` when one is
+/// set, `remote.<name>.url` otherwise.
+///
+/// Asked of git rather than read from the config, because those are exactly the
+/// two answers a hand-rolled lookup gets wrong -- and because git also applies
+/// `insteadOf` rewriting, which means the URL in the config is not always the
+/// URL the push uses. `None` when there is no such remote.
+pub fn remote_push_url(dir: &Path, remote: &str) -> Option<String> {
+    let output = Command::new("git")
+        .args(["remote", "get-url", "--push", remote])
+        .current_dir(dir)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let url = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (!url.is_empty()).then_some(url)
+}
+
 /// The `credential.helper` values that are actually in effect.
 ///
 /// Empty values are not helpers -- they clear everything configured before

@@ -295,6 +295,11 @@ const ARG_HELP: &[(&str, &str, &str)] = &[
         "哪个钩子在问：`pre-commit` 或 `pre-push`",
     ),
     (
+        "pushed_to",
+        "The remote being pushed to; git passes it to a `pre-push` hook as `$1`",
+        "要推送到的 remote；git 会把 `pre-push` 钩子的 `$1` 传进来",
+    ),
+    (
         "all",
         "Install into every repository under the accounts' `paths` instead of this one, after showing the list and asking once",
         "装进账号 `paths` 下的每个仓库（不只本仓库）；先列出清单并确认一次",
@@ -416,13 +421,17 @@ fn localized_cli() -> clap::Command {
                     "Undo what kova wrote into files it does not own.\n\
                      Reads the journal, prints what it would undo, and stops. `--write` applies it:\n\
                      the `[include]` block and the PATH line come out by marker, a rewrapped MCP\n\
-                     server is restored from the copy filed before the write, and shims are\n\
-                     deleted. Anything it cannot undo is named rather than skipped. kova's own\n\
-                     directory is kept unless `--purge` is given.",
+                     server gets its own command back, and the shims are deleted. With no journal\n\
+                     at all -- an install from before kova kept one -- the blocks are looked for in\n\
+                     your gitconfig and shell rc file instead, and the output says so. Anything it\n\
+                     cannot undo is named rather than skipped. kova's own directory is kept unless\n\
+                     `--purge` is given.",
                     "撤销 kova 写进非自有文件的内容。\n\
                      读取记账，打印将要撤销什么然后停止。给了 `--write` 才执行：\n\
-                     `[include]` 段与 PATH 行按 marker 删除，被改写的 MCP 服务器用写入前的\n\
-                     副本还原，包装脚本被删除。撤不掉的项目会被逐条点名，而不是静默跳过。\n\
+                     `[include]` 段与 PATH 行按 marker 删除，被改写的 MCP 服务器取回原来的\n\
+                     command，包装脚本被删除。没有记账时（早于记账功能的安装），改为在你的\n\
+                     gitconfig 与 shell rc 文件里查找这些段，并在输出里说明这一点。\n\
+                     撤不掉的项目会被逐条点名，而不是静默跳过。\n\
                      默认保留 kova 自己的目录，给了 `--purge` 才删。",
                 ));
             }
@@ -893,10 +902,16 @@ enum GuardAction {
     ///
     /// Exits 0 when the identity belongs to this repository's account, and 1
     /// when it belongs to another one. A warning is printed and does not block.
+    /// `pre-push` also takes the remote being pushed to, which is what git
+    /// passes a `pre-push` hook as its first argument.
     Check {
         /// Which hook is asking: `pre-commit` or `pre-push`.
         #[arg(value_parser = ["pre-commit", "pre-push"])]
         hook: String,
+        /// The remote being pushed to. git passes it to a `pre-push` hook as
+        /// `$1`; `origin` is assumed when it is not given.
+        #[arg(value_name = "REMOTE")]
+        pushed_to: Option<String>,
     },
 }
 
@@ -1097,20 +1112,27 @@ fn main() -> ExitCode {
 /// block every commit.
 fn guard(action: GuardAction) -> Result<ExitCode, String> {
     match action {
-        GuardAction::Check { hook } => guard_check(&hook),
+        GuardAction::Check { hook, pushed_to } => guard_check(&hook, pushed_to.as_deref()),
         GuardAction::Install { all } => guard_install(all),
         GuardAction::Remove => guard_remove(),
         GuardAction::Status => guard_status(),
     }
 }
 
-/// `kova guard check <hook>`: the question a hook asks, answered by exit code.
+/// `kova guard check <hook> [remote]`: the question a hook asks, answered by
+/// exit code.
 ///
 /// A repository no account claims is not judged: the account would be the
 /// declared default, chosen by luck, and refusing commits on that basis is the
 /// friction that teaches people `--no-verify`. Being unmatched is a fact about
 /// the config, and `kova doctor` is where it is reported.
-fn guard_check(hook: &str) -> Result<ExitCode, String> {
+///
+/// `pre-push` asks a different question from `pre-commit`, and it needs the
+/// remote being pushed to answer it: a work repository pushed to a personal fork
+/// is legitimate, and `core.sshCommand` alone cannot tell the two apart (R8).
+/// git passes that remote as the hook's first argument; without one -- a person
+/// running this by hand -- `origin` is what `git push` would use.
+fn guard_check(hook: &str, pushed_to: Option<&str>) -> Result<ExitCode, String> {
     let config = Config::load(&config_path()?).map_err(|error| error.to_string())?;
     let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
     let resolved = resolve_repo(&config, &cwd).map_err(|error| error.to_string())?;
@@ -1121,8 +1143,30 @@ fn guard_check(hook: &str) -> Result<ExitCode, String> {
     let account = resolved.account;
     let repo = cwd.display().to_string();
     let verdict = if hook == "pre-push" {
-        let ssh_command = kova::git::effective(&cwd, "core.sshCommand");
-        kova::guard::ssh_verdict(account, ssh_command.as_deref(), &repo)
+        let remote = pushed_to.unwrap_or("origin");
+        let Some(url) = kova::git::remote_push_url(&cwd, remote) else {
+            // Nothing to judge, and nothing to block: a push kova cannot see the
+            // target of is not a push kova may refuse (R8 -- say it, do not
+            // guess).
+            eprintln!(
+                "{}",
+                kova::cli_i18n::tf(
+                    "kova guard: this repository has no remote named {}, so there was nothing to \
+                     check about the push",
+                    "kova guard: 本仓库没有名为 {} 的 remote，因此没有可检查的推送目标",
+                    &[&remote],
+                )
+            );
+            return Ok(ExitCode::SUCCESS);
+        };
+        kova::guard::push_verdict(
+            &config,
+            account,
+            remote,
+            &url,
+            kova::git::effective(&cwd, "core.sshCommand").as_deref(),
+            &repo,
+        )
     } else {
         kova::guard::verdict(
             account,
@@ -1883,16 +1927,44 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
     // --- 5. the shims -------------------------------------------------------
     let path_var = std::env::var("PATH").unwrap_or_default();
     let mut installed_any = false;
+    let at = kova::installed::now_rfc3339();
+    let mut journal = kova::installed::Journal::load(&config_dir);
     for name in shims {
-        match kova::shim::install(name, &shim_dir, &path_var) {
-            Ok(installed) if write => {
-                installed_any = true;
-                let state = if installed.changed { "wrote" } else { "ok" };
-                step(state, format!("{}", installed.path.display()));
-            }
-            Ok(_) => {
+        if !write {
+            // A dry run asks the same question without writing one: `install`
+            // writes, and a dry run that changed the machine would also be a
+            // dry run whose shim has no row -- a file kova put there and cannot
+            // undo.
+            let found = kova::shim::find_real_binary(
+                name,
+                &shim_dir,
+                &path_var,
+                kova::shim::ShimTarget::HOST,
+            );
+            if found.is_some() {
                 installed_any = true;
                 step("would wrap", format!("{name} -> {}", shim_dir.display()));
+            } else {
+                step("skipped", format!("{name} is not on PATH"));
+            }
+            continue;
+        }
+
+        match kova::shim::install(name, &shim_dir, &path_var) {
+            Ok(installed) => {
+                installed_any = true;
+                // Recorded, because a file in a shared directory is kova's only
+                // if something says so: `uninstall` deletes what the journal
+                // names, and a shim it cannot name is a shim left behind.
+                kova::installed::note_shim(
+                    &config_dir,
+                    &mut journal,
+                    &installed.path,
+                    Some(kova::shim::MARKER.to_string()),
+                    &at,
+                )?;
+                let state = if installed.changed { "wrote" } else { "ok" };
+                step(state, format!("{}", installed.path.display()));
             }
             // Not an error: wrapping a CLI you have not installed would create
             // a shim pointing at nothing, which fails later and further away.
@@ -1922,6 +1994,10 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
         return Ok(ExitCode::SUCCESS);
     }
 
+    // On the path people actually run, not only on the dry run: the guard is
+    // deliberately not installed here, so this line is the only place it is ever
+    // mentioned to someone who just finished setting the machine up.
+    guard_hint();
     println!();
     doctor_report()
 }
@@ -2138,9 +2214,22 @@ fn shim(action: ShimAction) -> Result<(), String> {
     match action {
         ShimAction::Install { dir, names } => {
             let path_var = std::env::var("PATH").unwrap_or_default();
+            // The shims are files in a directory kova shares with nothing in
+            // particular, so each one is recorded: `uninstall` deletes what the
+            // journal names, and nothing else.
+            let journal_dir = config_dir()?;
+            let mut journal = kova::installed::Journal::load(&journal_dir);
+            let at = kova::installed::now_rfc3339();
             for name in &names {
                 let written =
                     kova::shim::install(name, &dir, &path_var).map_err(|e| e.to_string())?;
+                kova::installed::note_shim(
+                    &journal_dir,
+                    &mut journal,
+                    &written.path,
+                    Some(kova::shim::MARKER.to_string()),
+                    &at,
+                )?;
                 println!("{}", written.path.display());
             }
             Ok(())
@@ -2174,14 +2263,30 @@ fn uninstall(write: bool, purge: bool) -> Result<ExitCode, String> {
 
     let dir = config_dir()?;
     let journal = kova::installed::Journal::load(&dir);
+    // The files the fallback scan reads, when the journal has no rows at all: a
+    // machine wired up by `init --write` before this ledger existed has kova's
+    // `[include]` block in its gitconfig and no record of it anywhere else.
+    let places = kova::uninstall::Places::from_env();
 
-    // Before the list, not after: whether the journal could be read changes what
-    // the list below means (R8).
-    if let Some(note) = kova::uninstall::journal_note(&dir, &journal) {
+    let mut items = kova::uninstall::plan(&journal, &places);
+    // Before the list, not after: whether the journal could be read -- or was
+    // never written -- changes what the list below means (R8).
+    if let Some(note) = kova::uninstall::journal_note(&dir, &journal, &items) {
         println!("{note}");
     }
-
-    let mut items = kova::uninstall::plan(&dir, &journal);
+    // Taken from the rows before they are undone: once the files are gone, the
+    // directory they were in is all that is left of them.
+    let mut shim_dirs = kova::uninstall::shim_dirs(&items);
+    if purge {
+        // The default directory as well, because `--purge` is often a second
+        // run: the rows that named it were forgotten by the first one, and a
+        // promise printed then ("`--purge` removes it") has to still be true
+        // when it is kept.
+        let default = default_shim_dir()?;
+        if !shim_dirs.contains(&default) {
+            shim_dirs.push(default);
+        }
+    }
     kova::uninstall::apply(&mut items, &dir, write)?;
 
     if !write {
@@ -2243,7 +2348,88 @@ fn uninstall(write: bool, purge: bool) -> Result<ExitCode, String> {
         );
     }
 
+    // The directory the shims were in. `uninstall` deletes the files, not the
+    // directory: it is a directory kova created, but also one a hand-written
+    // `gh` could have been dropped into, so it only goes when it is empty and
+    // only with `--purge`.
+    for shim_dir in &shim_dirs {
+        report_shim_dir(shim_dir, purge);
+    }
+
     Ok(ExitCode::SUCCESS)
+}
+
+/// Say what happened to a directory kova wrote shims into.
+///
+/// An empty directory is harmless and deleting it is not part of undoing the
+/// wiring, so a plain `uninstall` names it and stops; `--purge` is the flag that
+/// removes what kova created, and it still leaves a directory holding anything
+/// kova did not write there.
+fn report_shim_dir(shim_dir: &Path, purge: bool) {
+    if !shim_dir.is_dir() {
+        return;
+    }
+    let empty = std::fs::read_dir(shim_dir).is_ok_and(|mut entries| entries.next().is_none());
+
+    if !purge {
+        println!(
+            "{}",
+            kova::cli_i18n::tf(
+                "left the shim directory {} in place ({}); `--purge` removes it",
+                "包装脚本目录 {} 保持原样（{}）；加 `--purge` 可以删掉它",
+                &[&shim_dir.display(), &shims_left(shim_dir, empty)],
+            )
+        );
+        return;
+    }
+
+    if !empty {
+        println!(
+            "{}",
+            kova::cli_i18n::tf(
+                "left the shim directory {} in place: it holds files kova did not write",
+                "包装脚本目录 {} 保持原样：里面还有不是 kova 写的文件",
+                &[&shim_dir.display()],
+            )
+        );
+        return;
+    }
+
+    match std::fs::remove_dir(shim_dir) {
+        Ok(()) => println!(
+            "{}",
+            kova::cli_i18n::tf(
+                "deleted the shim directory {}",
+                "已删除包装脚本目录 {}",
+                &[&shim_dir.display()],
+            )
+        ),
+        // A directory that cannot be removed is reported rather than swallowed:
+        // it is the difference between "purged" and "purged, except this".
+        Err(error) => eprintln!(
+            "kova: {}",
+            kova::cli_i18n::tf(
+                "could not delete {}: {}",
+                "无法删除 {}：{}",
+                &[&shim_dir.display(), &error],
+            )
+        ),
+    }
+}
+
+/// What is in a shim directory, in a phrase for the line that leaves it alone.
+fn shims_left(shim_dir: &Path, empty: bool) -> String {
+    if empty {
+        return kova::cli_i18n::t("it is empty now", "它现在是空的").to_string();
+    }
+    let left = std::fs::read_dir(shim_dir)
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    kova::cli_i18n::tf(
+        "{} files kova did not write are still in it",
+        "里面还有 {} 个不是 kova 写的文件",
+        &[&left],
+    )
 }
 
 /// Ask a yes/no question on stdout and read the answer from stdin.

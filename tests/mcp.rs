@@ -392,3 +392,91 @@ fn the_report_says_would_wrap_then_wrapped_and_hints_only_for_a_dry_run() {
         .unwrap()
         .contains("/usr/local/bin/kova"));
 }
+
+/// The inverse of `wrap`: what an uninstall needs, and the reason it is not a
+/// restore of the filed copy. Everything around the wrapper stays, including
+/// the keys the user added to the server kova rewrapped.
+#[test]
+fn unwrapping_puts_the_original_command_back_and_leaves_the_rest_alone() {
+    let wrapped = r#"{
+  "mcpServers": {
+    "gitea": {
+      "command": "/usr/local/bin/kova",
+      "args": ["exec", "--", "/opt/mcp/gitea-mcp", "-d"],
+      "env": {"GITEA_HOST": "mine"}
+    },
+    "mine": {"command": "my-own-server"}
+  }
+}"#;
+
+    let done = mcp::unwrap(wrapped, Some("/usr/local/bin/kova")).unwrap();
+
+    assert_eq!(done.restored, vec!["gitea".to_string()]);
+    assert!(done.unclear.is_empty());
+    let parsed: serde_json::Value = serde_json::from_str(&done.json).unwrap();
+    assert_eq!(
+        parsed["mcpServers"]["gitea"]["command"],
+        "/opt/mcp/gitea-mcp"
+    );
+    assert_eq!(
+        parsed["mcpServers"]["gitea"]["args"],
+        serde_json::json!(["-d"])
+    );
+    assert_eq!(
+        parsed["mcpServers"]["gitea"]["env"]["GITEA_HOST"], "mine",
+        "an env block kova did not write survives"
+    );
+    assert_eq!(parsed["mcpServers"]["mine"]["command"], "my-own-server");
+}
+
+/// Only kova's own wrapper is kova's to undo: another program that happens to
+/// launch through `exec --` is not.
+#[test]
+fn unwrapping_leaves_another_tools_exec_wrapper_alone() {
+    let other =
+        r#"{"mcpServers":{"x":{"command":"/opt/other-tool","args":["exec","--","npx","x"]}}}"#;
+
+    let done = mcp::unwrap(other, Some("/usr/local/bin/kova")).unwrap();
+
+    assert!(done.restored.is_empty());
+    assert!(done.unclear.is_empty());
+    assert_eq!(done.json, other, "nothing to do, so nothing is reformatted");
+}
+
+/// A wrapper kova cannot undo -- `exec --` with nothing after it -- is named
+/// rather than guessed at.
+#[test]
+fn a_wrapper_with_no_original_command_is_reported_as_unclear() {
+    let broken = r#"{"mcpServers":{"x":{"command":"/usr/local/bin/kova","args":["exec","--"]}}}"#;
+
+    let done = mcp::unwrap(broken, Some("/usr/local/bin/kova")).unwrap();
+
+    assert!(done.restored.is_empty());
+    assert_eq!(done.unclear, vec!["x".to_string()]);
+    assert_eq!(done.json, broken);
+}
+
+/// A row written before kova moved still finds its own wrapper: the marker is
+/// the path kova was installed at, and the file holds the path it is at now.
+#[test]
+fn a_wrapper_is_recognised_after_kova_moves() {
+    let moved = r#"{"mcpServers":{"x":{"command":"/opt/homebrew/bin/kova","args":["exec","--","npx","github-mcp"]}}}"#;
+
+    let done = mcp::unwrap(moved, Some("/usr/local/bin/kova")).unwrap();
+
+    assert_eq!(done.restored, vec!["x".to_string()]);
+    let parsed: serde_json::Value = serde_json::from_str(&done.json).unwrap();
+    assert_eq!(parsed["mcpServers"]["x"]["command"], "npx");
+}
+
+/// A round trip: `wrap` then `unwrap` gives the servers back.
+#[test]
+fn wrapping_and_unwrapping_is_a_round_trip() {
+    let (wrapped, _) = mcp::wrap(REAL_SHAPE, "/usr/local/bin/kova").unwrap();
+    let done = mcp::unwrap(&wrapped, Some("/usr/local/bin/kova")).unwrap();
+
+    assert_eq!(done.restored, vec!["gitea".to_string()]);
+    let before: serde_json::Value = serde_json::from_str(REAL_SHAPE).unwrap();
+    let after: serde_json::Value = serde_json::from_str(&done.json).unwrap();
+    assert_eq!(after["mcpServers"], before["mcpServers"]);
+}

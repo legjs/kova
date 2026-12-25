@@ -100,7 +100,12 @@ pub struct Entry {
     pub path: PathBuf,
     /// The string that identifies kova's block in that file. What `uninstall`
     /// searches for when the journal is all it has; `None` for writes that are
-    /// undone by the path alone (a shim binary, a hook).
+    /// undone by the path alone (a hook).
+    ///
+    /// A shim carries the header line kova writes into it, which is the string
+    /// that says which file in a shared directory is kova's. An MCP rewrite
+    /// carries the path kova substituted, which is both the marker and the
+    /// command an un-wrap has to recognise.
     #[serde(default)]
     pub marker: Option<String>,
     /// When the write happened, as RFC 3339. Informational -- it is what the
@@ -190,13 +195,37 @@ impl Journal {
         self.damaged
     }
 
-    /// Note one write. Replaces an existing row for the same kind and path,
-    /// because the row describes what is on the machine *now*: a second
-    /// `init --write` over the same gitconfig is the same include block with a
-    /// newer backup, not a second thing to undo.
+    /// Note one write.
+    ///
+    /// A second write to the same file replaces the row, because the row
+    /// describes what is on the machine *now*: a second `init --write` over the
+    /// same gitconfig is the same include block with a newer backup, not a
+    /// second thing to undo.
+    ///
+    /// The rewrite kind is the exception, and it is the one where "newer" is
+    /// wrong: its copy is the file from *before kova first touched it*, and a
+    /// second `mcp sync` would file a copy that already holds kova's wrapper. So
+    /// the earliest copy stays -- it is the one a person compares against when
+    /// the un-wrap cannot be done -- while the marker and the time follow the
+    /// file as it is now, because those describe what is in it.
     pub fn record(&mut self, entry: Entry) {
-        self.entries
-            .retain(|known| !(known.kind == entry.kind && known.path == entry.path));
+        let same = |known: &Entry| known.kind == entry.kind && known.path == entry.path;
+
+        if entry.kind == Kind::McpRewrite {
+            if let Some(known) = self.entries.iter_mut().find(|known| same(known)) {
+                // A first write to a file that did not exist files no copy at
+                // all; a later one does, and a copy is more useful than none.
+                if known.backup.is_none() {
+                    known.backup = entry.backup;
+                }
+                known.marker = entry.marker;
+                known.at = entry.at;
+                return;
+            }
+        } else {
+            self.entries.retain(|known| !same(known));
+        }
+
         self.entries.push(entry);
     }
 
@@ -733,6 +762,52 @@ pub fn rewrite_with_journal(
     })?;
 
     Ok(backup)
+}
+
+/// Note a shim, after `shim::install` has written it.
+///
+/// A shim is kova's own file in kova's own directory, so there is nothing to
+/// copy: a backup would be a copy of a generated script, and restoring one is
+/// not what an uninstall is for. The row is still needed, because "this file in
+/// a shared directory is kova's" is a fact only the ledger holds -- deleting by
+/// path with no row would be a global command deleting files nobody recorded.
+///
+/// The marker is the shim's own header line ([`crate::shim::MARKER`]), which is
+/// what says which file kova wrote even if the row's path is the only thing read.
+///
+/// A journal that cannot be read is an error rather than something to overwrite,
+/// and it says the shim is already on disk: the write happened before this was
+/// called, so "nothing was done" would be false (R8).
+pub fn note_shim(
+    dir: &Path,
+    journal: &mut Journal,
+    path: &Path,
+    marker: Option<String>,
+    at: &str,
+) -> Result<(), String> {
+    if journal.damaged() {
+        return Err(tf(
+            "wrote {} but could not record it: {} is not a readable journal; move it aside \
+             and re-run",
+            "已写入 {}，但记账失败：{} 不是可读的 journal；请把它移开再重跑",
+            &[&path.display(), &journal_path(dir).display()],
+        ));
+    }
+
+    journal.record(Entry {
+        kind: Kind::Shim,
+        path: path.to_path_buf(),
+        marker,
+        at: at.to_string(),
+        backup: None,
+    });
+    journal.save(dir).map_err(|error| {
+        tf(
+            "wrote {} but could not record it: {}",
+            "已写入 {}，但记账失败：{}",
+            &[&path.display(), &error],
+        )
+    })
 }
 
 #[cfg(test)]

@@ -14,15 +14,21 @@
 //! - **Undo is "remove the block", not "restore the backup".** Everything the
 //!   user added after installing must survive, so the two file kinds that carry
 //!   a block go through [`Snippet::strip`] -- the same function `init` writes
-//!   against -- and only that block comes out. The one exception is an MCP
-//!   rewrite, whose whole purpose was to replace a value inside a JSON document
-//!   kova does not otherwise understand: there the filed copy is the undo, and
-//!   it is written back only while kova's own rewrite is still in the file.
+//!   against -- and only that block comes out. An MCP rewrite is undone by
+//!   taking kova's wrapper back out of the server it wrapped, which is the
+//!   inverse of [`crate::mcp::wrap`] and not a restore either; the copy filed
+//!   before the write is named only when the file is no longer shaped like
+//!   kova's own output, as something to compare by hand.
+//! - **The journal first, the files second.** A row is the record of a write
+//!   kova made. With no rows at all -- every install made before this ledger
+//!   existed -- the files themselves are read for the two markers kova writes,
+//!   and the report says that is what was done (Review Focus 3).
 //! - **Anything not undone is reported, not skipped** (R8). A file that is not
-//!   UTF-8, a copy that is gone, a row without a marker: each becomes a
-//!   [`Outcome::NeedsManual`] naming what the user has to do, the command
-//!   carries on with the rest, and the summary at the end says how many are
-//!   left. Nothing here writes bytes it could not read.
+//!   UTF-8, a block whose marker survived in a shape kova cannot parse, a row
+//!   without a marker: each becomes a [`Outcome::NeedsManual`] naming what the
+//!   user has to do, the command carries on with the rest, and the summary at
+//!   the end says how many are left. Nothing here writes bytes it could not
+//!   read.
 //! - **A repository's hook is guard's.** [`Kind::Hook`] is never removed here:
 //!   it points at `kova guard remove`, because a global command deleting a file
 //!   inside someone's repository is the failure this whole branch exists to
@@ -52,6 +58,12 @@ pub struct Item {
     /// way to get one is [`plan`], which is also the only place that decides
     /// what `what` and `outcome` say.
     entry: Entry,
+    /// Whether [`plan`] got this from a journal row or from reading the file.
+    ///
+    /// Only a row can be forgotten: a block that was judged from the file has no
+    /// row to drop, and saving the journal for one would create a ledger for
+    /// writes it never recorded.
+    journaled: bool,
 }
 
 /// What happened to one [`Item`].
@@ -71,12 +83,15 @@ pub enum Outcome {
 /// What the journal itself has to say before any row is read.
 ///
 /// The two empty journals are different facts and must not read the same (R8):
-/// no journal at all means "kova has written nothing outside its directory",
-/// while a journal that cannot be read means "kova does not know what it wrote,
-/// and will not write over the only record of it".
+/// a journal that cannot be read means "kova does not know what it wrote, and
+/// will not write over the only record of it", while no journal means "nothing
+/// was recorded" -- which is not the same as "nothing was written". Every
+/// install made before this ledger existed is in that second case, so the list
+/// `items` is printed with is judged from the files themselves (Review Focus 3),
+/// and the note has to say so rather than claim the machine is untouched.
 ///
 /// `None` when the journal has rows and there is nothing to add.
-pub fn journal_note(dir: &Path, journal: &Journal) -> Option<String> {
+pub fn journal_note(dir: &Path, journal: &Journal, items: &[Item]) -> Option<String> {
     let path = installed::journal_path(dir).display().to_string();
     if journal.damaged() {
         return Some(tf(
@@ -88,10 +103,24 @@ pub fn journal_note(dir: &Path, journal: &Journal) -> Option<String> {
             &[&path],
         ));
     }
-    journal.entries().is_empty().then(|| {
+    if !journal.entries().is_empty() {
+        return None;
+    }
+    Some(if items.is_empty() {
         tf(
-            "the journal at {} is empty: kova has nothing recorded outside its own directory",
-            "{} 的记账文件是空的：kova 在自己目录之外没有任何写入记录",
+            "there is no journal at {} and none of kova's own blocks was found in your \
+             gitconfig or your shell rc files: there is nothing recorded to undo. If you \
+             wired kova up by hand, check those files yourself",
+            "{} 没有记账文件，而且在你的 gitconfig 与 shell rc 文件里也没有找到 kova 自己写的\
+             段落：没有可撤销的记录。若你是手动接线的，请自行检查这些文件",
+            &[&path],
+        )
+    } else {
+        tf(
+            "there is no journal at {}: kova has no record of what it wrote, so the list \
+             below was judged from the files themselves, not from a ledger",
+            "{} 没有记账文件：kova 没有自己写过什么的记录，因此下面的清单是按文件内容判断的，\
+             不是按记账判断的",
             &[&path],
         )
     })
@@ -99,19 +128,30 @@ pub fn journal_note(dir: &Path, journal: &Journal) -> Option<String> {
 
 /// The list of what [`apply`] would undo, in journal order.
 ///
-/// Reads the journal and kova's own `backups/` directory, and nothing else: a
-/// dry run that read the user's files would be deciding from bytes it is not
-/// allowed to act on, and a list that can be wrong is worse than a list that is
-/// short. Whether the block is still in the file is answered by [`apply`],
-/// which is the one that has to touch it.
+/// Reads the journal, and -- only when it has no rows at all -- the user's
+/// dotfiles, because a machine that ran `kova init --write` before this ledger
+/// existed has kova's `[include]` block in its gitconfig and nothing to say so.
+/// Reading the files is the *second* answer, never the first: a row is the record
+/// of a write kova made, and file contents cannot tell a block kova wrote from
+/// one a person copied in.
 ///
-/// Two rows are decided here rather than in `apply`, because nothing about the
-/// user's files can change the answer:
-///
-/// - a hook, which this command never removes;
-/// - an MCP rewrite with no copy filed, or whose copy is gone from `dir` --
-///   either way there is nothing to put back.
-pub fn plan(dir: &Path, journal: &Journal) -> Vec<Item> {
+/// One row is decided here rather than in `apply`, because nothing about the
+/// user's files can change the answer: a hook, which this command never removes.
+/// Every other kind is answered by the file it names, which is why a dry run
+/// lists them as [`Outcome::Pending`] rather than reading ahead: whether the
+/// block is still there is [`apply`]'s question.
+pub fn plan(journal: &Journal, places: &Places) -> Vec<Item> {
+    if journal.entries().is_empty() {
+        // A damaged journal is not an empty one: it may have held rows, and
+        // reading the files instead would silently replace the record kova
+        // promised not to overwrite.
+        return if journal.damaged() {
+            Vec::new()
+        } else {
+            scan(places)
+        };
+    }
+
     journal
         .entries()
         .iter()
@@ -120,41 +160,162 @@ pub fn plan(dir: &Path, journal: &Journal) -> Vec<Item> {
                 // The one thing this command will not touch: a repository's hook
                 // belongs to `guard`, and deleting it from a global command is
                 // the failure this branch exists to prevent.
-                Kind::Hook => Outcome::NeedsManual(
+                //
+                // Unless the repository is gone. Then `guard remove` cannot be
+                // run -- not from here, not from anywhere -- and pointing at it
+                // would be a manual step that has no way to be taken (R8).
+                Kind::Hook if hook_is_there(entry) => Outcome::NeedsManual(
                     t(
                         "run `kova guard remove` in that repository",
                         "请在那个仓库里运行 `kova guard remove`",
                     )
                     .to_string(),
                 ),
-                Kind::McpRewrite => match &entry.backup {
-                    None => Outcome::NeedsManual(
-                        t(
-                            "no copy of the file was filed when it was rewritten, so the \
-                             original command cannot be restored by kova",
-                            "改写时没有留存文件副本，因此 kova 无法还原原来的 command",
-                        )
-                        .to_string(),
-                    ),
-                    Some(backup) => match filed_copy(dir, backup) {
-                        None => copy_outside(dir, backup),
-                        Some(copy) if !copy.is_file() => Outcome::NeedsManual(tf(
-                            "the copy at {} is gone, so there is nothing to restore",
-                            "{} 的副本已经不在了，没有可还原的内容",
-                            &[&copy.display()],
-                        )),
-                        Some(_) => Outcome::Pending,
-                    },
-                },
+                Kind::Hook => Outcome::AlreadyGone,
                 _ => Outcome::Pending,
             };
             Item {
                 what: describe(entry),
                 outcome,
                 entry: entry.clone(),
+                journaled: true,
             }
         })
         .collect()
+}
+
+/// Where the fallback scan looks when the journal has no rows.
+///
+/// Resolved by the caller rather than from the environment here, for the same
+/// reason the journal directory is: this module is handed the places it acts on,
+/// and a home it guessed is a second home a row and a file can disagree about.
+#[derive(Debug, Clone, Default)]
+pub struct Places {
+    /// The home directory whose dotfiles are read. `None` when there is no
+    /// `HOME`, in which case there is nothing to scan.
+    pub home: Option<PathBuf>,
+    /// `$XDG_CONFIG_HOME/git/config`, when that file exists: git reads it for
+    /// the global scope instead of `~/.gitconfig`.
+    pub xdg_git_config: Option<PathBuf>,
+}
+
+impl Places {
+    /// The places on this machine, read from the environment.
+    ///
+    /// `$XDG_CONFIG_HOME` is honoured because git honours it; a home-relative
+    /// `~/.config/git/config` is *not* scanned in its place, because that is the
+    /// path `init` would have written to and a scan that reads a file kova never
+    /// touched would report a block kova never wrote.
+    pub fn from_env() -> Places {
+        let home = crate::paths::home_dir(&crate::paths::from_process);
+        let xdg = crate::paths::from_process("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map(|dir| dir.join("git").join("config"))
+            .filter(|path| path.exists());
+        Places {
+            home,
+            xdg_git_config: xdg,
+        }
+    }
+}
+
+/// The rows a file-only reading of the machine produces.
+///
+/// The files are the ones kova is able to write into, and the marker is the one
+/// [`Snippet::is_present_in`] looks for -- built from the wiring path found in
+/// the file, so a `~`, `$HOME` or absolute spelling all produce the snippet that
+/// was actually appended. A file with no such line is not kova's business and
+/// produces nothing.
+fn scan(places: &Places) -> Vec<Item> {
+    let Some(home) = &places.home else {
+        return Vec::new();
+    };
+
+    let mut files: Vec<(Kind, PathBuf)> = Vec::new();
+    files.push((Kind::GitconfigInclude, home.join(".gitconfig")));
+    if let Some(xdg) = &places.xdg_git_config {
+        files.push((Kind::GitconfigInclude, xdg.clone()));
+    }
+    for rc in [".zshrc", ".bashrc", ".profile"] {
+        files.push((Kind::ShellPath, home.join(rc)));
+    }
+
+    files
+        .into_iter()
+        .filter_map(|(kind, path)| scanned_item(kind, &path, home))
+        .collect()
+}
+
+/// One file, read for kova's own block.
+fn scanned_item(kind: Kind, path: &Path, home: &Path) -> Option<Item> {
+    let contents = std::fs::read_to_string(path).ok()?;
+    let found = contents
+        .lines()
+        .filter_map(|line| wiring_path(kind, line))
+        .find(|found| names_a_file_kova_generates(kind, found))?;
+
+    let snippet = snippet_from(kind, found, home)?;
+    if !snippet.is_present_in(&contents) {
+        return None;
+    }
+    // The spelling that is really in the file, so the row and the file agree:
+    // `snippet_for` finds the block by looking for this string in the bytes.
+    let marker = snippet
+        .markers
+        .iter()
+        .find(|marker| contents.contains(marker.as_str()))?
+        .clone();
+
+    let entry = Entry {
+        kind,
+        path: path.to_path_buf(),
+        marker: Some(marker),
+        // No time and no copy: nothing was recorded, so there is nothing to say
+        // about when, and a block is undone by its marker rather than a copy.
+        at: String::new(),
+        backup: None,
+    };
+
+    Some(Item {
+        what: describe(&entry),
+        outcome: Outcome::Pending,
+        entry,
+        journaled: false,
+    })
+}
+
+/// Whether a wiring path names a file kova itself generates.
+///
+/// This is what makes the scan a search for kova's block rather than for any
+/// `[include]` at all: `includes.gitconfig` and the `shims` directory are kova's
+/// names, and a line pointing anywhere else is the user's own wiring.
+fn names_a_file_kova_generates(kind: Kind, path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    match kind {
+        Kind::GitconfigInclude => name == "includes.gitconfig",
+        Kind::ShellPath => name == "shims",
+        _ => false,
+    }
+}
+
+/// Whether a hook row still names something `kova guard remove` could act on.
+///
+/// The hook itself, or the hook kova moved aside beside it: the second is what
+/// `guard remove` puts back when someone deleted kova's hook by hand, so it is
+/// still a reason to run the command. Neither is there -- a repository that was
+/// deleted, a clone that moved -- and there is nothing left to remove.
+fn hook_is_there(entry: &Entry) -> bool {
+    entry.path.exists()
+        || entry
+            .path
+            .file_name()
+            .map(|name| {
+                let mut original = name.to_os_string();
+                original.push(crate::guard::ORIGINAL);
+                entry.path.with_file_name(original).exists()
+            })
+            .unwrap_or(false)
 }
 
 /// Undo the pending items, or (with `write` false) print what would be undone.
@@ -183,7 +344,13 @@ pub fn apply(items: &mut [Item], dir: &Path, write: bool) -> Result<(), String> 
             item.outcome = undo(item, dir);
         }
         report(item);
-        if write && matches!(item.outcome, Outcome::Removed | Outcome::AlreadyGone) {
+        // Only a row can be forgotten. An item judged from the file has no row,
+        // and saving the journal for one would create a ledger for writes it
+        // never recorded.
+        if write
+            && item.journaled
+            && matches!(item.outcome, Outcome::Removed | Outcome::AlreadyGone)
+        {
             journal.forget(item.entry.kind, &item.entry.path);
             forgotten = true;
         }
@@ -227,6 +394,30 @@ fn describe(entry: &Entry) -> String {
         Kind::Shim => tf("the shim {}", "包装脚本 {}", &[&path]),
         Kind::Hook => tf("the hook in {}", "{} 里的 hook", &[&path]),
     }
+}
+
+/// The directories the shims were in, once each, in the order the items list
+/// them.
+///
+/// Public because deleting a *directory* is the caller's job and its own
+/// question: `uninstall` deletes the files, and whether the directory they lived
+/// in may go depends on what else is in it, which is a fact about the
+/// filesystem rather than about a row. Taken before the items are undone,
+/// because afterwards the files that named the directory are gone.
+pub fn shim_dirs(items: &[Item]) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for item in items {
+        if item.entry.kind != Kind::Shim {
+            continue;
+        }
+        let Some(parent) = item.entry.path.parent() else {
+            continue;
+        };
+        if !dirs.iter().any(|known| known == parent) {
+            dirs.push(parent.to_path_buf());
+        }
+    }
+    dirs
 }
 
 /// Do one item's work. Only ever called when the item is [`Outcome::Pending`].
@@ -284,8 +475,24 @@ fn undo_block(entry: &Entry) -> Outcome {
     // The block is not in the file: either the user took it out by hand or a
     // previous run did. Nothing to write, and the row is stale rather than
     // undone -- `apply` forgets it either way.
+    //
+    // Unless the marker is in the bytes and only its *shape* is unfamiliar: a
+    // hand-edited `include.path = ...`, a trailing comment after the `export`.
+    // Git and the shell read both, so the block is still wired, and calling
+    // that "already gone" would forget the row while leaving it in the file
+    // (R8, Review Focus 1).
     let Some(snippet) = snippet_for(entry.kind, &existing, marker) else {
-        return Outcome::AlreadyGone;
+        return if existing.contains(marker) {
+            Outcome::NeedsManual(
+                t(
+                    "found kova's marker in a form kova cannot parse; remove that block by hand",
+                    "找到了 kova 的 marker，但写法 kova 解析不了；请手动删除那一段",
+                )
+                .to_string(),
+            )
+        } else {
+            Outcome::AlreadyGone
+        };
     };
 
     let mut updated = existing;
@@ -304,17 +511,23 @@ fn undo_block(entry: &Entry) -> Outcome {
     }
 }
 
-/// Put the pre-rewrite copy back.
+/// Put the servers kova wrapped back the way they were.
 ///
-/// The copy is the undo here because a rewrite replaces a value inside a JSON
-/// document kova has no other handle on. Two things stop it from being a blunt
-/// overwrite:
+/// The undo is the inverse of the rewrite, not the copy filed before it: a
+/// rewrite replaced a value inside a JSON document, and writing the copy over
+/// the whole file would take every server, `env` block and hand-written key the
+/// user added after kova ran along with it (spec: undo is "remove the block",
+/// not "restore the backup"). What kova substituted is still in the file -- the
+/// command it wrapped is the first argument after `exec --` -- so unwrapping
+/// reads it back out of there.
 ///
-/// - the marker kova recorded (the path it substituted) must still be in the
-///   file. If it is not, the user has already put the original back, and
-///   writing an older copy over that would undo their edit (Review Focus 5);
-/// - the copy must still be there. A row with no copy, or one whose copy has
-///   been deleted, is reported and the file is left alone.
+/// Two things keep it from being a blunt rewrite anyway:
+///
+/// - only servers whose `command` is kova's are touched, so another tool's
+///   `exec --` wrapper and every server kova never rewrote stay as they are;
+/// - the file is left alone and the copy named instead when nothing of kova's
+///   can be undone -- already reverted by hand, or rewritten into a shape kova
+///   cannot read. That is the one job the filed copy has (Review Focus 5).
 fn undo_rewrite(entry: &Entry, dir: &Path) -> Outcome {
     let path = &entry.path;
     let current = match std::fs::read_to_string(path) {
@@ -329,45 +542,38 @@ fn undo_rewrite(entry: &Entry, dir: &Path) -> Outcome {
         }
     };
 
-    let Some(backup) = &entry.backup else {
-        return Outcome::NeedsManual(
-            t(
-                "no copy of the file was filed when it was rewritten, so the original \
-                 command cannot be restored by kova",
-                "改写时没有留存文件副本，因此 kova 无法还原原来的 command",
-            )
-            .to_string(),
-        );
-    };
-    let copy = match filed_copy(dir, backup) {
-        Some(copy) => copy,
-        None => return copy_outside(dir, backup),
-    };
-
-    if let Some(marker) = entry.marker.as_deref() {
-        if !current.contains(marker) {
-            return Outcome::NeedsManual(tf(
-                "kova's rewrite is no longer in {} -- it looks as if the original was \
-                 already put back, so the file was left as it is (the copy is at {})",
-                "{} 里已经没有 kova 的改写了 —— 看起来原内容已经被放回去，因此保持原样\
-                 （副本在 {}）",
-                &[&path.display(), &copy.display()],
-            ));
-        }
-    }
-
-    let original = match std::fs::read_to_string(&copy) {
-        Ok(original) => original,
+    let reference = copy_reference(dir, entry.backup.as_deref());
+    let done = match crate::mcp::unwrap(&current, entry.marker.as_deref()) {
+        Ok(done) => done,
+        // Not JSON kova can read: the servers are still wrapped, and kova has no
+        // way to take them out of bytes it cannot parse.
         Err(error) => {
             return Outcome::NeedsManual(tf(
-                "the copy at {} could not be read ({}), so {} was left exactly as it is",
-                "无法读取 {} 的副本（{}），因此 {} 保持原样未动",
-                &[&copy.display(), &error, &path.display()],
+                "{} could not be read as JSON ({}), so kova's rewrite was left in it: {}",
+                "无法把 {} 当作 JSON 读取（{}），因此 kova 的改写仍然在里面：{}",
+                &[&path.display(), &error.to_string(), &reference],
             ))
         }
     };
 
-    match installed::write_atomic(path, &original) {
+    if !done.unclear.is_empty() {
+        return Outcome::NeedsManual(tf(
+            "{} still launches {} through kova in a form kova cannot undo: {}",
+            "{} 里 {} 仍通过 kova 启动，但写法 kova 无法撤销：{}",
+            &[&path.display(), &done.unclear.join(", "), &reference],
+        ));
+    }
+
+    if done.restored.is_empty() {
+        return Outcome::NeedsManual(tf(
+            "kova's rewrite is no longer in {} in a form kova can undo, so the file was left \
+             as it is: {}",
+            "{} 里已经没有 kova 能撤销的改写了，因此保持原样未动：{}",
+            &[&path.display(), &reference],
+        ));
+    }
+
+    match installed::write_atomic(path, &done.json) {
         Ok(()) => Outcome::Removed,
         Err(error) => Outcome::NeedsManual(error),
     }
@@ -389,22 +595,43 @@ fn undo_shim(path: &Path) -> Outcome {
 /// The copy filed for a rewritten file, when the row's path stays inside `dir`.
 ///
 /// A row is a file on disk like any other, and a hand-edited one must not be
-/// able to point `backup` at `../../.ssh/id_ed25519`: a restore reads the whole
-/// copy and writes it over the user's config, so the copy has to be one kova
-/// filed. `None` means "this is not kova's path", which the caller reports
-/// instead of reading.
+/// able to point `backup` at `../../.ssh/id_ed25519`. Nothing is read from the
+/// copy any more -- the undo is the un-wrap -- so this guards a *name*: a path
+/// kova prints as "the copy kova filed" has to be one kova filed, or the message
+/// sends a person somewhere kova never wrote. `None` means "this is not kova's
+/// path", which the caller reports instead of naming.
 fn filed_copy(dir: &Path, backup: &Path) -> Option<PathBuf> {
     let copy = resolve(&dir.join(backup));
     copy.starts_with(resolve(dir)).then_some(copy)
 }
 
-/// The row's copy is not inside kova's directory: reported, never read.
-fn copy_outside(dir: &Path, backup: &Path) -> Outcome {
-    Outcome::NeedsManual(tf(
-        "the copy at {} is outside kova's own directory, so it was not read",
-        "{} 的副本在 kova 自己的目录之外，因此没有读取",
-        &[&dir.join(backup).display()],
-    ))
+/// Where the pre-rewrite copy is, in a sentence, for a report that cannot act on
+/// it.
+///
+/// The copy is a reference for a person, never something this command writes:
+/// `uninstall` un-wraps the servers, and only reaches for the copy when the file
+/// is no longer shaped like kova's own output.
+fn copy_reference(dir: &Path, backup: Option<&Path>) -> String {
+    let Some(backup) = backup else {
+        return t(
+            "no copy was filed when it was rewritten",
+            "改写时没有留存副本",
+        )
+        .to_string();
+    };
+    match filed_copy(dir, backup) {
+        Some(copy) => tf(
+            "the copy filed before the write is at {}",
+            "写入前的副本在 {}",
+            &[&copy.display()],
+        ),
+        None => tf(
+            "the copy the journal names is outside kova's own directory, so kova will not \
+             point at it",
+            "记账里写的副本在 kova 自己的目录之外，因此 kova 不会指向它",
+            &[],
+        ),
+    }
 }
 
 /// A path with `.` and `..` folded in, without touching the filesystem.
@@ -450,17 +677,7 @@ fn snippet_for(kind: Kind, contents: &str, marker: &str) -> Option<Snippet> {
     // A stand-in home: only the spelling matters, and this one makes
     // `~/x` and `$HOME/x` come back out exactly as they went in.
     const SOME_HOME: &str = "/home";
-    let home = Path::new(SOME_HOME);
-    let path = match after_home(spelling) {
-        Some(rest) => home.join(rest),
-        None => PathBuf::from(spelling),
-    };
-
-    let mut snippet = match kind {
-        Kind::GitconfigInclude => Snippet::gitconfig_include(&path, home),
-        Kind::ShellPath => Snippet::path_export(&path, home),
-        _ => return None,
-    };
+    let mut snippet = snippet_from(kind, spelling, Path::new(SOME_HOME))?;
 
     // The one line the file actually holds, verbatim -- but only when the rest
     // of the block above it is kova's own text, because that is the whole
@@ -497,6 +714,26 @@ fn snippet_for(kind: Kind, contents: &str, marker: &str) -> Option<Snippet> {
     }
 
     Some(snippet)
+}
+
+/// The snippet `init` writes for the wiring path `found`, spelled as a file
+/// spells it, under `home`.
+///
+/// `home` is a parameter rather than a constant because two callers have
+/// different things to say about it: undo has no home (it must not guess where
+/// `~` was, so it passes a stand-in that reproduces both spellings exactly), and
+/// the fallback scan has the real one, whose only use is to rebuild the markers
+/// `Snippet::is_present_in` looks for.
+fn snippet_from(kind: Kind, found: &str, home: &Path) -> Option<Snippet> {
+    let path = match after_home(found) {
+        Some(rest) => home.join(rest),
+        None => PathBuf::from(found),
+    };
+    match kind {
+        Kind::GitconfigInclude => Some(Snippet::gitconfig_include(&path, home)),
+        Kind::ShellPath => Some(Snippet::path_export(&path, home)),
+        _ => None,
+    }
 }
 
 /// Whether the lines kova writes above the wiring line are there in `contents`.

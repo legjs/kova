@@ -917,6 +917,11 @@ fn an_init_write_puts_both_edits_in_the_journal() {
         kinds.contains(&kova::installed::Kind::ShellPath),
         "the shell rc edit must be journaled; got {kinds:?} in:\n{text}"
     );
+    assert!(
+        kinds.contains(&kova::installed::Kind::Shim),
+        "the shims `init` wrote must be journaled too, or nothing can delete them; \
+         got {kinds:?} in:\n{text}"
+    );
 
     let include = journal
         .entries()
@@ -993,5 +998,89 @@ fn the_journal_follows_kova_config() {
         std::fs::read_to_string(elsewhere.path().join(&backup)).unwrap(),
         "[user]\n\tname = Someone\n",
         "the copy must sit beside the journal"
+    );
+}
+
+/// The guard is deliberately not installed by `init`, which makes this line the
+/// only place it is mentioned -- and `--write` is the path people actually run,
+/// so a hint printed only on the dry run is a hint nobody sees.
+#[test]
+fn init_write_prints_the_guard_hint_too() {
+    let home = fresh_home();
+    kova(
+        home.path(),
+        &["init", "--write"],
+        &std::env::var("PATH").unwrap_or_default(),
+    );
+    let fakes = complete_setup(home.path());
+
+    let out = kova(home.path(), &["init", "--write"], &fakes.path());
+    let text = stdout(&out);
+    assert!(out.status.success(), "{text}");
+
+    let hint = text
+        .find("`kova guard install`")
+        .unwrap_or_else(|| panic!("`init --write` must mention the guard: {text}"));
+    assert!(
+        text[hint..].contains('['),
+        "the hint comes before doctor's own report: {text}"
+    );
+}
+
+/// The acceptance criterion the spec names: `init --write` then
+/// `uninstall --write` puts both files back to the bytes they had -- and the
+/// lines a person added in between stay.
+///
+/// This is the seam no other test crosses: `init` writes the wiring with a `~`
+/// spelling (`$HOME` in the rc file) and `uninstall` rebuilds that exact block
+/// from what it finds in the file. A regression on either side shows up here and
+/// nowhere else.
+#[test]
+fn init_write_then_uninstall_write_returns_the_files_to_their_bytes() {
+    let home = fresh_home();
+    kova(
+        home.path(),
+        &["init", "--write"],
+        &std::env::var("PATH").unwrap_or_default(),
+    );
+    let fakes = complete_setup(home.path());
+    let gitconfig = home.path().join(".gitconfig");
+    let zshrc = home.path().join(".zshrc");
+    let before = (
+        std::fs::read_to_string(&gitconfig).unwrap(),
+        std::fs::read_to_string(&zshrc).unwrap(),
+    );
+
+    let init = kova(home.path(), &["init", "--write"], &fakes.path());
+    assert!(init.status.success(), "{}", stdout(&init));
+
+    let wired = std::fs::read_to_string(&gitconfig).unwrap();
+    assert!(
+        wired.contains("path = ~/"),
+        "the block is written with a `~` spelling, which is the one uninstall has to rebuild: {wired}"
+    );
+    assert!(
+        std::fs::read_to_string(&zshrc).unwrap().contains("$HOME/"),
+        "the PATH line is written with `$HOME`"
+    );
+
+    // What a person does next: adds their own lines, in both files.
+    std::fs::write(&gitconfig, format!("{wired}[alias]\n\tco = checkout\n")).unwrap();
+    let rc = std::fs::read_to_string(&zshrc).unwrap();
+    std::fs::write(&zshrc, format!("{rc}alias gs='git status'\n")).unwrap();
+
+    let out = kova(home.path(), &["uninstall", "--write"], &fakes.path());
+    let text = stdout(&out);
+    assert!(out.status.success(), "{text}");
+
+    assert_eq!(
+        std::fs::read_to_string(&gitconfig).unwrap(),
+        format!("{}[alias]\n\tco = checkout\n", before.0),
+        "kova's block came out and the user's line stayed: {text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&zshrc).unwrap(),
+        format!("{}alias gs='git status'\n", before.1),
+        "kova's PATH line came out and the user's line stayed: {text}"
     );
 }

@@ -508,3 +508,61 @@ fn an_atomic_write_to_a_dangling_symlink_is_an_error_and_leaves_the_link() {
     );
     assert!(!missing.exists(), "guessed a target and wrote it");
 }
+
+/// A row describes what is on the machine now, so a second write to the same
+/// file replaces it -- except for a rewrite, whose copy is the file from
+/// *before kova first touched it*. A second `mcp sync --write` files a copy that
+/// already holds kova's wrapper, and pointing the row at that one would leave
+/// the un-wrap comparing itself against itself.
+#[test]
+fn a_second_rewrite_keeps_the_earliest_copy_and_the_newest_marker() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut journal = Journal::load(dir.path());
+
+    let mut first = entry(Kind::McpRewrite, "/repo/.mcp.json");
+    first.backup = Some(PathBuf::from("backups/first/.mcp.json"));
+    first.marker = Some("/usr/local/bin/kova".into());
+    journal.record(first);
+
+    let mut second = entry(Kind::McpRewrite, "/repo/.mcp.json");
+    second.backup = Some(PathBuf::from("backups/second/.mcp.json"));
+    second.marker = Some("/opt/homebrew/bin/kova".into());
+    second.at = "2026-12-26T10:00:00Z".into();
+    journal.record(second);
+
+    assert_eq!(journal.entries().len(), 1, "one file, one row");
+    let row = &journal.entries()[0];
+    assert_eq!(
+        row.backup.as_deref(),
+        Some(std::path::Path::new("backups/first/.mcp.json")),
+        "the copy from before the first write is the one an undo wants"
+    );
+    assert_eq!(
+        row.marker.as_deref(),
+        Some("/opt/homebrew/bin/kova"),
+        "the marker names what is in the file now"
+    );
+    assert_eq!(row.at, "2026-12-26T10:00:00Z");
+}
+
+/// The block kinds are the opposite: a second `init --write` over the same
+/// gitconfig is the same block with a newer copy, so the row follows it.
+#[test]
+fn a_second_block_write_replaces_the_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut journal = Journal::load(dir.path());
+
+    let mut first = entry(Kind::GitconfigInclude, "/home/x/.gitconfig");
+    first.backup = Some(PathBuf::from("backups/first/gitconfig"));
+    journal.record(first);
+
+    let mut second = entry(Kind::GitconfigInclude, "/home/x/.gitconfig");
+    second.backup = Some(PathBuf::from("backups/second/gitconfig"));
+    journal.record(second);
+
+    assert_eq!(journal.entries().len(), 1);
+    assert_eq!(
+        journal.entries()[0].backup.as_deref(),
+        Some(std::path::Path::new("backups/second/gitconfig"))
+    );
+}

@@ -74,6 +74,102 @@ fn is_wrapped(server: &Map<String, Value>) -> bool {
     matches!(args.first(), Some(Value::String(first)) if first == "exec")
 }
 
+/// What [`unwrap`] found in a document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unwrapped {
+    /// The document with kova's wrappers taken back out.
+    pub json: String,
+    /// The servers whose original command and arguments were put back.
+    pub restored: Vec<String>,
+    /// Servers that still launch through kova in a shape kova cannot undo:
+    /// `exec --` with nothing after it, or an argument that is not a string.
+    /// Left exactly as they are, and named so the caller can say so.
+    pub unclear: Vec<String>,
+}
+
+/// Take kova's wrappers back out of a document -- the inverse of [`wrap`].
+///
+/// A server kova rewrapped carries its own undo: the command it now runs is
+/// kova, its first two arguments are the `exec --` kova put there, and the next
+/// one is the command that was substituted. Reading that back out of the file,
+/// rather than writing the copy filed before the rewrite over the whole
+/// document, is what keeps everything the user added since -- a second server,
+/// an `env` block, a key in the server kova wrapped -- exactly as it is. The
+/// spec is explicit that undo is "remove the block", never "restore the
+/// backup".
+///
+/// `kova_path` is the path the journal recorded (the string kova substituted,
+/// which is also the row's marker). A server counts as kova's when its command
+/// names that path, or names a file of the same name: kova installed somewhere
+/// else is still the wrapper that was put there, and a server launching some
+/// other program with `exec --` is not kova's to unwrap.
+///
+/// The document is re-serialized only when something was restored, so a file
+/// with no wrapper of kova's is not reformatted for nothing.
+pub fn unwrap(json: &str, kova_path: Option<&str>) -> Result<Unwrapped, McpError> {
+    let mut doc: Value = serde_json::from_str(json)?;
+    let mut restored = Vec::new();
+    let mut unclear = Vec::new();
+
+    if let Some(Value::Object(servers)) = doc.get_mut("mcpServers") {
+        for (name, server) in servers.iter_mut() {
+            let Value::Object(server) = server else {
+                continue;
+            };
+            let Some(Value::Array(args)) = server.get("args") else {
+                continue;
+            };
+            let Some(command) = server.get("command").and_then(Value::as_str) else {
+                continue;
+            };
+            let opens_kova_exec = args.first().and_then(Value::as_str) == Some("exec")
+                && args.get(1).and_then(Value::as_str) == Some("--");
+            if !opens_kova_exec || !is_kova_path(command, kova_path) {
+                continue;
+            }
+
+            let Some(Value::String(original)) = args.get(2) else {
+                unclear.push(name.clone());
+                continue;
+            };
+            let rest: Vec<Value> = args[3..].to_vec();
+
+            server.insert("command".to_string(), Value::String(original.clone()));
+            server.insert("args".to_string(), Value::Array(rest));
+            restored.push(name.clone());
+        }
+    }
+
+    Ok(Unwrapped {
+        json: if restored.is_empty() {
+            json.to_string()
+        } else {
+            serde_json::to_string_pretty(&doc)?
+        },
+        restored,
+        unclear,
+    })
+}
+
+/// Whether a server's `command` is kova itself.
+///
+/// The full path when the journal remembered it, and the file name as the
+/// fallback for both spellings of "the same program installed somewhere else":
+/// a row written before kova moved, and a row with no marker at all.
+fn is_kova_path(command: &str, kova_path: Option<&str>) -> bool {
+    // Both separators, for the reason `shim::matches_any` gives: `Path` on unix
+    // does not treat a backslash as one, so a Windows path arrives as one long
+    // file name.
+    fn file_name(path: &str) -> &str {
+        let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+        file.strip_suffix(".exe").unwrap_or(file)
+    }
+    match kova_path {
+        Some(path) => command == path || file_name(command) == file_name(path),
+        None => file_name(command) == "kova",
+    }
+}
+
 /// Rewrite provider servers to launch through `kova exec`.
 ///
 /// Returns the new document and the names of the servers changed. Servers that
