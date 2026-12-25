@@ -643,7 +643,7 @@ jj new
 - Produces:
   - `pub struct Identity { pub name: Option<String>, pub email: Option<String>, pub pinned: bool }`
   - `pub enum Verdict { Ok, Warn(String), Refuse(String) }`（`String` 是给人看的解释 + 可复制的修复命令，已含 `git -C <repo> config ...`）
-  - `pub fn verdict(account: &Account, identity: &Identity, accounts: &[Account], repo: &str) -> Verdict`
+  - `pub fn verdict(account: &Account, identity: &Identity, accounts: &[Account], defaults: &Defaults, repo: &str) -> Verdict`（唯一的公开入口；name 与 `account.gitName`，缺省用 `defaults.gitName` 比对，不能跳过）
 
 - [ ] **Step 1: 写失败的测试**
 
@@ -680,6 +680,7 @@ fn a_personal_email_on_a_work_repository_is_refused_with_the_fix() {
         &account("Work"),
         &Identity { name: Some("Me".into()), email: Some("me@personal.dev".into()), pinned: true },
         &Config::parse(ACCOUNTS).unwrap().accounts,
+        &Config::parse(ACCOUNTS).unwrap().defaults,
         "/repo",
     );
 
@@ -703,6 +704,7 @@ fn a_noreply_address_is_not_a_second_account() {
             pinned: true,
         },
         &Config::parse(ACCOUNTS).unwrap().accounts,
+        &Config::parse(ACCOUNTS).unwrap().defaults,
         "/repo",
     );
     assert!(matches!(verdict, Verdict::Ok));
@@ -714,6 +716,7 @@ fn an_identity_inherited_from_the_global_config_is_a_warning() {
         &account("Work"),
         &Identity { name: None, email: Some("me@personal.dev".into()), pinned: false },
         &Config::parse(ACCOUNTS).unwrap().accounts,
+        &Config::parse(ACCOUNTS).unwrap().defaults,
         "/repo",
     );
     assert!(matches!(verdict, Verdict::Warn(_)), "got {verdict:?}");
@@ -725,6 +728,7 @@ fn a_matching_identity_passes() {
         &account("Work"),
         &Identity { name: Some("Me".into()), email: Some("me@example-corp.com".into()), pinned: true },
         &Config::parse(ACCOUNTS).unwrap().accounts,
+        &Config::parse(ACCOUNTS).unwrap().defaults,
         "/repo",
     );
     assert!(matches!(verdict, Verdict::Ok));

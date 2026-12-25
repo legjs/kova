@@ -60,12 +60,15 @@ pub fn author_name<'a>(account: &'a Account, defaults: &'a Defaults) -> Option<&
 /// Decide what to say about `identity` for a repository owned by `account`.
 ///
 /// `accounts` is every declared account, because a foreign email is only
-/// recognisable against the others. `repo` is the repository path as the user
-/// would type it; it appears in the fix command.
+/// recognisable against the others. `defaults` is the `[defaults]` table of the
+/// same file, so the name is judged against `account.gitName` *or*
+/// `defaults.gitName` -- the resolution `sync` and `doctor` use. `repo` is the
+/// repository path as the user would type it; it appears in the fix command.
 ///
-/// The name is judged against `account.git_name` alone. Callers holding the
-/// whole [`Config`](crate::config::Config) should use
-/// [`verdict_with_defaults`], which also honours `defaults.gitName`.
+/// This is the only entry point on purpose: a variant that took no
+/// [`Defaults`] would silently stop checking names for exactly the accounts
+/// that rely on `defaults.gitName`, which is the wrong-but-quiet failure R8
+/// rules out.
 ///
 /// This answers the identity question only; call [`ssh_verdict`] with the
 /// repository's `core.sshCommand` for the ssh question.
@@ -73,25 +76,7 @@ pub fn verdict(
     account: &Account,
     identity: &Identity,
     accounts: &[Account],
-    repo: &str,
-) -> Verdict {
-    decide(
-        account,
-        account.git_name.as_deref(),
-        identity,
-        accounts,
-        repo,
-    )
-}
-
-/// [`verdict`], with `defaults.gitName` standing in for an account that
-/// declares no name of its own -- the same resolution `sync` and `doctor` use,
-/// so the guard cannot disagree with them about what the name should be.
-pub fn verdict_with_defaults(
-    account: &Account,
     defaults: &Defaults,
-    identity: &Identity,
-    accounts: &[Account],
     repo: &str,
 ) -> Verdict {
     decide(
@@ -126,8 +111,16 @@ pub fn verdict_with_defaults(
 /// A different spelling of the same file (`~/.ssh/id_ed25519_work` written as
 /// `/Users/me/.ssh/id_ed25519_work`, or a symlink) reads as a mismatch: proving
 /// two paths are the same key needs the filesystem, and this function is pure.
-/// The refusal is not silent and its fix is the correct command, so following
-/// it settles the question either way.
+/// The refusal is not silent and its fix is the command that settles it:
+/// `ssh -i <key> -o IdentitiesOnly=yes`. `-i` alone would not, because ssh
+/// still offers the agent and its default identity files afterwards, so the
+/// wrong account can win anyway; `IdentitiesOnly` is what pins the choice.
+///
+/// The fix replaces `core.sshCommand` wholesale, and the refusal says so and
+/// names the command it replaces: merging options it does not understand
+/// (a `ProxyCommand` for a bastion, a port, a wrapper's flags) by string
+/// surgery would produce a half-correct command, and a user told plainly what
+/// was replaced can put back what they still need.
 pub fn ssh_verdict(account: &Account, ssh_command: Option<&str>, repo: &str) -> Verdict {
     let Some(key) = account
         .ssh_key
@@ -139,10 +132,12 @@ pub fn ssh_verdict(account: &Account, ssh_command: Option<&str>, repo: &str) -> 
     };
 
     let command = ssh_command.unwrap_or_default().trim();
+    // `-i` alone leaves ssh free to try the agent and its default keys first;
+    // `IdentitiesOnly` is the option that actually makes this key the one used.
     let fix = format!(
         "git -C {} config core.sshCommand {}",
         quoted(repo),
-        quoted(&format!("ssh -i {key}"))
+        quoted(&format!("ssh -i {key} -o IdentitiesOnly=yes"))
     );
 
     if command.is_empty() {
@@ -162,6 +157,16 @@ pub fn ssh_verdict(account: &Account, ssh_command: Option<&str>, repo: &str) -> 
         ));
     }
 
+    // The authoritative parse first: a command that spells the key out is
+    // compared as a path, so `-i<key>` and `-i '<key>'` -- spellings a plain
+    // text match refuses -- read the same as `-i <key>`. A correct
+    // configuration must never be refused (R8).
+    if identity_file(command).is_some_and(|found| found == key) {
+        return Verdict::Ok;
+    }
+    // The text match stays as the fallback for the spellings `identity_file`
+    // cannot parse (a key behind a wrapper, `IdentityFile` in an `-o` word it
+    // does not split).
     if mentions(command, key) {
         return Verdict::Ok;
     }
@@ -180,13 +185,21 @@ pub fn ssh_verdict(account: &Account, ssh_command: Option<&str>, repo: &str) -> 
         ),
     };
 
+    let replaces = crate::cli_i18n::tf(
+        "this repository's current core.sshCommand is {}, and the fix below replaces it \
+         whole: put back anything it still needs (a ProxyCommand, a port, a wrapper's flags)",
+        "本仓库现在的 core.sshCommand 是 {}，下面的修复会整条替换它：它还需要的东西\
+         （ProxyCommand、端口、包装脚本的参数）请自行加回",
+        &[&command],
+    );
+
     Verdict::Refuse(compose(
         crate::cli_i18n::t(
             "kova guard: refusing to push with an ssh key that is not this account's",
             "kova guard: 拒绝用不属于这个账号的 ssh 密钥推送",
         )
         .to_string(),
-        &[problem],
+        &[problem, replaces],
         &[fix],
     ))
 }
@@ -200,7 +213,7 @@ fn mentions(command: &str, key: &str) -> bool {
     while let Some(at) = command[from..].find(key) {
         let start = from + at;
         let end = start + key.len();
-        let before = command[..start].chars().next_back().is_none_or(boundary);
+        let before = at_boundary(command, start);
         let after = command[end..].chars().next().is_none_or(boundary);
         if before && after {
             return true;
@@ -208,6 +221,29 @@ fn mentions(command: &str, key: &str) -> bool {
         from = end;
     }
     false
+}
+
+/// Whether the key starting at `start` begins a word: at the start of the
+/// command, after whitespace or a quote, after `=`, or right after the `-i`
+/// flag it is the argument of (`ssh -i~/.ssh/work`, which `identity_file`
+/// parses too, so the two helpers must not disagree about it).
+fn at_boundary(command: &str, start: usize) -> bool {
+    let boundary = |c: char| c.is_whitespace() || matches!(c, '=' | '"' | '\'');
+    match command[..start].chars().next_back() {
+        None => true,
+        Some(c) if boundary(c) => true,
+        Some('i') => {
+            // `-i` is two bytes and the `-` must open the word, or `foo-i` would
+            // count as the flag.
+            let flag = &command[..start - 1];
+            flag.ends_with('-')
+                && flag[..flag.len() - 1]
+                    .chars()
+                    .next_back()
+                    .is_none_or(boundary)
+        }
+        Some(_) => false,
+    }
 }
 
 /// The key `command` points at, when it is spelled out: `-i <path>`, `-i<path>`
@@ -374,6 +410,16 @@ mod tests {
         ));
         assert!(!mentions("ssh -i ~/.ssh/working", "~/.ssh/work"));
         assert!(!mentions("ssh -i ~/.ssh/work-old", "~/.ssh/work"));
+    }
+
+    #[test]
+    fn the_unspaced_i_flag_is_a_boundary_too() {
+        // `identity_file` parses `-i<path>`, so `mentions` must not call it a
+        // mismatch: a correct command may never be refused (R8).
+        assert!(mentions("ssh -i~/.ssh/work", "~/.ssh/work"));
+        assert!(mentions("ssh -o X=1 -i~/.ssh/work", "~/.ssh/work"));
+        // The flag has to open the word: `x-i` is not `-i`.
+        assert!(!mentions("ssh /bin/x-i~/.ssh/work", "~/.ssh/work"));
     }
 
     #[test]

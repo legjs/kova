@@ -7,7 +7,7 @@
 //! globally is exactly what this project refuses to do (R9).
 
 use kova::config::{Account, Config};
-use kova::guard::{ssh_verdict, verdict, verdict_with_defaults, Identity, Verdict};
+use kova::guard::{ssh_verdict, verdict, Identity, Verdict};
 
 const ACCOUNTS: &str = r#"
     [defaults]
@@ -74,28 +74,25 @@ const SSH: &str = r#"
     match = ["github.com/example-corp/**"]
 "#;
 
+fn config(text: &str) -> Config {
+    Config::parse(text).unwrap()
+}
+
 fn account(name: &str) -> Account {
-    Config::parse(ACCOUNTS)
-        .unwrap()
-        .account(name)
-        .cloned()
-        .unwrap()
+    config(ACCOUNTS).account(name).cloned().unwrap()
 }
 
 fn named(name: &str) -> Account {
-    Config::parse(NAMED)
-        .unwrap()
-        .account(name)
-        .cloned()
-        .unwrap()
+    config(NAMED).account(name).cloned().unwrap()
 }
 
 fn ssh(name: &str) -> Account {
-    Config::parse(SSH).unwrap().account(name).cloned().unwrap()
+    config(SSH).account(name).cloned().unwrap()
 }
 
 #[test]
 fn a_personal_email_on_a_work_repository_is_refused_with_the_fix() {
+    let config = config(ACCOUNTS);
     let verdict = verdict(
         &account("Work"),
         &Identity {
@@ -103,7 +100,8 @@ fn a_personal_email_on_a_work_repository_is_refused_with_the_fix() {
             email: Some("me@personal.dev".into()),
             pinned: true,
         },
-        &Config::parse(ACCOUNTS).unwrap().accounts,
+        &config.accounts,
+        &config.defaults,
         "/repo",
     );
 
@@ -124,6 +122,7 @@ fn a_personal_email_on_a_work_repository_is_refused_with_the_fix() {
 #[test]
 fn a_noreply_address_is_not_a_second_account() {
     // The口径: only cross-account confusion is refused.
+    let config = config(ACCOUNTS);
     let verdict = verdict(
         &account("Work"),
         &Identity {
@@ -131,7 +130,8 @@ fn a_noreply_address_is_not_a_second_account() {
             email: Some("12345+me@users.noreply.github.com".into()),
             pinned: true,
         },
-        &Config::parse(ACCOUNTS).unwrap().accounts,
+        &config.accounts,
+        &config.defaults,
         "/repo",
     );
     assert!(matches!(verdict, Verdict::Ok));
@@ -139,6 +139,7 @@ fn a_noreply_address_is_not_a_second_account() {
 
 #[test]
 fn an_identity_inherited_from_the_global_config_is_a_warning() {
+    let config = config(ACCOUNTS);
     let verdict = verdict(
         &account("Work"),
         &Identity {
@@ -146,7 +147,8 @@ fn an_identity_inherited_from_the_global_config_is_a_warning() {
             email: Some("me@personal.dev".into()),
             pinned: false,
         },
-        &Config::parse(ACCOUNTS).unwrap().accounts,
+        &config.accounts,
+        &config.defaults,
         "/repo",
     );
     assert!(matches!(verdict, Verdict::Warn(_)), "got {verdict:?}");
@@ -204,6 +206,12 @@ fn the_accounts_own_ssh_key_passes() {
         "ssh -i ~/.ssh/id_ed25519_work",
         "ssh -i ~/.ssh/id_ed25519_work -o IdentitiesOnly=yes",
         "ssh -o StrictHostKeyChecking=yes -i ~/.ssh/id_ed25519_work",
+        // The spellings `identity_file` parses: no space after `-i`, and a
+        // quoted path. A correct configuration must never be refused (R8).
+        "ssh -i~/.ssh/id_ed25519_work",
+        "ssh -i~/.ssh/id_ed25519_work -o IdentitiesOnly=yes",
+        "ssh -i '~/.ssh/id_ed25519_work'",
+        "ssh -i \"~/.ssh/id_ed25519_work\"",
     ] {
         assert!(
             matches!(
@@ -234,6 +242,30 @@ fn another_accounts_ssh_key_is_refused_with_the_fix() {
             );
             // Per repository, never a global switch (R9).
             assert!(!message.contains("--global"), "{message}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_fix_pins_the_key_and_says_what_it_replaces() {
+    // `-i` alone does not settle it -- ssh still offers the agent and its
+    // default keys -- and replacing `core.sshCommand` wholesale drops a
+    // ProxyCommand, a port or a wrapper's flags. So the fix carries
+    // `IdentitiesOnly=yes` and the message names the command being replaced
+    // instead of half-merging options it does not understand.
+    let current = "ssh -o ProxyCommand='ssh -W %h:%p bastion' -i ~/.ssh/id_ed25519_personal";
+    let verdict = ssh_verdict(&ssh("Work"), Some(current), "/repo");
+
+    match verdict {
+        Verdict::Refuse(message) => {
+            assert!(message.contains("IdentitiesOnly=yes"), "{message}");
+            assert!(
+                message.contains("ssh -i ~/.ssh/id_ed25519_work -o IdentitiesOnly=yes"),
+                "{message}"
+            );
+            assert!(message.contains(current), "{message}");
+            assert!(message.contains("replaces it"), "{message}");
         }
         other => panic!("expected a refusal, got {other:?}"),
     }
@@ -281,6 +313,7 @@ fn an_ssh_command_without_a_visible_key_still_names_the_right_one() {
 
 #[test]
 fn a_matching_identity_passes() {
+    let config = config(ACCOUNTS);
     let verdict = verdict(
         &account("Work"),
         &Identity {
@@ -288,7 +321,8 @@ fn a_matching_identity_passes() {
             email: Some("me@example-corp.com".into()),
             pinned: true,
         },
-        &Config::parse(ACCOUNTS).unwrap().accounts,
+        &config.accounts,
+        &config.defaults,
         "/repo",
     );
     assert!(matches!(verdict, Verdict::Ok));
@@ -298,6 +332,7 @@ fn a_matching_identity_passes() {
 fn a_warning_carries_the_same_copyable_fix_as_a_refusal() {
     // A warning that names the problem but not the fix teaches people to
     // reach for `--no-verify` instead of for the fix.
+    let config = config(ACCOUNTS);
     let verdict = verdict(
         &account("Work"),
         &Identity {
@@ -305,7 +340,8 @@ fn a_warning_carries_the_same_copyable_fix_as_a_refusal() {
             email: Some("me@personal.dev".into()),
             pinned: false,
         },
-        &Config::parse(ACCOUNTS).unwrap().accounts,
+        &config.accounts,
+        &config.defaults,
         "/repo",
     );
 
@@ -326,6 +362,7 @@ fn a_warning_carries_the_same_copyable_fix_as_a_refusal() {
 fn the_accounts_own_email_in_another_case_is_not_a_foreign_email() {
     // Emails are matched the way the rest of the CLI matches them, so a
     // capitalised spelling of the account's own address is not a second account.
+    let config = config(ACCOUNTS);
     let verdict = verdict(
         &account("Work"),
         &Identity {
@@ -333,7 +370,8 @@ fn the_accounts_own_email_in_another_case_is_not_a_foreign_email() {
             email: Some("ME@Example-Corp.com".into()),
             pinned: true,
         },
-        &Config::parse(ACCOUNTS).unwrap().accounts,
+        &config.accounts,
+        &config.defaults,
         "/repo",
     );
     assert!(matches!(verdict, Verdict::Ok), "got {verdict:?}");
@@ -341,6 +379,7 @@ fn the_accounts_own_email_in_another_case_is_not_a_foreign_email() {
 
 #[test]
 fn a_name_pinned_in_the_repository_is_refused_with_the_fix() {
+    let config = config(NAMED);
     let verdict = verdict(
         &named("Work"),
         &Identity {
@@ -348,7 +387,8 @@ fn a_name_pinned_in_the_repository_is_refused_with_the_fix() {
             email: Some("jane@example-corp.com".into()),
             pinned: true,
         },
-        &Config::parse(NAMED).unwrap().accounts,
+        &config.accounts,
+        &config.defaults,
         "/repo",
     );
 
@@ -368,6 +408,7 @@ fn a_name_pinned_in_the_repository_is_refused_with_the_fix() {
 
 #[test]
 fn an_inherited_name_is_a_warning() {
+    let config = config(NAMED);
     let verdict = verdict(
         &named("Work"),
         &Identity {
@@ -375,7 +416,8 @@ fn an_inherited_name_is_a_warning() {
             email: Some("jane@example-corp.com".into()),
             pinned: false,
         },
-        &Config::parse(NAMED).unwrap().accounts,
+        &config.accounts,
+        &config.defaults,
         "/repo",
     );
     assert!(matches!(verdict, Verdict::Warn(_)), "got {verdict:?}");
@@ -383,7 +425,9 @@ fn an_inherited_name_is_a_warning() {
 
 #[test]
 fn defaults_git_name_is_the_accounts_name_when_it_declares_none() {
-    let config = Config::parse(NAMED).unwrap();
+    // `verdict` is the only entry point, and it is defaults-aware: an account
+    // that relies on `defaults.gitName` is checked, not skipped (R8).
+    let config = config(NAMED);
     let personal = config.account("Personal").cloned().unwrap();
     let expected = Identity {
         name: Some("Jane Doe".into()),
@@ -396,21 +440,21 @@ fn defaults_git_name_is_the_accounts_name_when_it_declares_none() {
     };
 
     assert!(matches!(
-        verdict_with_defaults(
+        verdict(
             &personal,
-            &config.defaults,
             &expected,
             &config.accounts,
+            &config.defaults,
             "/repo"
         ),
         Verdict::Ok
     ));
     assert!(matches!(
-        verdict_with_defaults(
+        verdict(
             &personal,
-            &config.defaults,
             &found,
             &config.accounts,
+            &config.defaults,
             "/repo"
         ),
         Verdict::Refuse(_)
@@ -418,10 +462,11 @@ fn defaults_git_name_is_the_accounts_name_when_it_declares_none() {
 }
 
 #[test]
-fn an_account_that_declares_no_name_at_all_does_not_judge_the_name() {
-    // `verdict` sees one account and no `[defaults]`, so with nothing declared
-    // there is nothing to compare against -- refusing on a guess would block
-    // every commit for an account that simply has not set a name.
+fn an_account_that_declares_no_name_anywhere_does_not_judge_the_name() {
+    // With no name in the account and none in `[defaults]` there is nothing to
+    // compare against -- refusing on a guess would block every commit for an
+    // account that simply has not set a name (doctor reports that separately).
+    let config = config(ACCOUNTS);
     let verdict = verdict(
         &account("Work"),
         &Identity {
@@ -429,7 +474,8 @@ fn an_account_that_declares_no_name_at_all_does_not_judge_the_name() {
             email: Some("me@example-corp.com".into()),
             pinned: true,
         },
-        &Config::parse(ACCOUNTS).unwrap().accounts,
+        &config.accounts,
+        &config.defaults,
         "/repo",
     );
     assert!(matches!(verdict, Verdict::Ok), "got {verdict:?}");
