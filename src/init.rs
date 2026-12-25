@@ -11,12 +11,16 @@
 //! - **Presence is decided by a marker, not by an exact string.** Someone who
 //!   pasted the line by hand, or let an editor reindent it, must not end up
 //!   with two.
-//! - **The dry run creates nothing.** A missing `~/.zshrc` is reported by
-//!   [`ensure`], not conjured -- writing one that a login shell may never read
-//!   is exactly the kind of quiet wrongness this project exists to avoid (R8).
-//!   [`write_with_journal`], which is what a real run uses, takes a missing
-//!   target as empty content: a first install into a file that is not there yet
-//!   is a real situation, and it records no backup of nothing.
+//! - **Reporting and writing are two different functions.** [`ensure`] reports
+//!   "already there / would append / missing" and never writes -- there is no
+//!   write parameter to reach for by mistake, because a second, unjournaled way
+//!   into these two files is a way to break the promise below without noticing.
+//!   [`write_with_journal`] is the one writer. A missing `~/.zshrc` is reported,
+//!   not conjured by `init`: writing one that a login shell may never read is
+//!   exactly the kind of quiet wrongness this project exists to avoid (R8).
+//!   [`write_with_journal`] itself takes a missing target as empty content -- a
+//!   first install into a file that is not there yet is a real situation for a
+//!   caller that means to create it -- and it records no backup of nothing.
 //! - **Appending never splices.** A file with no trailing newline gets one
 //!   first, so the last existing line survives.
 //! - **Every write is copied and recorded before the first byte changes.** The
@@ -192,51 +196,36 @@ fn relative_to(path: &Path, home: &Path) -> Option<String> {
     (!relative.as_os_str().is_empty()).then(|| relative.display().to_string())
 }
 
-/// What `ensure` did, or would have done.
+/// What [`ensure`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Applied {
     AlreadyPresent,
-    Appended,
     WouldAppend,
     /// The file does not exist. Deliberately not an error, and deliberately not
     /// a creation -- see the module docs.
     FileMissing,
 }
 
-/// Add `snippet` to `path` unless it is already there.
+/// Report whether `snippet` is in `path`. Reads, and nothing else.
 ///
-/// `write == false` reports without touching anything, matching `sync` and
-/// `mcp sync`: these files belong to the user, so the default is to say what
-/// would happen.
-pub fn ensure(path: &Path, snippet: &Snippet, write: bool) -> std::io::Result<Applied> {
+/// There is deliberately no write parameter here. These files belong to the
+/// user, so a dry run is the default -- and it has to be the *only* thing this
+/// function can do: an unjournaled append to `~/.zshrc` or `~/.gitconfig` would
+/// break the promise that every write outside kova's own directory is copied
+/// and recorded, and it would be one keyword away from the next caller (R8).
+/// [`write_with_journal`] is the one writer.
+pub fn ensure(path: &Path, snippet: &Snippet) -> std::io::Result<Applied> {
     let contents = match std::fs::read_to_string(path) {
         Ok(contents) => contents,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Applied::FileMissing),
         Err(e) => return Err(e),
     };
 
-    if snippet.is_present_in(&contents) {
-        return Ok(Applied::AlreadyPresent);
-    }
-
-    if !write {
-        return Ok(Applied::WouldAppend);
-    }
-
-    // Read-modify-write rather than an append handle: the newline fix needs to
-    // know how the file currently ends, and these files are a few kilobytes.
-    let mut updated = contents;
-    if !updated.is_empty() && !updated.ends_with('\n') {
-        updated.push('\n');
-    }
-    updated.push_str(&snippet.contents);
-    // Through the same writer the journaled path uses: a `~/.zshrc` that is a
-    // symlink into a dotfiles repo must not become a regular file here, and a
-    // crash mid-write must not leave half a shell rc file. No backup and no row
-    // on this path -- that is `write_with_journal`, and it is what `init` calls.
-    installed::write_atomic(path, &updated).map_err(std::io::Error::other)?;
-
-    Ok(Applied::Appended)
+    Ok(if snippet.is_present_in(&contents) {
+        Applied::AlreadyPresent
+    } else {
+        Applied::WouldAppend
+    })
 }
 
 /// What [`write_with_journal`] did.

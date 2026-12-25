@@ -1126,9 +1126,10 @@ fn step(state: &str, detail: String) {
 ///
 /// The dry run and the real run ask the same question first: `ensure` decides
 /// "already there / would append / missing" without touching the file, so a
-/// `--write` run cannot decide one thing and then do another. Only the write
-/// path adds the two things a dry run must not have -- the copy of the file as
-/// it was, and the journal row that makes the edit undoable.
+/// `--write` run cannot decide one thing and then do another. `ensure` cannot
+/// write at all, which is the point: the two things a real run adds -- the copy
+/// of the file as it was, and the journal row that makes the edit undoable --
+/// live in exactly one place, [`kova::init::write_with_journal`].
 ///
 /// `dir` is the config directory (the one that honours `KOVA_CONFIG`), and it
 /// goes to [`kova::init::write_with_journal`] unchanged: a row filed anywhere
@@ -1146,7 +1147,7 @@ fn report_snippet(
 ) -> Result<(), String> {
     use kova::init::Applied;
 
-    let applied = kova::init::ensure(path, snippet, false)
+    let applied = kova::init::ensure(path, snippet)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
 
     match applied {
@@ -1164,10 +1165,9 @@ fn report_snippet(
                 println!("               {line}");
             }
         }
-        // `ensure` was asked not to write, so this is a real run with a block
-        // that is not in the file yet. (`Appended` cannot come back from a dry
-        // run, and is listed only because the enum says it can happen.)
-        Applied::WouldAppend | Applied::Appended => {
+        // The dry run's "would append" is the arm above; this is a real run
+        // with a block that is not in the file yet.
+        Applied::WouldAppend => {
             let wrote = kova::init::write_with_journal(
                 dir,
                 path,

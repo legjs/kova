@@ -171,7 +171,7 @@ fn ensure_reports_what_it_would_do_without_writing() {
     std::fs::write(&rc, "# existing content\n").unwrap();
 
     let snippet = Snippet::path_export(Path::new("/opt/shims"), home());
-    let applied = init::ensure(&rc, &snippet, false).unwrap();
+    let applied = init::ensure(&rc, &snippet).unwrap();
 
     assert_eq!(applied, Applied::WouldAppend);
     assert_eq!(
@@ -181,26 +181,35 @@ fn ensure_reports_what_it_would_do_without_writing() {
     );
 }
 
+/// The append itself lives in `write_with_journal` and nowhere else, so this
+/// asks the one writer rather than a second copy of the rule.
 #[test]
-fn ensure_appends_once_and_then_says_so() {
-    let dir = tempfile::tempdir().unwrap();
-    let rc = dir.path().join(".zshrc");
+fn a_write_appends_once_and_then_says_so() {
+    let store = tempfile::tempdir().unwrap();
+    let dir = store.path().join(".config/kova");
+    let rc = store.path().join(".zshrc");
     std::fs::write(&rc, "# existing content\n").unwrap();
 
     let snippet = Snippet::path_export(Path::new("/opt/shims"), home());
+    let write = |at: &str| {
+        kova::init::write_with_journal(
+            &dir,
+            &rc,
+            kova::installed::Kind::ShellPath,
+            &snippet.contents,
+            &snippet.markers,
+            at,
+        )
+        .unwrap()
+    };
 
-    assert_eq!(
-        init::ensure(&rc, &snippet, true).unwrap(),
-        Applied::Appended
-    );
+    assert!(write("2026-12-25T10:00:00Z").changed);
     let after_first = std::fs::read_to_string(&rc).unwrap();
     assert!(after_first.starts_with("# existing content\n"));
     assert!(after_first.contains("/opt/shims"));
 
-    assert_eq!(
-        init::ensure(&rc, &snippet, true).unwrap(),
-        Applied::AlreadyPresent
-    );
+    let second = write("2026-12-25T10:01:00Z");
+    assert!(!second.changed, "the block is already there");
     assert_eq!(
         std::fs::read_to_string(&rc).unwrap(),
         after_first,
@@ -212,13 +221,22 @@ fn ensure_appends_once_and_then_says_so() {
 /// the new line onto the end of the old one -- which, for a shell rc file, is a
 /// syntax error the user did not cause.
 #[test]
-fn ensure_separates_itself_from_a_file_with_no_trailing_newline() {
-    let dir = tempfile::tempdir().unwrap();
-    let rc = dir.path().join(".zshrc");
+fn a_write_separates_itself_from_a_file_with_no_trailing_newline() {
+    let store = tempfile::tempdir().unwrap();
+    let dir = store.path().join(".config/kova");
+    let rc = store.path().join(".zshrc");
     std::fs::write(&rc, "alias foo=bar").unwrap();
 
     let snippet = Snippet::path_export(Path::new("/opt/shims"), home());
-    init::ensure(&rc, &snippet, true).unwrap();
+    kova::init::write_with_journal(
+        &dir,
+        &rc,
+        kova::installed::Kind::ShellPath,
+        &snippet.contents,
+        &snippet.markers,
+        "2026-12-25T10:00:00Z",
+    )
+    .unwrap();
 
     let after = std::fs::read_to_string(&rc).unwrap();
     assert!(
@@ -229,14 +247,15 @@ fn ensure_separates_itself_from_a_file_with_no_trailing_newline() {
 
 /// A missing `~/.zshrc` is a real situation (bash users, fresh containers) and
 /// is not an error -- but silently creating one that a login shell may never
-/// read would be the quiet wrongness this project exists to avoid.
+/// read would be the quiet wrongness this project exists to avoid. `ensure` can
+/// only report it; the CLI keeps that report as a refusal even on `--write`.
 #[test]
 fn a_missing_file_is_reported_rather_than_created() {
     let dir = tempfile::tempdir().unwrap();
     let rc = dir.path().join(".zshrc");
 
     let snippet = Snippet::path_export(Path::new("/opt/shims"), home());
-    let applied = init::ensure(&rc, &snippet, true).unwrap();
+    let applied = init::ensure(&rc, &snippet).unwrap();
 
     assert_eq!(applied, Applied::FileMissing);
     assert!(!rc.exists(), "ensure must not conjure a shell rc file");
@@ -426,6 +445,40 @@ fn a_completed_setup_re_runs_without_duplicating_anything() {
         std::fs::read_to_string(home.path().join(".zshrc")).unwrap(),
         zshrc,
         "the shell rc must be byte-identical after a second run"
+    );
+}
+
+/// A machine with no `~/.zshrc` (bash users, fresh containers) gets the line
+/// printed, not a file created. `ensure` cannot write, so the refusal lives in
+/// the command -- and it is the behaviour a future caller must not lose along
+/// with the second append implementation.
+#[test]
+fn a_write_reports_a_missing_rc_file_instead_of_creating_one() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join(".gitconfig"), "[user]\n\tname = Someone\n").unwrap();
+    kova(
+        home.path(),
+        &["init", "--write"],
+        &std::env::var("PATH").unwrap_or_default(),
+    );
+    let fakes = complete_setup(home.path());
+
+    let out = kova(home.path(), &["init", "--write"], &fakes.path());
+    let text = stdout(&out);
+
+    assert!(
+        !home.path().join(".zshrc").exists(),
+        "`init --write` must not conjure a shell rc file; got:\n{text}"
+    );
+    assert!(
+        text.contains("missing") && text.contains("add this yourself"),
+        "the missing file must be reported, with the line to paste; got:\n{text}"
+    );
+    assert!(
+        std::fs::read_to_string(home.path().join(".gitconfig"))
+            .unwrap()
+            .contains("includes.gitconfig"),
+        "the gitconfig that does exist is still wired up; got:\n{text}"
     );
 }
 
