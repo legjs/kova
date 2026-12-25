@@ -155,6 +155,87 @@ fn a_shell_path_line_comes_out_and_the_rest_of_the_file_stays() {
     );
 }
 
+/// The layout `init` produces (block at the end of the file), followed by the
+/// edit everybody makes: the user's own include, on the very next line.
+///
+/// kova's `[include]` is a line kova writes, so a strip that only asks "did kova
+/// write this line?" takes the user's header with its own block and leaves the
+/// user's `path = ...` orphaned -- a block that stops working while the run says
+/// it removed kova's (R8, Review Focus 1).
+#[test]
+fn the_users_own_include_that_follows_kovas_block_survives() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let gitconfig = home.path().join(".gitconfig");
+    let snippet = Snippet::gitconfig_include(
+        &std::path::PathBuf::from("/home/x/.config/kova/git/includes.gitconfig"),
+        std::path::Path::new("/home/x"),
+    );
+    std::fs::write(
+        &gitconfig,
+        format!(
+            "# mine\n{}[include]\n\tpath = ~/.gitconfig-work\n",
+            snippet.contents
+        ),
+    )
+    .unwrap();
+
+    let mut journal = Journal::load(dir.path());
+    journal.record(entry(
+        Kind::GitconfigInclude,
+        &gitconfig,
+        &snippet.markers[0],
+        None,
+    ));
+
+    let mut items = plan(dir.path(), &journal);
+    apply(&mut items, dir.path(), true).unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(&gitconfig).unwrap(),
+        "# mine\n[include]\n\tpath = ~/.gitconfig-work\n",
+        "the user's own include has to come out of this readable"
+    );
+    assert!(
+        matches!(items[0].outcome, Outcome::Removed),
+        "{:?}",
+        items[0].outcome
+    );
+}
+
+/// A wiring line the user wrote by hand, in a spelling `init` never writes and
+/// with none of kova's header above it: the line is kova's to remove (the marker
+/// found it), but the blank line above it is not, so that one stays.
+#[test]
+fn a_hand_written_wiring_line_keeps_the_blank_line_above_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let gitconfig = home.path().join(".gitconfig");
+    std::fs::write(
+        &gitconfig,
+        "[user]\n\temail = a@b\n\n[include]\n\tpath = \"~/.config/kova/git/includes.gitconfig\"\n",
+    )
+    .unwrap();
+
+    let mut journal = Journal::load(dir.path());
+    journal.record(entry(
+        Kind::GitconfigInclude,
+        &gitconfig,
+        "/home/x/.config/kova/git/includes.gitconfig",
+        None,
+    ));
+
+    let mut items = plan(dir.path(), &journal);
+    apply(&mut items, dir.path(), true).unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(&gitconfig).unwrap(),
+        "[user]\n\temail = a@b\n\n",
+        "a line kova never wrote must not go: {:?}",
+        items[0].outcome
+    );
+}
+
 #[test]
 fn a_block_that_appears_twice_is_removed_twice() {
     // Review Focus 1: a hand-edited duplicate must not leave one behind.
@@ -334,6 +415,40 @@ fn a_mcp_config_already_put_back_by_hand_is_not_overwritten() {
     assert_eq!(std::fs::read_to_string(&config).unwrap(), reverted);
 }
 
+/// A row is a file on disk like any other, and a hand-edited `backup` must not be
+/// able to climb out of kova's directory: the restore reads the whole copy and
+/// writes it over the user's config, so an escaping path is reported, not read.
+#[test]
+fn a_copy_that_climbs_out_of_kovas_directory_is_not_read() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("store");
+    std::fs::create_dir_all(&dir).unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join(".mcp.json");
+    let wrapped = r#"{"mcpServers":{"gh":{"command":"/usr/local/bin/kova"}}}"#;
+    std::fs::write(&config, wrapped).unwrap();
+    // It exists, one level up, so nothing but the containment check stops it.
+    std::fs::write(root.path().join("outside.json"), "{}\n").unwrap();
+
+    let mut journal = Journal::load(&dir);
+    journal.record(entry(
+        Kind::McpRewrite,
+        &config,
+        "/usr/local/bin/kova",
+        Some("../outside.json"),
+    ));
+
+    let mut items = plan(&dir, &journal);
+    apply(&mut items, &dir, true).unwrap();
+
+    assert!(
+        matches!(items[0].outcome, Outcome::NeedsManual(_)),
+        "{:?}",
+        items[0].outcome
+    );
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), wrapped);
+}
+
 #[test]
 fn a_non_utf8_file_is_reported_and_not_touched() {
     // Review Focus 4: a file kova cannot read is one it must not write.
@@ -458,6 +573,7 @@ fn no_home_is_an_error_and_not_a_relative_path() {
         .env_remove("HOME")
         .env_remove("USERPROFILE")
         .env_remove("KOVA_CONFIG")
+        .env_remove("XDG_CONFIG_HOME")
         .output()
         .unwrap();
 

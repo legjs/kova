@@ -707,6 +707,28 @@ fn stripping_keeps_the_section_that_follows_immediately() {
     assert_eq!(after, "# mine\n[user]\n\temail = a@b\n");
 }
 
+/// The other section that is one line away from being mistaken for kova's own:
+/// the user's `[include]`, appended straight after kova's block with no blank
+/// line in between. `[include]` is a line kova writes itself, so an end-walk that
+/// only asks "did kova write this line?" takes the user's header and leaves their
+/// `path = ...` orphaned -- a block that stops working while the strip reports
+/// success (R8, Review Focus 1).
+#[test]
+fn stripping_keeps_the_users_own_include_that_follows_immediately() {
+    let snippet = Snippet::gitconfig_include(
+        Path::new("/home/x/.config/kova/git/includes.gitconfig"),
+        Path::new("/home/x"),
+    );
+    let before = format!(
+        "# mine\n{}[include]\n\tpath = ~/.gitconfig-work\n",
+        snippet.contents
+    );
+
+    let after = snippet.strip(&before).expect("the block should be found");
+
+    assert_eq!(after, "# mine\n[include]\n\tpath = ~/.gitconfig-work\n");
+}
+
 /// Strip is what `uninstall` calls in a loop, so each call must take one block
 /// and leave the file readable.
 #[test]

@@ -137,6 +137,13 @@ impl Snippet {
     /// it did not write is worse than one that reports it could not find its
     /// block (R8, Review Focus 1).
     ///
+    /// A line that opens a section always ends the block, even though `[include]`
+    /// is itself a line kova writes (above the marker, never below it). The one
+    /// layout kova must not eat is its own block at the end of the file followed
+    /// by the user's include, which is a single line away from being "more of
+    /// kova's block": taking that header would leave the user's `path = ...`
+    /// orphaned and silently broken, while still reporting success (R8).
+    ///
     /// The blank line the block opens with goes with it: it is the separator
     /// that kept the append from splicing, so taking the block out and leaving
     /// it would add a blank line on every init/uninstall round trip.
@@ -166,7 +173,10 @@ impl Snippet {
             start -= 1;
         }
         let mut end = marker_at + 1;
-        while end < lines.len() && mine.contains(&lines[end].trim()) {
+        while end < lines.len()
+            && !lines[end].trim_start().starts_with('[')
+            && mine.contains(&lines[end].trim())
+        {
             end += 1;
         }
 

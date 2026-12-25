@@ -1480,11 +1480,11 @@ fn confirm(prompt: &str) -> Result<bool, String> {
     print!("{prompt}");
     std::io::stdout()
         .flush()
-        .map_err(|error| format!("cannot ask: {error}"))?;
+        .map_err(|error| kova::cli_i18n::tf("cannot ask: {}", "无法提问：{}", &[&error]))?;
     let mut answer = String::new();
-    std::io::stdin()
-        .read_line(&mut answer)
-        .map_err(|error| format!("cannot read the answer: {error}"))?;
+    std::io::stdin().read_line(&mut answer).map_err(|error| {
+        kova::cli_i18n::tf("cannot read the answer: {}", "无法读取回答：{}", &[&error])
+    })?;
     if !std::io::stdin().is_terminal() {
         println!();
     }

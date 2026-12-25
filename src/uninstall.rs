@@ -32,7 +32,7 @@
 //! `KOVA_CONFIG`), never something derived from `HOME`: rows are read and
 //! backups resolved from the same directory they were filed in.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::cli_i18n::{t, tf};
 use crate::init::Snippet;
@@ -136,12 +136,15 @@ pub fn plan(dir: &Path, journal: &Journal) -> Vec<Item> {
                         )
                         .to_string(),
                     ),
-                    Some(backup) if !dir.join(backup).is_file() => Outcome::NeedsManual(tf(
-                        "the copy at {} is gone, so there is nothing to restore",
-                        "{} 的副本已经不在了，没有可还原的内容",
-                        &[&dir.join(backup).display()],
-                    )),
-                    Some(_) => Outcome::Pending,
+                    Some(backup) => match filed_copy(dir, backup) {
+                        None => copy_outside(dir, backup),
+                        Some(copy) if !copy.is_file() => Outcome::NeedsManual(tf(
+                            "the copy at {} is gone, so there is nothing to restore",
+                            "{} 的副本已经不在了，没有可还原的内容",
+                            &[&copy.display()],
+                        )),
+                        Some(_) => Outcome::Pending,
+                    },
                 },
                 _ => Outcome::Pending,
             };
@@ -336,7 +339,10 @@ fn undo_rewrite(entry: &Entry, dir: &Path) -> Outcome {
             .to_string(),
         );
     };
-    let copy = dir.join(backup);
+    let copy = match filed_copy(dir, backup) {
+        Some(copy) => copy,
+        None => return copy_outside(dir, backup),
+    };
 
     if let Some(marker) = entry.marker.as_deref() {
         if !current.contains(marker) {
@@ -380,6 +386,47 @@ fn undo_shim(path: &Path) -> Outcome {
     }
 }
 
+/// The copy filed for a rewritten file, when the row's path stays inside `dir`.
+///
+/// A row is a file on disk like any other, and a hand-edited one must not be
+/// able to point `backup` at `../../.ssh/id_ed25519`: a restore reads the whole
+/// copy and writes it over the user's config, so the copy has to be one kova
+/// filed. `None` means "this is not kova's path", which the caller reports
+/// instead of reading.
+fn filed_copy(dir: &Path, backup: &Path) -> Option<PathBuf> {
+    let copy = resolve(&dir.join(backup));
+    copy.starts_with(resolve(dir)).then_some(copy)
+}
+
+/// The row's copy is not inside kova's directory: reported, never read.
+fn copy_outside(dir: &Path, backup: &Path) -> Outcome {
+    Outcome::NeedsManual(tf(
+        "the copy at {} is outside kova's own directory, so it was not read",
+        "{} 的副本在 kova 自己的目录之外，因此没有读取",
+        &[&dir.join(backup).display()],
+    ))
+}
+
+/// A path with `.` and `..` folded in, without touching the filesystem.
+///
+/// `Path::canonicalize` would be the other way to ask, and it is the wrong one
+/// here: it fails for a copy that is gone (a case the caller reports in its own
+/// words) and it follows symlinks, which is a question about the user's
+/// directory rather than one about the row.
+fn resolve(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// The snippet `init` wrote, rebuilt from the wiring path found in the file.
 ///
 /// [`Snippet::strip`] decides *where* a block ends from the lines the snippet
@@ -415,29 +462,63 @@ fn snippet_for(kind: Kind, contents: &str, marker: &str) -> Option<Snippet> {
         _ => return None,
     };
 
-    // The one line the file actually holds, verbatim. `init` writes `path = ~/x`
-    // and `export PATH="$HOME/x:$PATH"`, but a file edited by hand may hold
-    // `path = "~/x"` or `${HOME}/x`, and [`Snippet::strip`] only takes the blank
-    // separator above the block with the block when the line it found is the
-    // line the snippet names. Swapping that one line for the text in the file
-    // keeps the decision on the side of "this is kova's block", without a second
-    // copy of kova's header text here.
-    let found = found.trim();
-    snippet.contents = snippet
-        .contents
-        .lines()
-        .map(|line| {
-            if wiring_path(kind, line).is_some() {
-                found
-            } else {
-                line
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    snippet.contents.push('\n');
+    // The one line the file actually holds, verbatim -- but only when the rest
+    // of the block above it is kova's own text, because that is the whole
+    // question [`Snippet::strip`] asks before it takes the blank separator above
+    // a block (`is_ours`). Splicing the found line into the snippet makes that
+    // question answer itself: after the swap the line *is* kova's, so the guard
+    // would be unconditionally true and a hand-written wiring line that merely
+    // names kova's file would lose the blank line above it -- a line kova never
+    // wrote. So the guard is decided here, once, and only the "yes" branch
+    // splices; the "no" branch drops the snippet's leading blank instead, which
+    // is what makes `strip` leave the user's separator where it is.
+    if kova_block_is_here(kind, &snippet, contents, found) {
+        let found = found.trim();
+        snippet.contents = snippet
+            .contents
+            .lines()
+            .map(|line| {
+                if wiring_path(kind, line).is_some() {
+                    found
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        snippet.contents.push('\n');
+    } else {
+        let without_separator = snippet
+            .contents
+            .strip_prefix('\n')
+            .unwrap_or(&snippet.contents)
+            .to_string();
+        snippet.contents = without_separator;
+    }
 
     Some(snippet)
+}
+
+/// Whether the lines kova writes above the wiring line are there in `contents`.
+///
+/// `true` means "kova's block is in this file, possibly with the wiring line
+/// re-spelled by hand": the header comments and the `[include]` sit right above
+/// the line found. `false` means the file holds a wiring line of the user's own
+/// that happens to name the same file, which is still kova's to remove (the
+/// marker found it) but is not a block with a separator of kova's above it.
+fn kova_block_is_here(kind: Kind, snippet: &Snippet, contents: &str, found: &str) -> bool {
+    let own: Vec<&str> = snippet.contents.lines().collect();
+    let Some(wiring) = own
+        .iter()
+        .position(|line| wiring_path(kind, line).is_some())
+    else {
+        return false;
+    };
+    let theirs: Vec<&str> = contents.lines().collect();
+    let Some(at) = theirs.iter().position(|line| *line == found) else {
+        return false;
+    };
+    at >= wiring && (0..wiring).all(|k| theirs[at - wiring + k].trim() == own[k].trim())
 }
 
 /// The path a wiring line of this kind names, if the line is a wiring line.
