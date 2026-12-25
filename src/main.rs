@@ -130,6 +130,10 @@ const SUBCOMMAND_ABOUT: &[(&str, &str)] = &[
     ),
     ("Work with accounts.toml", "管理 accounts.toml"),
     (
+        "Undo what kova wrote into files it does not own",
+        "撤销 kova 写进非自有文件的内容",
+    ),
+    (
         "Generate the git config that selects an identity per repository",
         "生成按仓库选择身份的 git 配置",
     ),
@@ -263,6 +267,11 @@ const ARG_HELP: &[(&str, &str, &str)] = &[
         "The language to print in from now on",
         "之后命令输出使用的语言",
     ),
+    (
+        "purge",
+        "Also delete kova's own directory, accounts.toml included. Asks first; `--write` is required",
+        "同时删除 kova 自己的目录（含 accounts.toml）。会先确认；必须配合 `--write`",
+    ),
 ];
 
 /// The CLI with the current language's top-level and subcommand `about`.
@@ -285,6 +294,7 @@ fn localize_arg_help(mut sub: clap::Command) -> clap::Command {
         "keep_authors",
         "json",
         "local",
+        "purge",
     ];
     for (id, en, zh) in ARG_HELP {
         if sub.get_arguments().any(|arg| arg.get_id() == id) {
@@ -371,6 +381,21 @@ fn localized_cli() -> clap::Command {
                      Writes only into kova's own directory. Include it once from your main gitconfig; nothing hand-written is ever rewritten.",
                     "生成按仓库选择身份的 git 配置。\n\
                      只写进 kova 自己的目录。在你的主 gitconfig 里 include 一次即可；手写的任何内容都不会被改写。",
+                ));
+            }
+            if sub.get_name() == "uninstall" {
+                sub = sub.long_about(kova::cli_i18n::t(
+                    "Undo what kova wrote into files it does not own.\n\
+                     Reads the journal, prints what it would undo, and stops. `--write` applies it:\n\
+                     the `[include]` block and the PATH line come out by marker, a rewrapped MCP\n\
+                     server is restored from the copy filed before the write, and shims are\n\
+                     deleted. Anything it cannot undo is named rather than skipped. kova's own\n\
+                     directory is kept unless `--purge` is given.",
+                    "撤销 kova 写进非自有文件的内容。\n\
+                     读取记账，打印将要撤销什么然后停止。给了 `--write` 才执行：\n\
+                     `[include]` 段与 PATH 行按 marker 删除，被改写的 MCP 服务器用写入前的\n\
+                     副本还原，包装脚本被删除。撤不掉的项目会被逐条点名，而不是静默跳过。\n\
+                     默认保留 kova 自己的目录，给了 `--purge` 才删。",
                 ));
             }
             if sub.get_name() == "credential" {
@@ -682,6 +707,23 @@ enum Command {
         action: McpAction,
     },
 
+    /// Undo what kova wrote into files it does not own.
+    ///
+    /// Reads the journal, prints what it would undo, and stops. `--write`
+    /// applies it: the `[include]` block and the PATH line come out by marker,
+    /// a rewrapped MCP server is restored from the copy filed before the write,
+    /// and shims are deleted. Anything it cannot undo is named rather than
+    /// skipped. kova's own directory is kept unless `--purge` is given.
+    Uninstall {
+        /// Apply the changes instead of only reporting them.
+        #[arg(long)]
+        write: bool,
+        /// Also delete kova's own directory, accounts.toml included. Asks
+        /// first; `--write` is required.
+        #[arg(long)]
+        purge: bool,
+    },
+
     /// Manage wrapper scripts that route a CLI through `exec`.
     Shim {
         #[command(subcommand)]
@@ -831,6 +873,13 @@ fn main() -> ExitCode {
         },
         Command::Shim { action } => match shim(action) {
             Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("kova: {message}");
+                ExitCode::FAILURE
+            }
+        },
+        Command::Uninstall { write, purge } => match uninstall(write, purge) {
+            Ok(code) => code,
             Err(message) => {
                 eprintln!("kova: {message}");
                 ExitCode::FAILURE
@@ -1317,6 +1366,132 @@ fn shim(action: ShimAction) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+/// `kova uninstall`: undo what kova wrote outside its own directory.
+///
+/// The library decides what can be undone and does it; this function prints the
+/// journal's own state, the summary of what is left, and handles `--purge` --
+/// the one thing here that deletes kova's own directory, which is why it is
+/// opt-in and asks first.
+///
+/// The journal directory is [`config_dir`]'s, exactly as in `init` and `mcp`: the
+/// rows have to be read from the directory they were filed in, and `KOVA_CONFIG`
+/// moves that directory.
+fn uninstall(write: bool, purge: bool) -> Result<ExitCode, String> {
+    use kova::uninstall::Outcome;
+
+    // A dry run deletes nothing, so `--purge` on its own would be a flag that
+    // silently did nothing -- and the flag it is paired with is the one that
+    // removes a whole directory.
+    if purge && !write {
+        return Err(kova::cli_i18n::t(
+            "`--purge` deletes kova's own directory, so it needs `--write`; a dry run deletes nothing",
+            "`--purge` 会删除 kova 自己的目录，因此必须配合 `--write`；dry-run 不删任何东西",
+        )
+        .to_string());
+    }
+
+    let dir = config_dir()?;
+    let journal = kova::installed::Journal::load(&dir);
+
+    // Before the list, not after: whether the journal could be read changes what
+    // the list below means (R8).
+    if let Some(note) = kova::uninstall::journal_note(&dir, &journal) {
+        println!("{note}");
+    }
+
+    let mut items = kova::uninstall::plan(&dir, &journal);
+    kova::uninstall::apply(&mut items, &dir, write)?;
+
+    if !write {
+        println!();
+        println!(
+            "{}",
+            kova::cli_i18n::t(
+                "nothing was written; re-run with --write to apply",
+                "未写入任何内容；加 --write 重跑即可应用",
+            )
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    // Anything not undone is a conclusion, not a detail: the last thing on the
+    // screen is what the user still has to do by hand.
+    let left: Vec<&kova::uninstall::Item> = items
+        .iter()
+        .filter(|item| matches!(item.outcome, Outcome::NeedsManual(_)))
+        .collect();
+    if !left.is_empty() {
+        println!();
+        println!(
+            "{}",
+            kova::cli_i18n::tf(
+                "{} of {} still need a manual step:",
+                "{} / {} 项仍需要手动处理：",
+                &[&left.len(), &items.len()],
+            )
+        );
+        for item in left {
+            println!("  {}", item.what);
+        }
+    }
+
+    if purge {
+        let prompt = kova::cli_i18n::tf(
+            "delete {} and everything in it (accounts.toml, backups, generated rules)? [y/N] ",
+            "删除 {} 及其中全部内容（accounts.toml、备份、生成的规则）？[y/N] ",
+            &[&dir.display()],
+        );
+        if !confirm(&prompt)? {
+            println!(
+                "{}",
+                kova::cli_i18n::tf("left {} alone", "未删除 {}，保持原样", &[&dir.display()])
+            );
+            return Ok(ExitCode::SUCCESS);
+        }
+        std::fs::remove_dir_all(&dir).map_err(|error| {
+            kova::cli_i18n::tf(
+                "cannot delete {}: {}",
+                "无法删除 {}：{}",
+                &[&dir.display(), &error],
+            )
+        })?;
+        println!(
+            "{}",
+            kova::cli_i18n::tf("deleted {}", "已删除 {}", &[&dir.display()])
+        );
+    }
+
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Ask a yes/no question on stdout and read the answer from stdin.
+///
+/// Only `y`/`yes` is a yes: everything else, including a closed stdin, is a no,
+/// because the alternative is a confirmation that defaults to deleting.
+///
+/// With no terminal on stdin the prompt would be left dangling -- nothing echoes
+/// the newline the answer ends with -- so the line is closed here in that case
+/// and not when a person is typing (where their Enter already does it).
+fn confirm(prompt: &str) -> Result<bool, String> {
+    use std::io::{IsTerminal, Write};
+
+    print!("{prompt}");
+    std::io::stdout()
+        .flush()
+        .map_err(|error| format!("cannot ask: {error}"))?;
+    let mut answer = String::new();
+    std::io::stdin()
+        .read_line(&mut answer)
+        .map_err(|error| format!("cannot read the answer: {error}"))?;
+    if !std::io::stdin().is_terminal() {
+        println!();
+    }
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
 }
 
 fn accounts(quiet: bool) -> Result<(), String> {

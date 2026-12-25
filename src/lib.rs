@@ -24,3 +24,4 @@ pub mod resolve;
 pub mod shim;
 pub mod sources;
 pub mod sync;
+pub mod uninstall;
