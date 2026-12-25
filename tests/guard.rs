@@ -933,16 +933,128 @@ fn a_hook_that_only_mentions_the_marker_is_still_someone_else_s() {
 
 #[test]
 fn guard_install_outside_a_repository_is_an_error() {
+    // The config is written here and pointed at, so nothing in this test reads
+    // the developer's own accounts.toml: the question is the repository, and a
+    // config file that happens to exist must not be what answers it.
     let dir = tempfile::tempdir().unwrap();
+    let accounts = dir.path().join("accounts.toml");
+    std::fs::write(&accounts, ACCOUNTS).unwrap();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_kova"))
         .args(["guard", "install"])
         .current_dir(dir.path())
+        .env("KOVA_CONFIG", &accounts)
         .output()
         .unwrap();
 
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("not a git repository"), "{stderr}");
+}
+
+#[test]
+fn outside_a_repository_the_missing_config_is_not_what_gets_reported() {
+    // Why the repository is asked for before the config is read: the mistake a
+    // person can act on in a scratch directory is that this is not a repository,
+    // and a first run with no accounts.toml yet would otherwise hear about a
+    // file that the next command (`kova init`) is what creates.
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("accounts.toml");
+
+    let output = kova(dir.path(), &missing, &["guard", "install"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr.contains("not a git repository"), "{stderr}");
+    assert!(
+        !stderr.contains("cannot read"),
+        "the config is not what is wrong here: {stderr}"
+    );
+}
+
+#[test]
+fn guard_install_without_an_accounts_file_names_the_config() {
+    // The message a first run meets: the repository is fine, and the file that
+    // is missing is the config, so that is what the error has to name. The
+    // repository question is asked first, so this one is only reached from
+    // inside a repository -- which is where it belongs.
+    let repo = tempfile::tempdir().unwrap();
+    clean_repo(repo.path(), "app");
+    let missing = repo.path().join("not-written-yet-accounts.toml");
+
+    let output = kova(repo.path(), &missing, &["guard", "install"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        !hook(repo.path(), "pre-commit").exists(),
+        "nothing was installed"
+    );
+    assert!(
+        stderr.contains("cannot read") && stderr.contains("not-written-yet-accounts.toml"),
+        "the error names the file it could not read: {stderr}"
+    );
+}
+
+#[test]
+fn installing_where_the_identity_is_inherited_says_the_warning_out_loud() {
+    // A warning changes nothing about whether the hook lands, and it is still
+    // news: `guard check` prints this same message on every commit, so an
+    // install that stayed quiet would be the one place a person is not told
+    // what they just installed (R8).
+    let home = tempfile::tempdir().unwrap();
+    let global = home.path().join(".gitconfig");
+    std::fs::write(&global, "[user]\n\temail = me@personal.dev\n").unwrap();
+
+    // No local identity, so git's answer comes from the global config: an
+    // identity the repository did not pin, which is a warning rather than a
+    // refusal.
+    let repo = tempfile::tempdir().unwrap();
+    run(repo.path(), &["git", "init", "-q"]);
+    run(
+        repo.path(),
+        &[
+            "git",
+            "remote",
+            "add",
+            "origin",
+            "git@github.com:example-corp/app.git",
+        ],
+    );
+    let accounts = repo.path().join("accounts.toml");
+    std::fs::write(&accounts, ACCOUNTS).unwrap();
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["guard", "install"])
+        .current_dir(repo.path())
+        .env("KOVA_CONFIG", &accounts)
+        .env("KOVA_LANG", "en")
+        .env("HOME", home.path())
+        .env("GIT_CONFIG_GLOBAL", &global)
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "a warning does not block: {stderr}"
+    );
+    assert!(
+        hook(repo.path(), "pre-commit").exists(),
+        "the hook still landed"
+    );
+
+    let warning = stdout
+        .find("inherits an identity")
+        .unwrap_or_else(|| panic!("the install did not carry the warning through: {stdout}"));
+    let installed = stdout
+        .find("installed the guard")
+        .expect("the install report");
+    assert!(
+        warning < installed,
+        "the warning comes before the report of what was installed: {stdout}"
+    );
 }
 
 #[test]
@@ -1076,8 +1188,11 @@ fn kova_answering(
         .stdin
         .as_mut()
         .unwrap()
+        // A child that exits before reading its stdin (an error, or a command
+        // that needs no answer) closes the pipe: writing is then an EPIPE, and
+        // a panic here would hide the exit code this test is about.
         .write_all(answer.as_bytes())
-        .unwrap();
+        .ok();
     child.wait_with_output().unwrap()
 }
 
@@ -1272,6 +1387,116 @@ fn install_all_refuses_a_repository_whose_identity_is_already_wrong() {
         "nothing was installed"
     );
     assert!(hook(&good, "pre-commit").exists(), "the rest went ahead");
+}
+
+#[test]
+fn install_all_counts_what_it_found_and_names_why_the_rest_is_not_guarded() {
+    // The closing sentence is the one a person remembers, so its denominator is
+    // what the scan found: "installed in 1 of 1" while two repositories were
+    // skipped sends them counting repositories and finding no two.
+    let root = tempfile::tempdir().unwrap();
+    let good = root.path().join("good");
+    let wrong = root.path().join("wrong");
+    let stranger = root.path().join("stranger");
+    for (dir, name) in [(&good, "good"), (&wrong, "wrong"), (&stranger, "stranger")] {
+        std::fs::create_dir(dir).unwrap();
+        clean_repo(dir, name);
+    }
+    // One refused: the identity there is another declared account's.
+    run(&wrong, &["git", "config", "user.email", "me@personal.dev"]);
+    // One unclaimed: an origin URL no account's `match` covers.
+    run(
+        &stranger,
+        &[
+            "git",
+            "remote",
+            "set-url",
+            "origin",
+            "git@github.com:someone-else/stranger.git",
+        ],
+    );
+    let accounts = root.path().join("accounts.toml");
+    std::fs::write(&accounts, accounts_under(root.path())).unwrap();
+
+    let output = kova_answering(
+        root.path(),
+        &accounts,
+        &["guard", "install", "--all"],
+        "y\n",
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(
+        stdout.contains("installed the guard in 1 of the 3 repositories found"),
+        "the count is of what was found: {stdout}"
+    );
+    assert!(
+        stderr.contains("the guard is not in 2 of the 3 repositories found"),
+        "and so is the count of what was left alone: {stderr}"
+    );
+    assert!(
+        stderr.contains("1 refused the guard"),
+        "a refusal is counted: {stderr}"
+    );
+    assert!(
+        stderr.contains("1 not claimed by any account"),
+        "a repository no account claims is counted too: {stderr}"
+    );
+}
+
+#[test]
+fn install_all_counts_one_repository_in_the_singular() {
+    // "1 repositories" is the kind of line that makes a careful reader stop and
+    // wonder what else was not read back.
+    let root = tempfile::tempdir().unwrap();
+    let one = root.path().join("one");
+    std::fs::create_dir(&one).unwrap();
+    clean_repo(&one, "one");
+    let accounts = root.path().join("accounts.toml");
+    std::fs::write(&accounts, accounts_under(root.path())).unwrap();
+
+    let output = kova_answering(
+        root.path(),
+        &accounts,
+        &["guard", "install", "--all"],
+        "y\n",
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    assert!(
+        stdout.contains("installed the guard in 1 of the 1 repository found"),
+        "one repository is one repository: {stdout}"
+    );
+    assert!(!stdout.contains("1 repositories"), "{stdout}");
+}
+
+#[test]
+fn removing_where_no_guard_was_installed_does_not_claim_to_have_removed_it() {
+    // An interrupted removal leaves the moved-aside original behind with no
+    // kova hook beside it. Putting it back is the undo -- and reporting it as
+    // "removed the guard" would be a claim about a hook that was never there.
+    let repo = tempfile::tempdir().unwrap();
+    clean_repo(repo.path(), "app");
+    let accounts = repo.path().join("accounts.toml");
+    std::fs::write(&accounts, ACCOUNTS).unwrap();
+    let stranded = hook(repo.path(), "pre-commit").with_file_name("pre-commit.kova-original");
+    std::fs::write(&stranded, ORIGINAL).unwrap();
+
+    let output = kova(repo.path(), &accounts, &["guard", "remove"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        !stdout.contains("removed the guard"),
+        "there was no guard of kova's to remove: {stdout}"
+    );
+    assert!(stdout.contains("nothing was removed"), "{stdout}");
+    assert_eq!(
+        std::fs::read_to_string(hook(repo.path(), "pre-commit")).unwrap(),
+        ORIGINAL,
+        "the hook kova had moved aside is back where it was"
+    );
 }
 
 #[test]

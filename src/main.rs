@@ -1160,6 +1160,14 @@ fn guard_check(hook: &str) -> Result<ExitCode, String> {
 /// it does is teach `--no-verify` -- so nothing is installed and the fix is
 /// printed instead (R8).
 fn guard_install(all: bool) -> Result<ExitCode, String> {
+    // The repository is asked for first, because a hook is a property of a
+    // repository and the config only decides whether the identity agrees:
+    // outside one, the answer is about the directory the command was run in
+    // rather than about an accounts.toml that may not exist yet. Inside one, a
+    // config that cannot be read is the error -- the one a first run meets --
+    // and it names the file it could not read.
+    let root = if all { None } else { Some(repository_root()?) };
+
     let config = Config::load(&config_path()?).map_err(|error| error.to_string())?;
     // The hook runs whatever binary is put in it, and a hook inherits the
     // commit's `PATH` rather than a shell's: the absolute path of the running
@@ -1167,11 +1175,12 @@ fn guard_install(all: bool) -> Result<ExitCode, String> {
     let kova = current_exe_path()?;
     let journal = config_dir()?;
 
-    if all {
+    // `--all` installs into every repository the config's `paths` name, so no
+    // single repository is its entry point.
+    let Some(root) = root else {
         return install_all(&config, &kova, &journal);
-    }
+    };
 
-    let root = repository_root()?;
     match preflight(&config, &root)? {
         Preflight::Refused(message) => Err(kova::cli_i18n::tf(
             "not installing the guard: it would refuse every commit in {} right now, so nothing was \
@@ -1186,7 +1195,11 @@ fn guard_install(all: bool) -> Result<ExitCode, String> {
              在 accounts.toml 里为它写一条 `match` 或 `paths`，然后重跑",
             &[&root.display(), &reason],
         )),
-        Preflight::Ready { account } => {
+        Preflight::Ready { account, warnings } => {
+            // Before the "installed" line: a guard that will print a warning
+            // on every commit is news, even though the warning changes nothing
+            // about whether the hook lands (R8).
+            report_warnings(&root, &warnings);
             let installed = kova::guard::install(&root, &kova, &journal)?;
             report_installed(&root, account, &installed);
             Ok(ExitCode::SUCCESS)
@@ -1214,19 +1227,24 @@ fn install_all(config: &Config, kova: &str, journal: &Path) -> Result<ExitCode, 
         .to_string());
     }
 
-    let mut ready: Vec<(&std::path::Path, &str)> = Vec::new();
+    let mut ready: Vec<(&std::path::Path, &str, Vec<String>)> = Vec::new();
     let mut refused = 0;
+    let mut unclaimed = 0;
     for repo in &found {
         match preflight(config, &repo.path)? {
-            Preflight::Ready { account } => ready.push((&repo.path, account)),
-            Preflight::Unclaimed(reason) => eprintln!(
-                "kova: {}",
-                kova::cli_i18n::tf(
-                    "skipping {}: no account identifies it ({}), so the guard would judge nothing",
-                    "跳过 {}：没有账号能确定它（{}），钩子没有可判断的对象",
-                    &[&repo.path.display(), &reason],
-                )
-            ),
+            Preflight::Ready { account, warnings } => ready.push((&repo.path, account, warnings)),
+            Preflight::Unclaimed(reason) => {
+                unclaimed += 1;
+                eprintln!(
+                    "kova: {}",
+                    kova::cli_i18n::tf(
+                        "skipping {}: no account identifies it ({}), so the guard would judge \
+                         nothing",
+                        "跳过 {}：没有账号能确定它（{}），钩子没有可判断的对象",
+                        &[&repo.path.display(), &reason],
+                    )
+                );
+            }
             Preflight::Refused(message) => {
                 refused += 1;
                 eprintln!(
@@ -1244,27 +1262,27 @@ fn install_all(config: &Config, kova: &str, journal: &Path) -> Result<ExitCode, 
 
     if ready.is_empty() {
         return Err(kova::cli_i18n::tf(
-            "nothing was installed: none of the {} repositories found would accept the guard",
-            "什么都没装：找到的 {} 个仓库都不接受 guard",
-            &[&found.len()],
+            "nothing was installed: none of the {} {} found would accept the guard",
+            "什么都没装：找到的 {} {}里没有一个接受 guard",
+            &[&found.len(), &repositories(found.len())],
         ));
     }
 
     println!(
         "{}",
         kova::cli_i18n::tf(
-            "the guard will be installed in these {} repositories:",
-            "将在这 {} 个仓库安装 guard：",
-            &[&ready.len()],
+            "the guard will be installed in {} {}:",
+            "将在 {} {}安装 guard：",
+            &[&ready.len(), &repositories(ready.len())],
         )
     );
-    for (path, account) in &ready {
+    for (path, account, _) in &ready {
         println!("  {:<48} {account}", path.display());
     }
     let question = kova::cli_i18n::tf(
-        "install the guard in these {}? [y/N] ",
-        "在这 {} 个仓库安装 guard？[y/N] ",
-        &[&ready.len()],
+        "install the guard in {} {}? [y/N] ",
+        "在 {} {}安装 guard？[y/N] ",
+        &[&ready.len(), &repositories(ready.len())],
     );
     if !confirm(&question)? {
         println!(
@@ -1276,11 +1294,11 @@ fn install_all(config: &Config, kova: &str, journal: &Path) -> Result<ExitCode, 
 
     let mut installed = 0;
     let mut failed = 0;
-    let total = ready.len();
-    for (path, account) in ready {
+    for (path, account, warnings) in ready {
         match kova::guard::install(path, kova, journal) {
             Ok(done) => {
                 installed += 1;
+                report_warnings(path, &warnings);
                 report_installed(path, account, &done);
             }
             // One repository that cannot take the hook does not undo the ones
@@ -1292,25 +1310,64 @@ fn install_all(config: &Config, kova: &str, journal: &Path) -> Result<ExitCode, 
         }
     }
 
+    // The denominator is what the scan found, not what survived the preflight:
+    // "2 of 2" while three repositories were skipped leaves a person counting
+    // repositories and finding no three.
     println!(
         "{}",
         kova::cli_i18n::tf(
-            "installed the guard in {} of {} repositories",
-            "已在 {} / {} 个仓库安装 guard",
-            &[&installed, &total],
+            "installed the guard in {} of the {} {} found",
+            "已在 {} 个安装 guard，共找到 {} {}",
+            &[&installed, &found.len(), &repositories(found.len())],
         )
     );
-    if failed + refused > 0 {
+
+    let left = failed + refused + unclaimed;
+    if left > 0 {
+        // The three reasons are counted apart: "3 of the 5 found are not
+        // guarded" says nothing about which of them needs an accounts.toml, a
+        // fixed identity, or a second run.
+        let mut reasons: Vec<String> = Vec::new();
+        if refused > 0 {
+            reasons.push(kova::cli_i18n::tf(
+                "{} refused the guard, because the identity there is another account's",
+                "{} 个拒绝安装：那里的身份属于另一个账号",
+                &[&refused],
+            ));
+        }
+        if unclaimed > 0 {
+            reasons.push(kova::cli_i18n::tf(
+                "{} not claimed by any account",
+                "{} 个没有账号认领",
+                &[&unclaimed],
+            ));
+        }
+        if failed > 0 {
+            reasons.push(kova::cli_i18n::tf(
+                "{} could not be written",
+                "{} 个写入失败",
+                &[&failed],
+            ));
+        }
         eprintln!(
             "kova: {}",
             kova::cli_i18n::tf(
-                "{} repositories are not guarded; each one is named above",
-                "{} 个仓库没有装上 guard；原因见上文",
-                &[&(failed + refused)],
+                "the guard is not in {} of the {} {} found: {}",
+                "{} 个没有装上 guard（共 {} {}）：{}",
+                &[
+                    &left,
+                    &found.len(),
+                    &repositories(found.len()),
+                    &reasons.join(kova::cli_i18n::t(", ", "，")),
+                ],
             )
         );
     }
 
+    // A repository no account claims is named but is not a failure: there is
+    // nothing there for the guard to judge, and `kova doctor` is where a missing
+    // account is reported. A refusal and a failed write are failures, because
+    // someone asked for a guard and did not get one.
     Ok(if failed + refused == 0 {
         ExitCode::SUCCESS
     } else {
@@ -1336,6 +1393,19 @@ fn guard_remove() -> Result<ExitCode, String> {
             kova::cli_i18n::tf(
                 "nothing was removed: there is no guard of kova's in {}",
                 "什么都没撤：{} 里没有 kova 的 guard",
+                &[&root.display()],
+            )
+        ),
+        // Nothing of kova's was installed, but a hook it had moved aside was
+        // still there: putting it back is the undo of a removal that stopped
+        // halfway, and "removed the guard" would claim a removal of a hook that
+        // was never in place.
+        (kova::guard::Guarded::Absent, true) => println!(
+            "{}",
+            kova::cli_i18n::tf(
+                "nothing was removed: there was no guard of kova's in {}, only a hook it had moved \
+                 aside, which is back where it was",
+                "什么都没撤：{} 里本来就没有 kova 的 guard，只有一个被它移到旁边的钩子，已放回原处",
                 &[&root.display()],
             )
         ),
@@ -1434,6 +1504,30 @@ fn guard_status() -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The noun a count of repositories needs, so a batch of one does not read
+/// "1 repositories" -- the closing line of `install --all` is the one a person
+/// remembers.
+fn repositories(n: usize) -> &'static str {
+    kova::cli_i18n::t(if n == 1 { "repository" } else { "repositories" }, "个仓库")
+}
+
+/// What the hook will print on every commit without blocking the commit, said
+/// while installing rather than left for the first commit: `guard check` prints
+/// this same message, so an install that stayed quiet would be the one place a
+/// person is not told what they just installed.
+fn report_warnings(root: &Path, warnings: &[String]) {
+    for message in warnings {
+        println!(
+            "{}",
+            kova::cli_i18n::tf(
+                "the guard in {} will print this on every commit until it is fixed:\n{}",
+                "在修好之前，{} 上的 guard 会在每次提交时打印这句：\n{}",
+                &[&root.display(), message],
+            )
+        );
+    }
+}
+
 /// The half of `status` that two of the four states share.
 fn guard_installed(root: &Path) {
     println!(
@@ -1453,6 +1547,10 @@ enum Preflight<'a> {
     Ready {
         /// The account the repository resolves to, for the report.
         account: &'a str,
+        /// What the hook will print on every commit without blocking it. A
+        /// warning nobody was told about is a guard installed as if it were
+        /// silent, while `guard check` says it out loud (R8).
+        warnings: Vec<String>,
     },
     /// No account claims the repository, so the hook would judge nothing.
     Unclaimed(String),
@@ -1491,13 +1589,17 @@ fn preflight<'a>(config: &'a Config, repo: &Path) -> Result<Preflight<'a>, Strin
             &path,
         ),
     ];
+    let mut warnings = Vec::new();
     for verdict in verdicts {
-        if let kova::guard::Verdict::Refuse(message) = verdict {
-            return Ok(Preflight::Refused(message));
+        match verdict {
+            kova::guard::Verdict::Refuse(message) => return Ok(Preflight::Refused(message)),
+            kova::guard::Verdict::Warn(message) => warnings.push(message),
+            kova::guard::Verdict::Ok => {}
         }
     }
     Ok(Preflight::Ready {
         account: &account.name,
+        warnings,
     })
 }
 

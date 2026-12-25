@@ -733,9 +733,13 @@ fn the_guard_lifecycle_help_is_chinese_too() {
         String::from_utf8_lossy(&output.stdout).into_owned()
     };
 
+    // Every assertion below names a sentence only the long_about has: `--help`
+    // falls back to the one-line `about` when no long_about is set, so an
+    // assertion on the first line would pass with the long_about missing and
+    // the message would be claiming the wrong thing.
     let text = help(&["guard", "install", "--help"]);
     assert!(
-        text.contains("在本仓库安装 guard 的 git 钩子"),
+        text.contains("所以什么都不装，只打印修复命令"),
         "the install subcommand's long about must be Chinese: {text}"
     );
     assert!(
@@ -745,14 +749,14 @@ fn the_guard_lifecycle_help_is_chinese_too() {
 
     let text = help(&["guard", "remove", "--help"]);
     assert!(
-        text.contains("从本仓库撤掉 guard 的 git 钩子"),
-        "the remove subcommand's about must be Chinese: {text}"
+        text.contains("本仓库本来就没有 guard 时也会明说，而且不算失败。"),
+        "the remove subcommand's long about must be Chinese: {text}"
     );
 
     let text = help(&["guard", "status", "--help"]);
     assert!(
-        text.contains("说明本仓库是否装有 guard"),
-        "the status subcommand's about must be Chinese: {text}"
+        text.contains("那种情况下 guard 永远不会运行。只读。"),
+        "the status subcommand's long about must be Chinese: {text}"
     );
 }
 
