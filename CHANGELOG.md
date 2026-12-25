@@ -5,7 +5,10 @@ Kova 每个版本的中文与 English 更新记录。 / Release notes for every 
 ## 未发布 / Unreleased
 
 ### 中文
-- 新增：GitLab 账号现在可以列出仓库。GitLab 没有对应 CLI，凭据取自 `git credential fill`（就是 clone 时存进钥匙串的那份），请求走 `curl`；钥匙串里存的是账号密码时，会像 GUI 连接对话框那样换一个 OAuth token 再用。token 只经 stdin 传递，不进命令行。
+- 新增 `kova uninstall`：撤销 kova 写进非自有文件的一切 —— gitconfig 里的 `[include]` 段、shell rc 里的 `PATH` 行、被改写的 MCP server、包装脚本。默认只打印清单；`--write` 才执行，`--purge` 连 kova 自己的目录一起删（会先确认）。撤销是按 marker 删掉 kova 那一段，**不是把文件恢复成备份**，所以安装之后你自己加的行原样保留；撤不掉的项目会被逐条点名，而不是静默跳过。
+- 新增记账文件 `~/.config/kova/installed.toml`：每一次对外部文件的写入记一行（路径、marker、时间、备份位置），写入前的副本放在 `~/.config/kova/backups/`，两者都是 0600。记账里不含任何 token。本版本之前安装的机器没有记账，`uninstall` 改为按文件内容查找 kova 自己的段落，并在输出里说明这一点。
+- 新增 `kova guard`：`install` / `remove` / `status` / `check`，把身份检查装进仓库的 git 钩子。已存在的钩子会被改名为 `<hook>.kova-original` 并链式先运行，不会被吞掉；`--no-verify` 仍可临时绕过一次。`pre-push` 只看要推送到的那个 remote：推到自己 fork 只警告不拦，只有推本账号的 remote 却用了别人的 ssh 密钥时才拒绝。guard 不默认安装，`init` 只在结尾提示（`init --write` 结束时也提示）。
+- GitLab 账号现在可以列出仓库。GitLab 没有对应 CLI，凭据取自 `git credential fill`（就是 clone 时存进钥匙串的那份），请求走 `curl`；钥匙串里存的是账号密码时，会像 GUI 连接对话框那样换一个 OAuth token 再用。token 只经 stdin 传递，不进命令行。
 - 项目内所有 `gitwho` 命名统一为 `kova`：Rust 包名与 lib 名、GUI crate（`gitwho-gui` → `kova-gui`）、`GITWHO_*` 环境变量 → `KOVA_*`。
 - 配置目录改为 `~/.config/kova`，shim 目录改为 `~/.local/share/kova`。
 - 不再提供 `gitwho` 兼容命令；`kv` 短命令保留。
@@ -20,6 +23,9 @@ Kova 每个版本的中文与 English 更新记录。 / Release notes for every 
   ```
 
 ### English
+- New: `kova uninstall` undoes everything kova wrote into files it does not own — the `[include]` block in your gitconfig, the `PATH` line in your shell rc file, a rewrapped MCP server, a shim. A dry run by default; `--write` applies it, and `--purge` also deletes kova's own directory (after asking). The undo removes kova's block by marker and **never restores a backup over the file**, so every line you added after installing stays; anything it cannot undo is named rather than skipped.
+- New: the journal at `~/.config/kova/installed.toml` — one row per write outside kova's own directory (path, marker, time, backup location), with the file as it was before the write under `~/.config/kova/backups/`. Both are `0600`, and neither holds a token. A machine set up before this release has no journal, so `uninstall` looks for kova's own blocks in the files instead and says that is what it did.
+- New: `kova guard` (`install` / `remove` / `status` / `check`) puts the identity check into a repository's git hooks. A hook that was already there is moved to `<hook>.kova-original` and run first rather than replaced, and `--no-verify` still bypasses a single commit. `pre-push` looks only at the remote being pushed to: a push to your own fork is a warning, and only a push to this account's remote with someone else's ssh key is refused. The guard is never installed by default — `init` points at it, at the end of `init --write` too.
 - New: a GitLab account can list its repositories. GitLab has no CLI to ask, so the credential comes from `git credential fill` (the same keychain entry the clone stored) and the request is `curl`; a stored password is traded for an OAuth token the way the GUI's connect dialog already trades it. The token only ever travels on stdin, never on a command line.
 - Every `gitwho` name in the project is now `kova`: the Rust package and lib name, the GUI crate (`gitwho-gui` → `kova-gui`), and the `GITWHO_*` environment variables (`KOVA_*`).
 - The config directory is `~/.config/kova` and the shim directory is `~/.local/share/kova`.

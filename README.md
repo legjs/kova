@@ -114,7 +114,23 @@ kova doctor             # read-only wiring check
 kova sync               # write gitconfig rules and credential helpers
 kova exec -- <cmd>      # run with this repository's credential injected
 kova publish ...        # create the repo on the account's server and push
+kova uninstall          # undo the wiring: dry run, --write applies, --purge also
+                        # deletes ~/.config/kova
+kova guard install      # per-repository git hooks: refuse a commit made as the
+                        # wrong account (`remove` / `status` / `check`)
 ```
+
+Everything kova writes outside `~/.config/kova` — the `[include]` block in
+your gitconfig, the `PATH` line in your shell rc file, a rewrapped MCP server,
+a shim — is recorded in `~/.config/kova/installed.toml`, with the file as it
+was before each write under `~/.config/kova/backups/`. That record is what
+`kova uninstall` undoes from: it removes kova's own block by marker (never
+restoring a backup over what you added since) and names anything it cannot undo
+instead of skipping it.
+
+`kova guard` is per repository and never installed by default: `init` ends by
+pointing at it. It chains a hook that was already there (`<hook>.kova-original`)
+rather than replacing it, and `--no-verify` still bypasses a single commit.
 
 `kv` is the short alias for the same CLI: `kv init`, `kv exec -- gh ...`,
 `kv whoami`, etc. `kova` remains the primary name (and the name generated

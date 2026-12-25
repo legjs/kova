@@ -350,6 +350,58 @@ creating one a login shell may never read.
 
 ---
 
+## Undoing the wiring
+
+Everything `init` and `mcp sync --write` write outside `~/.config/kova` is
+recorded, and one command takes it back:
+
+```sh
+kova uninstall            # lists what it would undo; writes nothing
+kova uninstall --write    # takes kova's blocks out, deletes kova's shims
+kova uninstall --write --purge   # ... and deletes ~/.config/kova too (asks first)
+```
+
+What it undoes, by marker rather than by restoring a backup:
+
+| Written | Undone by |
+|---|---|
+| the `[include]` block in your gitconfig | removing that block |
+| the `PATH` line in your shell rc file | removing that line |
+| a rewrapped MCP server (`.mcp.json`) | putting the original command back into that server |
+| a shim in `~/.local/share/kova/shims` | deleting the file |
+
+**Only kova's block goes.** Every line you added after installing — a new
+`[alias]`, another server in `.mcp.json`, a shell alias below the `PATH` line —
+is still there afterwards. That is why an uninstall is not a restore: a backup
+would take your edits with it.
+
+Two things it will not do for you:
+
+- **Hooks.** A `pre-commit`/`pre-push` guard is per repository, so `uninstall`
+  names it and points at `kova guard remove` rather than deleting a file inside
+  a repository.
+- **A block it cannot parse.** If you hand-edited kova's wiring into a shape
+  it does not recognise, the item is reported with what to remove instead of
+  being silently skipped.
+
+### Where the record lives
+
+| Path | What it holds |
+|---|---|
+| `~/.config/kova/installed.toml` | one row per write outside kova's directory: kind, path, marker, time, backup |
+| `~/.config/kova/backups/<timestamp>/` | the file as it was before the write, `0600` like the journal |
+
+The journal holds no token and no secret — a path, a marker and a backup
+location are all an undo needs. A row is read as a hint, never as the truth:
+whether the block is still in the file is decided from the file.
+
+An install from **before** this ledger existed has no journal. `uninstall` then
+looks for kova's own blocks in `~/.gitconfig` (and `$XDG_CONFIG_HOME/git/config`)
+and in `~/.zshrc`, `~/.bashrc` and `~/.profile`, and says in its output that the
+list was judged from the files rather than from a ledger.
+
+---
+
 ## Verifying
 
 The three checks worth running, in order of how much they prove.
