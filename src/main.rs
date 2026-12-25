@@ -2263,9 +2263,10 @@ fn uninstall(write: bool, purge: bool) -> Result<ExitCode, String> {
 
     let dir = config_dir()?;
     let journal = kova::installed::Journal::load(&dir);
-    // The files the fallback scan reads, when the journal has no rows at all: a
-    // machine wired up by `init --write` before this ledger existed has kova's
-    // `[include]` block in its gitconfig and no record of it anywhere else.
+    // The files the fallback scan reads, for the block kinds the journal has no
+    // row for: a machine wired up by `init --write` before this ledger existed
+    // has kova's `[include]` block in its gitconfig and no record of it
+    // anywhere else.
     let places = kova::uninstall::Places::from_env();
 
     let mut items = kova::uninstall::plan(&journal, &places);

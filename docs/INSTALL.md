@@ -396,9 +396,14 @@ location are all an undo needs. A row is read as a hint, never as the truth:
 whether the block is still in the file is decided from the file.
 
 An install from **before** this ledger existed has no journal. `uninstall` then
-looks for kova's own blocks in `~/.gitconfig` (and `$XDG_CONFIG_HOME/git/config`)
+looks for kova's own blocks in `~/.gitconfig`, `~/.config/git/config` (the file
+`init` writes to whenever it exists — `$XDG_CONFIG_HOME/git/config` included)
 and in `~/.zshrc`, `~/.bashrc` and `~/.profile`, and says in its output that the
-list was judged from the files rather than from a ledger.
+list was judged from the files rather than from a ledger. The same reading
+happens for a block kind the journal has no row for: a journal written before
+the block rows existed (`mcp sync --write` on an older kova) says nothing about
+your gitconfig, so the gitconfig is still read — and the output says which part
+of the list came from the files.
 
 ---
 

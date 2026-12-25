@@ -20,9 +20,10 @@
 //!   before the write is named only when the file is no longer shaped like
 //!   kova's own output, as something to compare by hand.
 //! - **The journal first, the files second.** A row is the record of a write
-//!   kova made. With no rows at all -- every install made before this ledger
-//!   existed -- the files themselves are read for the two markers kova writes,
-//!   and the report says that is what was done (Review Focus 3).
+//!   kova made. For the block kinds with no row at all -- every install made
+//!   before this ledger existed, and every machine whose journal holds only
+//!   other kinds -- the files themselves are read for the two markers kova
+//!   writes, and the report says that is what was done (Review Focus 3).
 //! - **Anything not undone is reported, not skipped** (R8). A file that is not
 //!   UTF-8, a block whose marker survived in a shape kova cannot parse, a row
 //!   without a marker: each becomes a [`Outcome::NeedsManual`] naming what the
@@ -90,7 +91,7 @@ pub enum Outcome {
 /// `items` is printed with is judged from the files themselves (Review Focus 3),
 /// and the note has to say so rather than claim the machine is untouched.
 ///
-/// `None` when the journal has rows and there is nothing to add.
+/// `None` when every item came from a row and there is nothing to add.
 pub fn journal_note(dir: &Path, journal: &Journal, items: &[Item]) -> Option<String> {
     let path = installed::journal_path(dir).display().to_string();
     if journal.damaged() {
@@ -103,8 +104,22 @@ pub fn journal_note(dir: &Path, journal: &Journal, items: &[Item]) -> Option<Str
             &[&path],
         ));
     }
+    let judged_from_files = items.iter().any(|item| !item.journaled);
     if !journal.entries().is_empty() {
-        return None;
+        // Rows for other kinds (an MCP rewrite, a shim, a hook) say nothing
+        // about the gitconfig or the rc file, so the scan still runs for those
+        // -- and then part of the list below has no row behind it, which the
+        // note has to say or the list looks ledger-derived when it is not.
+        return judged_from_files.then(|| {
+            tf(
+                "kova's journal at {} has no row for the `[include]` block or the PATH line, so \
+                 that part of the list below was judged from the files themselves, not from a \
+                 ledger",
+                "{} 的记账文件里没有 `[include]` 段或 PATH 行的记录，因此下面这几项是按文件内容\
+                 判断的，不是按记账判断的",
+                &[&path],
+            )
+        });
     }
     Some(if items.is_empty() {
         tf(
@@ -128,12 +143,18 @@ pub fn journal_note(dir: &Path, journal: &Journal, items: &[Item]) -> Option<Str
 
 /// The list of what [`apply`] would undo, in journal order.
 ///
-/// Reads the journal, and -- only when it has no rows at all -- the user's
-/// dotfiles, because a machine that ran `kova init --write` before this ledger
-/// existed has kova's `[include]` block in its gitconfig and nothing to say so.
-/// Reading the files is the *second* answer, never the first: a row is the record
-/// of a write kova made, and file contents cannot tell a block kova wrote from
-/// one a person copied in.
+/// Reads the journal, and -- for each block kind the journal has no row for --
+/// the user's dotfiles, because a machine that ran `kova init --write` before
+/// this ledger existed has kova's `[include]` block in its gitconfig and nothing
+/// to say so. Reading the files is the *second* answer, never the first: a row is
+/// the record of a write kova made, and file contents cannot tell a block kova
+/// wrote from one a person copied in.
+///
+/// The gate is per kind, not per journal: a journal that holds an unrelated row
+/// (`mcp sync --write` or `guard install` on a machine older than the ledger)
+/// says nothing about the gitconfig or the rc file, so those are still read. A
+/// kind with a row is never scanned -- the row is the better answer, and it also
+/// keeps one block from appearing twice in the list.
 ///
 /// One row is decided here rather than in `apply`, because nothing about the
 /// user's files can change the answer: a hook, which this command never removes.
@@ -141,18 +162,14 @@ pub fn journal_note(dir: &Path, journal: &Journal, items: &[Item]) -> Option<Str
 /// lists them as [`Outcome::Pending`] rather than reading ahead: whether the
 /// block is still there is [`apply`]'s question.
 pub fn plan(journal: &Journal, places: &Places) -> Vec<Item> {
-    if journal.entries().is_empty() {
-        // A damaged journal is not an empty one: it may have held rows, and
-        // reading the files instead would silently replace the record kova
-        // promised not to overwrite.
-        return if journal.damaged() {
-            Vec::new()
-        } else {
-            scan(places)
-        };
+    // A damaged journal is not an empty one: it may have held rows, and reading
+    // the files instead would silently replace the record kova promised not to
+    // overwrite.
+    if journal.damaged() {
+        return Vec::new();
     }
 
-    journal
+    let mut items: Vec<Item> = journal
         .entries()
         .iter()
         .map(|entry| {
@@ -181,10 +198,24 @@ pub fn plan(journal: &Journal, places: &Places) -> Vec<Item> {
                 journaled: true,
             }
         })
-        .collect()
+        .collect();
+
+    let scanned = scan(places);
+    for kind in [Kind::GitconfigInclude, Kind::ShellPath] {
+        if journal.entries().iter().any(|entry| entry.kind == kind) {
+            continue;
+        }
+        items.extend(
+            scanned
+                .iter()
+                .filter(|item| item.entry.kind == kind)
+                .cloned(),
+        );
+    }
+    items
 }
 
-/// Where the fallback scan looks when the journal has no rows.
+/// Where the fallback scan looks when the journal has no row for a block kind.
 ///
 /// Resolved by the caller rather than from the environment here, for the same
 /// reason the journal directory is: this module is handed the places it acts on,
@@ -202,10 +233,14 @@ pub struct Places {
 impl Places {
     /// The places on this machine, read from the environment.
     ///
-    /// `$XDG_CONFIG_HOME` is honoured because git honours it; a home-relative
-    /// `~/.config/git/config` is *not* scanned in its place, because that is the
-    /// path `init` would have written to and a scan that reads a file kova never
-    /// touched would report a block kova never wrote.
+    /// `$XDG_CONFIG_HOME` is honoured because git honours it, and the
+    /// home-relative `~/.config/git/config` is in [`scan`]'s list unconditionally:
+    /// that is the path `init` writes to whenever the file exists (macOS with
+    /// `XDG_CONFIG_HOME` unset, the common layout), so a scan that skipped it
+    /// would leave kova's own block on the machine with nothing to say so.
+    /// Reading a file kova never wrote is not a risk: [`names_a_file_kova_generates`]
+    /// plus [`Snippet::is_present_in`] accept only a line naming a file kova
+    /// generates *and* the rest of kova's block around it.
     pub fn from_env() -> Places {
         let home = crate::paths::home_dir(&crate::paths::from_process);
         let xdg = crate::paths::from_process("XDG_CONFIG_HOME")
@@ -222,6 +257,11 @@ impl Places {
 
 /// The rows a file-only reading of the machine produces.
 ///
+/// The gitconfig is listed twice on purpose: `gitconfig_path` returns
+/// `~/.config/git/config` whenever that file exists and `~/.gitconfig`
+/// otherwise, and a machine that has both can carry kova's block in either. A
+/// path that is not there reads as nothing, so listing one costs nothing.
+///
 /// The files are the ones kova is able to write into, and the marker is the one
 /// [`Snippet::is_present_in`] looks for -- built from the wiring path found in
 /// the file, so a `~`, `$HOME` or absolute spelling all produce the snippet that
@@ -234,12 +274,25 @@ fn scan(places: &Places) -> Vec<Item> {
 
     let mut files: Vec<(Kind, PathBuf)> = Vec::new();
     files.push((Kind::GitconfigInclude, home.join(".gitconfig")));
+    files.push((Kind::GitconfigInclude, home.join(".config/git/config")));
     if let Some(xdg) = &places.xdg_git_config {
         files.push((Kind::GitconfigInclude, xdg.clone()));
     }
     for rc in [".zshrc", ".bashrc", ".profile"] {
         files.push((Kind::ShellPath, home.join(rc)));
     }
+    // One file under two names -- `$XDG_CONFIG_HOME` defaulting to `~/.config`,
+    // or `~/.config/git/config` symlinked into a dotfiles repo as `.gitconfig`
+    // -- is one block, and must not become two items.
+    let mut seen: Vec<PathBuf> = Vec::new();
+    files.retain(|(_, path)| {
+        let identity = path.canonicalize().unwrap_or_else(|_| path.clone());
+        let first = !seen.contains(&identity);
+        if first {
+            seen.push(identity);
+        }
+        first
+    });
 
     files
         .into_iter()

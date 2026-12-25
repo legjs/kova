@@ -1084,3 +1084,54 @@ fn init_write_then_uninstall_write_returns_the_files_to_their_bytes() {
         "kova's PATH line came out and the user's line stayed: {text}"
     );
 }
+
+/// The same seam on the layout `gitconfig_path` picks when it can: with
+/// `~/.config/git/config` present (macOS, `XDG_CONFIG_HOME` unset), that is the
+/// file `init` writes kova's block into -- so that is the file `uninstall` has
+/// to read when the journal is gone. A pre-ledger install on this layout is
+/// exactly the case a scan that only looked at `~/.gitconfig` reported as
+/// "nothing found" while the machine was still wired.
+#[test]
+fn init_writes_the_git_config_under_dot_config_and_uninstall_finds_it_without_a_journal() {
+    let home = fresh_home();
+    let git_config = home.path().join(".config/git/config");
+    std::fs::create_dir_all(git_config.parent().unwrap()).unwrap();
+    std::fs::write(&git_config, "[user]\n\tname = Someone\n").unwrap();
+
+    kova(
+        home.path(),
+        &["init", "--write"],
+        &std::env::var("PATH").unwrap_or_default(),
+    );
+    let fakes = complete_setup(home.path());
+    let out = kova(home.path(), &["init", "--write"], &fakes.path());
+    let text = stdout(&out);
+    assert!(out.status.success(), "{text}");
+
+    let wired = std::fs::read_to_string(&git_config).unwrap();
+    assert!(
+        wired.contains("includes.gitconfig"),
+        "init wrote its block into ~/.config/git/config, the file gitconfig_path picks: {wired}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.path().join(".gitconfig")).unwrap(),
+        "[user]\n\tname = Someone\n",
+        "and not into ~/.gitconfig: {text}"
+    );
+
+    // An install from before the ledger: the rows are gone, the block is not.
+    std::fs::remove_file(home.path().join(".config/kova/installed.toml")).unwrap();
+
+    let out = kova(home.path(), &["uninstall", "--write"], &fakes.path());
+    let text = stdout(&out);
+    assert!(out.status.success(), "{text}");
+    assert_eq!(
+        std::fs::read_to_string(&git_config).unwrap(),
+        "[user]\n\tname = Someone\n",
+        "the block in ~/.config/git/config came out: {text}"
+    );
+    assert!(
+        text.contains("judged from the files themselves"),
+        "and the list says where it came from: {text}"
+    );
+}

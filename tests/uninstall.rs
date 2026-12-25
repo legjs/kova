@@ -846,6 +846,101 @@ fn with_no_journal_and_nothing_found_the_note_points_at_the_files() {
     assert!(!dir.path().join("installed.toml").exists());
 }
 
+/// `gitconfig_path` writes to `~/.config/git/config` whenever that file exists,
+/// and `XDG_CONFIG_HOME` unset is the common macOS layout: the block kova wrote
+/// is *there*, not in `~/.gitconfig`, so a scan that read only `.gitconfig`
+/// would report nothing to undo over a machine that is still wired.
+#[test]
+fn the_git_config_under_dot_config_is_scanned_as_well() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let gitconfig = home.path().join(".config/git/config");
+    std::fs::create_dir_all(gitconfig.parent().unwrap()).unwrap();
+    let include = Snippet::gitconfig_include(
+        &home.path().join(".config/kova/git/includes.gitconfig"),
+        home.path(),
+    );
+    std::fs::write(
+        &gitconfig,
+        format!("[user]\n\tname = Someone\n{}", include.contents),
+    )
+    .unwrap();
+
+    let places = Places {
+        home: Some(home.path().to_path_buf()),
+        xdg_git_config: None,
+    };
+    let journal = Journal::load(dir.path());
+    let mut items = plan(&journal, &places);
+    assert_eq!(
+        items.len(),
+        1,
+        "the block in ~/.config/git/config is found: {:?}",
+        items.iter().map(|item| &item.what).collect::<Vec<_>>()
+    );
+    let note = journal_note(dir.path(), &journal, &items).expect("a missing journal is a note");
+    assert!(note.contains("judged from the files themselves"), "{note}");
+
+    apply(&mut items, dir.path(), true).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&gitconfig).unwrap(),
+        "[user]\n\tname = Someone\n"
+    );
+    assert!(
+        !dir.path().join("installed.toml").exists(),
+        "nothing was recorded, so no journal is created on the way out"
+    );
+}
+
+/// A journal older than the block rows -- a machine that ran `mcp sync --write`
+/// before this ledger existed -- holds a row for something else and no row for
+/// the gitconfig. The gate is per kind, so the block is still found, and the
+/// note says that part of the list came from the files rather than a ledger.
+#[test]
+fn a_row_for_another_kind_does_not_hide_the_gitconfig_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let gitconfig = home.path().join(".gitconfig");
+    let mcp = home.path().join(".mcp.json");
+    let include = Snippet::gitconfig_include(
+        &home.path().join(".config/kova/git/includes.gitconfig"),
+        home.path(),
+    );
+    std::fs::write(&gitconfig, format!("# mine\n{}", include.contents)).unwrap();
+    std::fs::write(
+        &mcp,
+        r#"{"mcpServers":{"gh":{"command":"/usr/local/bin/kova","args":["exec","--","npx","github-mcp"]}}}"#,
+    )
+    .unwrap();
+
+    let mut journal = Journal::load(dir.path());
+    journal.record(entry(Kind::McpRewrite, &mcp, "/usr/local/bin/kova", None));
+    journal.save(dir.path()).unwrap();
+
+    let places = Places {
+        home: Some(home.path().to_path_buf()),
+        xdg_git_config: None,
+    };
+    let journal = Journal::load(dir.path());
+    let mut items = plan(&journal, &places);
+    assert_eq!(
+        items.len(),
+        2,
+        "the row and the block, not the row alone: {:?}",
+        items.iter().map(|item| &item.what).collect::<Vec<_>>()
+    );
+    let note = journal_note(dir.path(), &journal, &items)
+        .expect("part of the list has no row behind it, and the note has to say so");
+    assert!(note.contains("judged from the files themselves"), "{note}");
+
+    apply(&mut items, dir.path(), true).unwrap();
+    assert_eq!(std::fs::read_to_string(&gitconfig).unwrap(), "# mine\n");
+    assert!(
+        Journal::load(dir.path()).entries().is_empty(),
+        "both the row and the block are gone"
+    );
+}
+
 /// The scan looks for *kova's* wiring, not for any include at all: a line
 /// pointing at some other file is the user's own, and taking it out would be a
 /// global command deleting wiring it never wrote.
