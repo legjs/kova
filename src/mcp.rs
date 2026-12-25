@@ -15,12 +15,12 @@
 //! [`Kind::McpRewrite`](crate::installed::Kind::McpRewrite) row before the first
 //! byte changes, which is what lets `uninstall` put the original back.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde_json::{Map, Value};
 
 use crate::cli_i18n::{t, tf};
-use crate::installed::{self, Entry, Journal, Kind};
+use crate::installed::{self, Journal, Kind};
 
 #[derive(Debug, thiserror::Error)]
 pub enum McpError {
@@ -125,33 +125,35 @@ pub fn wrap(json: &str, kova_path: &str) -> Result<(String, Vec<String>), McpErr
 /// change" from the text it is about to print -- two answers to that question
 /// is one answer too many (R8).
 ///
-/// The order is the reason this is a function rather than a loop at the call
-/// site, and it is the same order [`crate::init::write_with_journal`] uses:
+/// What is decided here is only *which* files change and what their new bytes
+/// are:
 ///
 /// 1. read the file and wrap it in memory -- nothing has changed yet;
 /// 2. stop here when no server needs wrapping, or when `write` is false: a dry
 ///    run copies nothing, records nothing and touches no byte;
-/// 3. read the journal, and stop if it cannot be read -- a write that could not
-///    be recorded must not happen at all;
-/// 4. copy the file into `dir/backups/<at>/`, **before** the first byte
-///    changes, so the copy is the file as it was;
-/// 5. write through [`installed::write_atomic`], which follows a dotfiles
-///    symlink and gives the file back the mode it already had;
-/// 6. record it in `dir/installed.toml`.
+/// 3. resolve the config directory, read the journal once, and stop if it cannot
+///    be read -- a write that could not be recorded must not happen at all;
+/// 4. hand the new bytes to [`installed::rewrite_with_journal`], which owns the
+///    order every outside write has to follow: copy into `dir/backups/<at>/`
+///    **before** the first byte changes, write through
+///    [`installed::write_atomic`], then record and save the row.
 ///
-/// Every failure is returned, and one after step 5 says so in as many words:
-/// the file has changed and there is no row pointing at the copy, which the user
-/// has to be told rather than left to discover (R8).
+/// The order lives in one place on purpose: `init` writes the same way, and two
+/// copies of an ordering this branch spent four tasks getting right is two
+/// copies that can drift apart.
 ///
-/// `dir` is the directory the journal lives in -- the caller's config directory,
-/// the one that honours `KOVA_CONFIG` -- and not something derived from `home`
-/// here: `uninstall` reads [`Journal::load`] from that same directory, so a row
-/// filed anywhere else is a write with no undo.
+/// `config_dir` is a *thunk*, not a path: it is resolved on the first file that
+/// actually needs writing, so a dry run on a machine where `HOME` is unset still
+/// prints what it would do instead of failing over a directory it never needed.
+/// When it is resolved it is the caller's config directory -- the one that
+/// honours `KOVA_CONFIG` -- and not something derived from `home` here:
+/// `uninstall` reads [`Journal::load`] from that same directory, so a row filed
+/// anywhere else is a write with no undo.
 ///
 /// The journal is loaded once and saved after each file, so an interrupted run
 /// keeps the rows for the files it already rewrote.
 pub fn sync_with_journal(
-    dir: &Path,
+    config_dir: impl FnOnce() -> Result<PathBuf, String>,
     paths: &[PathBuf],
     kova_path: &str,
     write: bool,
@@ -163,6 +165,8 @@ pub fn sync_with_journal(
     // run where nothing needs wrapping, must not read (let alone rewrite) the
     // journal.
     let mut journal: Option<Journal> = None;
+    let mut resolve = Some(config_dir);
+    let mut resolved: Option<PathBuf> = None;
 
     for path in paths {
         let original = std::fs::read_to_string(path).map_err(|error| {
@@ -196,48 +200,36 @@ pub fn sync_with_journal(
             continue;
         }
 
+        // Only now is the directory needed, and only now is it resolved: a dry
+        // run files nothing, so it must not fail over a directory it never
+        // needed.
+        if resolved.is_none() {
+            resolved = Some((resolve
+                .take()
+                .expect("resolved once, on the first write"))(
+            )?);
+        }
+        let dir = resolved
+            .as_deref()
+            .expect("the config directory is resolved just above");
+
         let journal = match &mut journal {
             Some(journal) => journal,
-            None => {
-                // A journal that cannot be read is refused, not replaced:
-                // saving over it would throw away every earlier row and leave
-                // this write looking like the only one kova ever made.
-                let loaded = Journal::load(dir);
-                if loaded.damaged() {
-                    return Err(tf(
-                        "cannot record the write to {}: {} is not a readable journal; \
-                         move it aside and re-run",
-                        "无法记账，因此没有写入 {}：{} 不是可读的 journal；请把它移开再重跑",
-                        &[&path.display(), &installed::journal_path(dir).display()],
-                    ));
-                }
-                journal.insert(loaded)
-            }
+            None => journal.insert(Journal::load(dir)),
         };
-
-        // Before the write, never after: a config kova has already rewritten and
-        // cannot put back is the failure this ledger exists to prevent.
-        let backup = installed::backup(dir, path, at)?;
-
-        installed::write_atomic(path, &rewritten)?;
 
         // The marker is what was substituted -- the path now in `command` -- so
         // `uninstall` has a string to search the file for even when the journal
         // is all it has.
-        journal.record(Entry {
-            kind: Kind::McpRewrite,
-            path: path.to_path_buf(),
-            marker: Some(kova_path.to_string()),
-            at: at.to_string(),
-            backup: Some(backup),
-        });
-        journal.save(dir).map_err(|error| {
-            tf(
-                "wrote {} but could not record it: {}",
-                "已写入 {}，但记账失败：{}",
-                &[&path.display(), &error],
-            )
-        })?;
+        installed::rewrite_with_journal(
+            dir,
+            journal,
+            path,
+            &rewritten,
+            Kind::McpRewrite,
+            Some(kova_path.to_string()),
+            at,
+        )?;
 
         report.push(tf(
             "{}: wrapped {}",

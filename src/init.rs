@@ -34,7 +34,7 @@
 use std::path::Path;
 
 use crate::cli_i18n::tf;
-use crate::installed::{self, Entry, Journal, Kind};
+use crate::installed::{self, Journal, Kind};
 
 /// A line to be added to a file kova does not own.
 pub struct Snippet {
@@ -244,18 +244,15 @@ pub struct Wrote {
 /// Append `contents` to `path` unless one of `markers` is already in it, filing
 /// the copy and the journal row that make the write undoable.
 ///
-/// The order is the whole reason this is a function and not three lines at each
-/// call site:
+/// Two things are decided here and nowhere else: whether the block is already
+/// there (a re-run of `init` writes nothing and records nothing), and what the
+/// appended bytes are -- `init` appends, `mcp sync` replaces, and that is the
+/// whole difference between the two writers.
 ///
-/// 1. read the file, and stop if a marker is already there -- a re-run of
-///    `init` writes nothing and records nothing;
-/// 2. read the journal, and stop if it cannot be read -- a write that could not
-///    be recorded must not happen at all;
-/// 3. copy the file into `dir/backups/<at>/`, **before** the first byte
-///    changes, so the copy is the file as it was;
-/// 4. write through [`installed::write_atomic`], which follows a dotfiles
-///    symlink and gives the file back the mode it already had;
-/// 5. record it in `dir/installed.toml`.
+/// The order is not decided here. Backup, write, record and save live in
+/// [`installed::rewrite_with_journal`], which this calls once the file has been
+/// read and the new bytes built: a second copy of "copy before you write" is a
+/// second copy that can be reordered.
 ///
 /// A missing target is empty content, recorded with no backup. A copy of nothing
 /// is not an undo -- restoring it would write an empty file over one that never
@@ -269,9 +266,10 @@ pub struct Wrote {
 /// that touched a file and recorded nothing anyone will look at -- the failure
 /// this ledger exists to prevent (R8). Nothing here reads the environment.
 ///
-/// Every failure is returned, and a failure after step 4 says so in as many
-/// words: the file has changed and there is no row pointing at the copy, which
-/// is a state the user has to be told about rather than left to discover (R8).
+/// Every failure is returned, and a failure after the file has been written says
+/// so in as many words: the file has changed and there is no row pointing at the
+/// copy, which is a state the user has to be told about rather than left to
+/// discover (R8).
 pub fn write_with_journal(
     dir: &Path,
     path: &Path,
@@ -280,9 +278,9 @@ pub fn write_with_journal(
     markers: &[String],
     at: &str,
 ) -> Result<Wrote, String> {
-    let (existing, present) = match std::fs::read_to_string(path) {
-        Ok(existing) => (existing, true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (String::new(), false),
+    let existing = match std::fs::read_to_string(path) {
+        Ok(existing) => existing,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         // Not UTF-8, or unreadable. Appending to bytes kova could not read would
         // be appending to a guess about what is in them (Review Focus 4).
         Err(error) => {
@@ -304,58 +302,23 @@ pub fn write_with_journal(
         });
     }
 
-    // A journal that cannot be read is refused, not replaced: saving over it
-    // would throw away every earlier row, and leave this write looking like the
-    // only one kova ever made. Checked before the write, so the common case
-    // leaves the file untouched instead of editing it and then failing.
-    let mut journal = Journal::load(dir);
-    if journal.damaged() {
-        return Err(tf(
-            "cannot record the write to {}: {} is not a readable journal; \
-             move it aside and re-run",
-            "无法记账，因此没有写入 {}：{} 不是可读的 journal；请把它移开再重跑",
-            &[&path.display(), &installed::journal_path(dir).display()],
-        ));
-    }
-
-    // Before the write, never after: a file kova has already edited and cannot
-    // put back is the failure this ledger exists to prevent.
-    let backup = if present {
-        Some(installed::backup(dir, path, at)?)
-    } else {
-        None
-    };
-
     let mut updated = existing;
     if !updated.is_empty() && !updated.ends_with('\n') {
         updated.push('\n');
     }
     updated.push_str(contents);
-    installed::write_atomic(path, &updated)?;
 
-    // A marker that is actually in the bytes just written. `markers[0]` is often
-    // the absolute spelling while the block is written with the `~`/`$HOME` one,
-    // and a row naming a string no file contains is a row an uninstall searching
-    // for it finds nothing for.
+    // A marker that is actually in the bytes about to be written. `markers[0]` is
+    // often the absolute spelling while the block is written with the `~`/`$HOME`
+    // one, and a row naming a string no file contains is a row an uninstall
+    // searching for it finds nothing for.
     let marker = markers
         .iter()
         .find(|marker| updated.contains(marker.as_str()))
         .cloned();
 
-    journal.record(Entry {
-        kind,
-        path: path.to_path_buf(),
-        marker,
-        at: at.to_string(),
-        backup,
-    });
-    journal.save(dir).map_err(|error| {
-        tf(
-            "wrote {} but could not record it: {}",
-            "已写入 {}，但记账失败：{}",
-            &[&path.display(), &error],
-        )
-    })?;
+    let mut journal = Journal::load(dir);
+    installed::rewrite_with_journal(dir, &mut journal, path, &updated, kind, marker, at)?;
 
     Ok(Wrote {
         changed: true,

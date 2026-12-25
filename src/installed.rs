@@ -25,6 +25,8 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use crate::cli_i18n::tf;
+
 /// The five kinds of write kova makes outside its own directory.
 ///
 /// One variant per *undo*, not per file: `GitconfigInclude` and `ShellPath` are
@@ -641,6 +643,96 @@ fn resolve_through_links(path: &Path) -> Result<PathBuf, String> {
         // which file the user's bytes end up in.
         Err(error) => Err(format!("cannot write {}: {error}", path.display())),
     }
+}
+
+/// Replace `path` with `contents`, filing the copy and the journal row that
+/// make the write undoable.
+///
+/// This is the **only** place that knows the order, and it exists so that it
+/// stays that way: `init` appending a block and `mcp sync` replacing a server
+/// used to carry a copy each, two byte-identical message pairs and two chances
+/// to put the copy after the write. The order is:
+///
+/// 1. stop if `journal` could not be read -- saving over it would throw away
+///    every earlier row and leave this write looking like the only one kova ever
+///    made. Before the copy and before the write, so nothing is touched;
+/// 2. copy the file into `dir/backups/<at>/`, **before** the first byte
+///    changes, so the copy is the file as it was;
+/// 3. write through [`write_atomic`], which follows a dotfiles symlink and
+///    gives the file back the mode it already had;
+/// 4. record the row and save `dir/installed.toml`.
+///
+/// A target that is not there is written fresh and recorded with no backup: a
+/// copy of nothing is not an undo, because restoring it would write an empty
+/// file over one that never existed. Both callers arrive having read the file,
+/// so this is the first-install case for `init` and a file that disappeared
+/// mid-run for `mcp`.
+///
+/// The journal is a `&mut` and not loaded here because the two callers differ in
+/// its lifetime, not in what happens to it: `init` writes one file per call and
+/// loads one journal, `mcp sync` writes several in a run and keeps one journal so
+/// an interrupted run keeps the rows for the files it already rewrote.
+///
+/// Returns the copy's location relative to `dir` (the value [`Entry::backup`]
+/// stores), or `None` when there was nothing to copy.
+///
+/// Every failure is returned, and a failure after step 3 says so in as many
+/// words: the file has changed and there is no row pointing at the copy, which
+/// the user has to be told rather than left to discover (R8).
+pub fn rewrite_with_journal(
+    dir: &Path,
+    journal: &mut Journal,
+    path: &Path,
+    contents: &str,
+    kind: Kind,
+    marker: Option<String>,
+    at: &str,
+) -> Result<Option<PathBuf>, String> {
+    // A journal that cannot be read is refused, not replaced: saving over it
+    // would throw away every earlier row, and leave this write looking like the
+    // only one kova ever made. Checked before the copy and before the write, so
+    // the common case leaves the file untouched instead of editing it and then
+    // failing.
+    if journal.damaged() {
+        return Err(tf(
+            "cannot record the write to {}: {} is not a readable journal; \
+             move it aside and re-run",
+            "无法记账，因此没有写入 {}：{} 不是可读的 journal；请把它移开再重跑",
+            &[&path.display(), &journal_path(dir).display()],
+        ));
+    }
+
+    // Before the write, never after: a file kova has already edited and cannot
+    // put back is the failure this ledger exists to prevent.
+    let backup = match std::fs::symlink_metadata(path) {
+        Ok(_) => Some(backup(dir, path, at)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        // Something is there but cannot be inspected, so whether it can be
+        // copied is a guess. Refusing beats writing over a file whose undo was
+        // never filed (R8).
+        Err(error) => {
+            return Err(format!("cannot back up {}: {error}", path.display()));
+        }
+    };
+
+    write_atomic(path, contents)?;
+
+    journal.record(Entry {
+        kind,
+        path: path.to_path_buf(),
+        marker,
+        at: at.to_string(),
+        backup: backup.clone(),
+    });
+    journal.save(dir).map_err(|error| {
+        tf(
+            "wrote {} but could not record it: {}",
+            "已写入 {}，但记账失败：{}",
+            &[&path.display(), &error],
+        )
+    })?;
+
+    Ok(backup)
 }
 
 #[cfg(test)]

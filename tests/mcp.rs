@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use kova::mcp;
 
 /// The shape found in the wild, and the reason this module exists: a provider
@@ -120,6 +122,14 @@ fn reports_which_servers_still_run_unwrapped() {
 /// A `.mcp.json` that `mcp::wrap` will change: one provider server, unwrapped.
 const NEEDS_WRAPPING: &str = r#"{"mcpServers":{"gh":{"command":"npx","args":["github-mcp"]}}}"#;
 
+/// The config directory for a test run.
+///
+/// `sync_with_journal` takes a thunk, not a path, so that a dry run never
+/// resolves one. A test always knows the directory, so it answers at once.
+fn config_dir(dir: &std::path::Path) -> impl FnOnce() -> Result<PathBuf, String> + '_ {
+    move || Ok(dir.to_path_buf())
+}
+
 #[test]
 fn a_wrapped_mcp_config_is_backed_up_and_recorded() {
     let dir = tempfile::tempdir().unwrap();
@@ -128,7 +138,7 @@ fn a_wrapped_mcp_config_is_backed_up_and_recorded() {
     std::fs::write(&config, original).unwrap();
 
     kova::mcp::sync_with_journal(
-        dir.path(),
+        config_dir(dir.path()),
         std::slice::from_ref(&config),
         "/usr/local/bin/kova",
         true,
@@ -151,21 +161,82 @@ fn a_wrapped_mcp_config_is_backed_up_and_recorded() {
 fn a_dry_run_never_writes_a_backup_or_a_journal_entry() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join(".mcp.json");
-    std::fs::write(&config, r#"{"mcpServers":{"gh":{"command":"npx"}}}"#).unwrap();
+    // `NEEDS_WRAPPING`, not a config with no provider server in it: one that
+    // matches nothing is skipped before the `write` flag is ever looked at, so
+    // the test would stay green with the dry-run guard deleted. This one would
+    // be rewritten (and copied, and recorded) if the guard were not there.
+    std::fs::write(&config, NEEDS_WRAPPING).unwrap();
 
     kova::mcp::sync_with_journal(
-        dir.path(),
+        config_dir(dir.path()),
+        std::slice::from_ref(&config),
+        "/usr/local/bin/kova",
+        false,
+        "2026-12-25T10:00:00Z",
+    )
+    .unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(&config).unwrap(),
+        NEEDS_WRAPPING,
+        "a dry run must not touch a byte"
+    );
+    assert!(!dir.path().join("backups").exists());
+    assert!(
+        !dir.path().join("installed.toml").exists(),
+        "a dry run must not create a journal"
+    );
+    assert!(kova::installed::Journal::load(dir.path())
+        .entries()
+        .is_empty());
+}
+
+#[test]
+fn a_dry_run_does_not_need_a_config_directory_to_print_its_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join(".mcp.json");
+    std::fs::write(&config, NEEDS_WRAPPING).unwrap();
+
+    // A machine with no `HOME`: `main`'s `config_dir` cannot answer, and a dry
+    // run files nothing, so it must still say what it would do rather than fail
+    // over a directory it never needed.
+    let report = kova::mcp::sync_with_journal(
+        || Err("cannot find kova's config directory: HOME is not set".to_string()),
         std::slice::from_ref(&config),
         "/usr/local/bin/kova",
         false,
         "t",
     )
-    .unwrap();
+    .expect("a dry run must not need the config directory");
 
+    assert!(
+        report.iter().any(|line| line.contains("would wrap")),
+        "{report:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), NEEDS_WRAPPING);
+}
+
+#[test]
+fn a_write_that_needs_a_config_directory_it_cannot_find_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join(".mcp.json");
+    std::fs::write(&config, NEEDS_WRAPPING).unwrap();
+
+    // The same machine, with `--write`: the directory *is* needed now, and the
+    // reason it is missing is what the user gets. Nothing may be written on the
+    // way to that error (R8).
+    let error = kova::mcp::sync_with_journal(
+        || Err("cannot find kova's config directory: HOME is not set".to_string()),
+        std::slice::from_ref(&config),
+        "/usr/local/bin/kova",
+        true,
+        "t",
+    )
+    .expect_err("a write with nowhere to file its row must fail");
+
+    assert!(error.contains("config directory"), "{error}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), NEEDS_WRAPPING);
     assert!(!dir.path().join("backups").exists());
-    assert!(kova::installed::Journal::load(dir.path())
-        .entries()
-        .is_empty());
 }
 
 #[test]
@@ -175,7 +246,7 @@ fn the_journal_row_names_the_kova_path_that_was_substituted() {
     std::fs::write(&config, NEEDS_WRAPPING).unwrap();
 
     kova::mcp::sync_with_journal(
-        dir.path(),
+        config_dir(dir.path()),
         std::slice::from_ref(&config),
         "/usr/local/bin/kova",
         true,
@@ -205,7 +276,7 @@ fn a_config_that_needs_no_change_gets_no_backup_and_no_row() {
     let before = std::fs::read_to_string(&config).unwrap();
 
     kova::mcp::sync_with_journal(
-        dir.path(),
+        config_dir(dir.path()),
         std::slice::from_ref(&config),
         "/usr/local/bin/kova",
         true,
@@ -230,7 +301,7 @@ fn a_backup_that_cannot_be_taken_leaves_the_config_alone() {
     std::fs::write(dir.path().join("backups"), "not a directory").unwrap();
 
     let error = kova::mcp::sync_with_journal(
-        dir.path(),
+        config_dir(dir.path()),
         std::slice::from_ref(&config),
         "/usr/local/bin/kova",
         true,
@@ -253,7 +324,7 @@ fn a_damaged_journal_stops_the_write_before_it_happens() {
     std::fs::write(dir.path().join("installed.toml"), "not = = toml").unwrap();
 
     let error = kova::mcp::sync_with_journal(
-        dir.path(),
+        config_dir(dir.path()),
         std::slice::from_ref(&config),
         "/usr/local/bin/kova",
         true,
@@ -277,8 +348,14 @@ fn the_report_says_would_wrap_then_wrapped_and_hints_only_for_a_dry_run() {
     std::fs::write(&quiet, r#"{"mcpServers":{"fs":{"command":"npx"}}}"#).unwrap();
     let paths = [config.clone(), quiet.clone()];
 
-    let dry = kova::mcp::sync_with_journal(dir.path(), &paths, "/usr/local/bin/kova", false, "t")
-        .unwrap();
+    let dry = kova::mcp::sync_with_journal(
+        config_dir(dir.path()),
+        &paths,
+        "/usr/local/bin/kova",
+        false,
+        "t",
+    )
+    .unwrap();
     assert!(
         dry.iter().any(|line| line.contains("would wrap")),
         "{dry:?}"
@@ -294,7 +371,7 @@ fn the_report_says_would_wrap_then_wrapped_and_hints_only_for_a_dry_run() {
     assert_eq!(std::fs::read_to_string(&config).unwrap(), NEEDS_WRAPPING);
 
     let wrote = kova::mcp::sync_with_journal(
-        dir.path(),
+        config_dir(dir.path()),
         &paths,
         "/usr/local/bin/kova",
         true,

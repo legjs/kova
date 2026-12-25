@@ -1286,8 +1286,13 @@ fn mcp(action: McpAction) -> Result<ExitCode, String> {
     // The library owns the writing: it copies each file and records the row
     // before the first byte changes, so every rewrite here has an undo. This
     // function only prints what it reports.
+    //
+    // `config_dir` is handed over as a thunk rather than as `config_dir()?`: a
+    // dry run files nothing, so a machine where `HOME` is unset must still get
+    // its "would wrap" report instead of an error about a directory nothing
+    // needed.
     let report = kova::mcp::sync_with_journal(
-        &config_dir()?,
+        config_dir,
         &paths,
         &kova,
         write,
