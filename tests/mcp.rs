@@ -114,3 +114,204 @@ fn reports_which_servers_still_run_unwrapped() {
 
     assert_eq!(unwrapped, vec!["gitea".to_string()]);
 }
+
+// --- `mcp sync` must not write anything it cannot undo ---------------------
+
+/// A `.mcp.json` that `mcp::wrap` will change: one provider server, unwrapped.
+const NEEDS_WRAPPING: &str = r#"{"mcpServers":{"gh":{"command":"npx","args":["github-mcp"]}}}"#;
+
+#[test]
+fn a_wrapped_mcp_config_is_backed_up_and_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join(".mcp.json");
+    let original = r#"{"mcpServers":{"gh":{"command":"npx","args":["github-mcp"]}}}"#;
+    std::fs::write(&config, original).unwrap();
+
+    kova::mcp::sync_with_journal(
+        dir.path(),
+        std::slice::from_ref(&config),
+        "/usr/local/bin/kova",
+        true,
+        "2026-12-25T10:00:00Z",
+    )
+    .expect("the sync should succeed");
+
+    assert!(std::fs::read_to_string(&config)
+        .unwrap()
+        .contains("/usr/local/bin/kova"));
+
+    let journal = kova::installed::Journal::load(dir.path());
+    let entry = &journal.entries()[0];
+    assert_eq!(entry.kind, kova::installed::Kind::McpRewrite);
+    let backup = dir.path().join(entry.backup.as_ref().unwrap());
+    assert_eq!(std::fs::read_to_string(backup).unwrap(), original);
+}
+
+#[test]
+fn a_dry_run_never_writes_a_backup_or_a_journal_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join(".mcp.json");
+    std::fs::write(&config, r#"{"mcpServers":{"gh":{"command":"npx"}}}"#).unwrap();
+
+    kova::mcp::sync_with_journal(
+        dir.path(),
+        std::slice::from_ref(&config),
+        "/usr/local/bin/kova",
+        false,
+        "t",
+    )
+    .unwrap();
+
+    assert!(!dir.path().join("backups").exists());
+    assert!(kova::installed::Journal::load(dir.path())
+        .entries()
+        .is_empty());
+}
+
+#[test]
+fn the_journal_row_names_the_kova_path_that_was_substituted() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join(".mcp.json");
+    std::fs::write(&config, NEEDS_WRAPPING).unwrap();
+
+    kova::mcp::sync_with_journal(
+        dir.path(),
+        std::slice::from_ref(&config),
+        "/usr/local/bin/kova",
+        true,
+        "2026-12-25T10:00:00Z",
+    )
+    .unwrap();
+
+    let journal = kova::installed::Journal::load(dir.path());
+    let entry = &journal.entries()[0];
+    // What `uninstall` searches for when the journal is all it has: the path
+    // that replaced the original command.
+    assert_eq!(entry.marker.as_deref(), Some("/usr/local/bin/kova"));
+    assert_eq!(entry.at, "2026-12-25T10:00:00Z");
+    assert_eq!(entry.path, config);
+}
+
+#[test]
+fn a_config_that_needs_no_change_gets_no_backup_and_no_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join(".mcp.json");
+    // Already wrapped, so there is nothing to undo and nothing to copy.
+    std::fs::write(
+        &config,
+        r#"{"mcpServers":{"gh":{"command":"/usr/local/bin/kova","args":["exec","--","npx","github-mcp"]}}}"#,
+    )
+    .unwrap();
+    let before = std::fs::read_to_string(&config).unwrap();
+
+    kova::mcp::sync_with_journal(
+        dir.path(),
+        std::slice::from_ref(&config),
+        "/usr/local/bin/kova",
+        true,
+        "2026-12-25T10:00:00Z",
+    )
+    .unwrap();
+
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
+    assert!(!dir.path().join("backups").exists());
+    assert!(kova::installed::Journal::load(dir.path())
+        .entries()
+        .is_empty());
+}
+
+#[test]
+fn a_backup_that_cannot_be_taken_leaves_the_config_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join(".mcp.json");
+    std::fs::write(&config, NEEDS_WRAPPING).unwrap();
+    // A file where the backup directory goes: the copy cannot be filed, so the
+    // write must not happen either (R8 -- no silently un-undoable write).
+    std::fs::write(dir.path().join("backups"), "not a directory").unwrap();
+
+    let error = kova::mcp::sync_with_journal(
+        dir.path(),
+        std::slice::from_ref(&config),
+        "/usr/local/bin/kova",
+        true,
+        "2026-12-25T10:00:00Z",
+    )
+    .expect_err("a write with no backup must fail");
+
+    assert!(!error.is_empty());
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), NEEDS_WRAPPING);
+    assert!(kova::installed::Journal::load(dir.path())
+        .entries()
+        .is_empty());
+}
+
+#[test]
+fn a_damaged_journal_stops_the_write_before_it_happens() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join(".mcp.json");
+    std::fs::write(&config, NEEDS_WRAPPING).unwrap();
+    std::fs::write(dir.path().join("installed.toml"), "not = = toml").unwrap();
+
+    let error = kova::mcp::sync_with_journal(
+        dir.path(),
+        std::slice::from_ref(&config),
+        "/usr/local/bin/kova",
+        true,
+        "2026-12-25T10:00:00Z",
+    )
+    .expect_err("a write that could not be recorded must not happen");
+
+    // The message has to name the journal: the user has to move it aside.
+    assert!(error.contains("installed.toml"), "{error}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), NEEDS_WRAPPING);
+    assert!(!dir.path().join("backups").exists());
+}
+
+#[test]
+fn the_report_says_would_wrap_then_wrapped_and_hints_only_for_a_dry_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join(".mcp.json");
+    std::fs::write(&config, NEEDS_WRAPPING).unwrap();
+    // A second file with nothing to change, so the report is not one line.
+    let quiet = dir.path().join("quiet.mcp.json");
+    std::fs::write(&quiet, r#"{"mcpServers":{"fs":{"command":"npx"}}}"#).unwrap();
+    let paths = [config.clone(), quiet.clone()];
+
+    let dry = kova::mcp::sync_with_journal(dir.path(), &paths, "/usr/local/bin/kova", false, "t")
+        .unwrap();
+    assert!(
+        dry.iter().any(|line| line.contains("would wrap")),
+        "{dry:?}"
+    );
+    assert!(
+        dry.iter().any(|line| line.contains("nothing to change")),
+        "{dry:?}"
+    );
+    assert!(
+        dry.iter().any(|line| line.contains("re-run with --write")),
+        "a dry run must say how to apply it: {dry:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), NEEDS_WRAPPING);
+
+    let wrote = kova::mcp::sync_with_journal(
+        dir.path(),
+        &paths,
+        "/usr/local/bin/kova",
+        true,
+        "2026-12-25T10:00:00Z",
+    )
+    .unwrap();
+    assert!(
+        wrote.iter().any(|line| line.contains("wrapped")),
+        "{wrote:?}"
+    );
+    assert!(
+        !wrote
+            .iter()
+            .any(|line| line.contains("re-run with --write")),
+        "a write must not hint at applying itself: {wrote:?}"
+    );
+    assert!(std::fs::read_to_string(&config)
+        .unwrap()
+        .contains("/usr/local/bin/kova"));
+}

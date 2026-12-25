@@ -1283,34 +1283,20 @@ fn mcp(action: McpAction) -> Result<ExitCode, String> {
 
     let kova = current_exe_path()?;
 
-    let mut any_changes = false;
-
-    for path in &paths {
-        let original = std::fs::read_to_string(path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-
-        let (rewritten, changed) =
-            kova::mcp::wrap(&original, &kova).map_err(|e| format!("{}: {e}", path.display()))?;
-
-        if changed.is_empty() {
-            println!("{}: nothing to change", path.display());
-            continue;
-        }
-        any_changes = true;
-
-        if write {
-            std::fs::write(path, rewritten)
-                .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-            println!("{}: wrapped {}", path.display(), changed.join(", "));
-        } else {
-            println!("{}: would wrap {}", path.display(), changed.join(", "));
-        }
+    // The library owns the writing: it copies each file and records the row
+    // before the first byte changes, so every rewrite here has an undo. This
+    // function only prints what it reports.
+    let report = kova::mcp::sync_with_journal(
+        &config_dir()?,
+        &paths,
+        &kova,
+        write,
+        &kova::installed::now_rfc3339(),
+    )?;
+    for line in &report {
+        println!("{line}");
     }
 
-    if any_changes && !write {
-        println!();
-        println!("nothing was written; re-run with --write to apply");
-    }
     Ok(ExitCode::SUCCESS)
 }
 
