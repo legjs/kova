@@ -433,6 +433,7 @@ pub(crate) fn translated(lang: Lang, zh: &'static str) -> &'static str {
         "行号" => ("Line numbers", "行號"),
         "行高" => ("Line height", "行高"),
         "警告" => ("Warning", "警告"),
+        "提示" => ("Info", "提示"),
         "设置" => ("Settings", "設定"),
         "设置…" => ("Settings…", "設定…"),
         "诊断" => ("Doctor", "診斷"),

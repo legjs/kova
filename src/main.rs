@@ -1778,13 +1778,17 @@ fn doctor_report() -> Result<ExitCode, String> {
         owner: kova::doctor::current_uid(),
     };
 
-    let findings = kova::doctor::run(&config, &runner(), &ambient, &wiring, &store);
+    let scope = kova::doctor::Scope {
+        shims: default_shim_dir().unwrap_or_default(),
+    };
+    let findings = kova::doctor::run(&config, &runner(), &ambient, &wiring, &store, &scope);
 
     for finding in &findings {
         let tag = match finding.level {
             kova::doctor::Level::Ok => kova::cli_i18n::t("ok  ", "正常 "),
             kova::doctor::Level::Warn => kova::cli_i18n::t("warn", "警告"),
             kova::doctor::Level::Problem => kova::cli_i18n::t("FAIL", "失败"),
+            kova::doctor::Level::Info => kova::cli_i18n::t("info", "提示"),
         };
         let check = kova::cli_i18n::t(
             match finding.check.as_str() {
@@ -1795,6 +1799,7 @@ fn doctor_report() -> Result<ExitCode, String> {
                 "git" => "git",
                 "identity" => "identity",
                 "leftovers" => "leftovers",
+                "scope" => "scope",
                 _ => "doctor",
             },
             match finding.check.as_str() {
@@ -1805,6 +1810,7 @@ fn doctor_report() -> Result<ExitCode, String> {
                 "git" => "git 接线",
                 "identity" => "身份",
                 "leftovers" => "遗留文件",
+                "scope" => "作用域",
                 _ => "检查",
             },
         );

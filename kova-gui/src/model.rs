@@ -30,7 +30,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use kova::config::Config;
-use kova::doctor::{self, GitWiring, Level, Store};
+use kova::doctor::{self, GitWiring, Level, Scope, Store};
 use kova::resolve::{resolve_repo, Reason};
 use kova::sources::{ProcessRunner, Runner};
 use toml_edit::Item;
@@ -1222,7 +1222,10 @@ fn run_doctor_in(repo_dir: Option<&Path>, config_file: &Path) -> DoctorState {
         owner: doctor::current_uid(),
     };
 
-    run_doctor_with(&config, &runner(), &ambient, &wiring, &store)
+    let scope = Scope {
+        shims: shim_dir().unwrap_or_default(),
+    };
+    run_doctor_with(&config, &runner(), &ambient, &wiring, &store, &scope)
 }
 
 /// The check, with every input passed in. Kept separate from [`run_doctor`] so
@@ -1234,8 +1237,9 @@ fn run_doctor_with(
     ambient: &BTreeMap<String, String>,
     git: &GitWiring,
     store: &Store,
+    scope: &Scope,
 ) -> DoctorState {
-    state_from(doctor::run(config, runner, ambient, git, store))
+    state_from(doctor::run(config, runner, ambient, git, store, scope))
 }
 
 /// Map the library's findings into the state. `has_problems` is the library's
@@ -1278,6 +1282,7 @@ pub fn level_label(level: Level) -> &'static str {
         Level::Ok => crate::i18n::t("正常"),
         Level::Warn => crate::i18n::t("警告"),
         Level::Problem => crate::i18n::t("问题"),
+        Level::Info => crate::i18n::t("提示"),
     }
 }
 
@@ -2837,12 +2842,16 @@ match = ["example.com/acme/**"]
         let dir = hardened_store();
         let store = store_at(dir.path());
 
+        let scope = Scope {
+            shims: dir.path().join("shims"),
+        };
         let findings = doctor::run(
             &config,
             &stocked_runner(),
             &BTreeMap::new(),
             &healthy_wiring(),
             &store,
+            &scope,
         );
         let state = run_doctor_with(
             &config,
@@ -2850,6 +2859,7 @@ match = ["example.com/acme/**"]
             &BTreeMap::new(),
             &healthy_wiring(),
             &store,
+            &scope,
         );
 
         assert!(
@@ -2886,6 +2896,9 @@ match = ["example.com/acme/**"]
             &BTreeMap::new(),
             &healthy_wiring(),
             &store_at(dir.path()),
+            &Scope {
+                shims: dir.path().join("shims"),
+            },
         );
 
         for finding in &state.findings {
@@ -3075,6 +3088,9 @@ match = ["git.example.com/acme/**"]
             &BTreeMap::new(),
             &wiring,
             &store_at(dir.path()),
+            &Scope {
+                shims: dir.path().join("shims"),
+            },
         );
 
         assert!(

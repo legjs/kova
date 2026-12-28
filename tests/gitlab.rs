@@ -145,6 +145,9 @@ fn doctor_checks_the_keychain_entry_read_only() {
         &BTreeMap::new(),
         &doctor::GitWiring::default(),
         &store,
+        &doctor::Scope {
+            shims: std::path::PathBuf::from("/nonexistent/kova-shims"),
+        },
     );
     let token_findings: Vec<_> = findings.iter().filter(|f| f.check == "tokens").collect();
     assert!(
@@ -170,6 +173,9 @@ fn doctor_checks_the_keychain_entry_read_only() {
         &BTreeMap::new(),
         &doctor::GitWiring::default(),
         &store,
+        &doctor::Scope {
+            shims: std::path::PathBuf::from("/nonexistent/kova-shims"),
+        },
     );
     let token_findings: Vec<_> = findings.iter().filter(|f| f.check == "tokens").collect();
     assert!(

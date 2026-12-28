@@ -33,6 +33,8 @@ pub struct DoctorView {
     /// Whether the 正常 group is open. Closed to begin with: it is the
     /// noise, and there is usually a lot of it.
     pub ok_open: bool,
+    /// Whether the 提示 group is open.
+    pub info_open: bool,
     /// The error of the last run, if it could not be run at all.
     pub error: Option<String>,
 }
@@ -45,6 +47,7 @@ impl DoctorView {
             problem_open: true,
             warn_open: true,
             ok_open: false,
+            info_open: true,
             error: None,
         }
     }
@@ -126,6 +129,7 @@ pub fn render(ui: &mut Ui<'_>, view: &mut DoctorView, _config_file: Option<&Path
                 Level::Problem => view.problem_open,
                 Level::Warn => view.warn_open,
                 Level::Ok => view.ok_open,
+                Level::Info => view.info_open,
             };
             ui.collapsible("　").open(&mut open).children(|ui| {
                 for finding in findings {
@@ -136,6 +140,7 @@ pub fn render(ui: &mut Ui<'_>, view: &mut DoctorView, _config_file: Option<&Path
                 Level::Problem => &mut view.problem_open,
                 Level::Warn => &mut view.warn_open,
                 Level::Ok => &mut view.ok_open,
+                Level::Info => &mut view.info_open,
             };
             *state_open = open;
         }
@@ -173,6 +178,11 @@ fn render_summary(ui: &mut Ui<'_>, state: &DoctorState) {
         .iter()
         .filter(|f| f.level == Level::Problem)
         .count();
+    let info = state
+        .findings
+        .iter()
+        .filter(|f| f.level == Level::Info)
+        .count();
     let total = state.findings.len();
 
     ui.column()
@@ -193,6 +203,7 @@ fn render_summary(ui: &mut Ui<'_>, state: &DoctorState) {
                         (crate::i18n::t("通过"), ok, theme.success),
                         (crate::i18n::t("警告"), warn, theme.warning),
                         (crate::i18n::t("错误"), problem, theme.danger),
+                        (crate::i18n::t("提示"), info, theme.muted),
                     ] {
                         ui.column().gap(2).children(|ui| {
                             ui.text(label).muted().text_size(11.0);
@@ -240,6 +251,8 @@ pub fn level_color(level: Level, theme: &Theme) -> Color {
         Level::Ok => theme.success,
         Level::Warn => theme.warning,
         Level::Problem => theme.danger,
+        // Info is a note, not a verdict: neutral, never a semantic colour.
+        Level::Info => theme.muted,
     }
 }
 

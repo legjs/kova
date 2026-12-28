@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use kova::config::Config;
-use kova::doctor::{self, GitWiring, Level, Store};
+use kova::doctor::{self, GitWiring, Level, Scope, Store};
 use kova::sources::{Captured, MapRunner};
 use tempfile::TempDir;
 
@@ -93,6 +93,31 @@ fn set_mode(path: &Path, mode: u32) {
 #[cfg(not(unix))]
 fn set_mode(_path: &Path, _mode: u32) {}
 
+#[cfg(unix)]
+fn set_executable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(not(unix))]
+fn set_executable(_path: &Path) {}
+
+fn scope_of(shims: &Path) -> Scope {
+    Scope {
+        shims: shims.to_path_buf(),
+    }
+}
+
+/// A shim directory holding an executable `gh` shim.
+fn shim_dir_with_gh() -> TempDir {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let gh = dir.path().join("gh");
+    std::fs::write(&gh, "#!/bin/sh\n").unwrap();
+    set_executable(&gh);
+    dir
+}
+
 /// A store laid out the way the cutover left the real machine: the directory
 /// owner-only, `accounts.toml` owner-read-write.
 ///
@@ -140,7 +165,14 @@ fn run_with(
     // Bound with a `let`: as a temporary it would drop before `run` stats
     // anything, and every path would silently read as nonexistent.
     let dir = hardened_store();
-    doctor::run(config, runner, ambient, wiring, &store_at(dir.path()))
+    doctor::run(
+        config,
+        runner,
+        ambient,
+        wiring,
+        &store_at(dir.path()),
+        &scope_of(&dir.path().join("shims")),
+    )
 }
 
 #[test]
@@ -424,6 +456,7 @@ fn a_hardened_store_reports_no_permission_problems() {
         &BTreeMap::new(),
         &healthy_wiring(),
         &store_at(dir.path()),
+        &scope_of(&dir.path().join("shims")),
     );
 
     assert!(
@@ -450,6 +483,7 @@ fn a_config_directory_that_is_not_owner_only_is_a_problem() {
         &BTreeMap::new(),
         &healthy_wiring(),
         &store_at(dir.path()),
+        &scope_of(&dir.path().join("shims")),
     );
 
     let messages: Vec<_> = permission_problems(&findings)
@@ -481,6 +515,7 @@ fn a_group_or_world_readable_accounts_toml_is_a_problem() {
         &BTreeMap::new(),
         &healthy_wiring(),
         &store_at(dir.path()),
+        &scope_of(&dir.path().join("shims")),
     );
 
     let messages: Vec<_> = permission_problems(&findings)
@@ -513,6 +548,7 @@ fn a_permission_finding_says_what_to_run_to_fix_it() {
         &BTreeMap::new(),
         &healthy_wiring(),
         &store_at(dir.path()),
+        &scope_of(&dir.path().join("shims")),
     );
 
     let messages: Vec<_> = permission_problems(&findings)
@@ -545,6 +581,7 @@ fn a_store_owned_by_someone_else_is_a_problem() {
         &BTreeMap::new(),
         &healthy_wiring(),
         &store,
+        &scope_of(&dir.path().join("shims")),
     );
 
     let messages: Vec<_> = permission_problems(&findings)
@@ -775,6 +812,7 @@ fn a_leftover_secret_store_is_reported_as_unused_and_never_deleted() {
         &BTreeMap::new(),
         &healthy_wiring(),
         &store_at(dir.path()),
+        &scope_of(&dir.path().join("shims")),
     );
 
     for file in ["secrets.age", "identity.key"] {
@@ -786,4 +824,118 @@ fn a_leftover_secret_store_is_reported_as_unused_and_never_deleted() {
         );
         assert!(dir.path().join(file).exists(), "{file} was deleted");
     }
+}
+
+#[test]
+fn info_findings_are_not_problems() {
+    let findings = vec![doctor::Finding {
+        level: Level::Info,
+        check: "scope".to_string(),
+        message: "a note".to_string(),
+    }];
+    assert!(!doctor::has_problems(&findings));
+}
+
+#[test]
+fn no_shims_installed_is_info_and_not_a_problem() {
+    let config = Config::parse(ACCOUNTS).unwrap();
+    let dir = hardened_store();
+
+    let findings = doctor::run(
+        &config,
+        &stocked_runner(),
+        &BTreeMap::new(),
+        &healthy_wiring(),
+        &store_at(dir.path()),
+        &scope_of(&dir.path().join("no-such-dir")),
+    );
+
+    let scope: Vec<_> = findings.iter().filter(|f| f.check == "scope").collect();
+    assert!(!scope.is_empty());
+    assert!(
+        scope.iter().all(|f| f.level != doctor::Level::Problem),
+        "{scope:?}"
+    );
+    assert!(
+        scope.iter().any(|f| f.level == doctor::Level::Info),
+        "{scope:?}"
+    );
+}
+
+#[test]
+fn shims_installed_but_absent_from_path_is_a_problem() {
+    let config = Config::parse(ACCOUNTS).unwrap();
+    let dir = hardened_store();
+    let shim_dir_with_gh = shim_dir_with_gh();
+
+    let findings = doctor::run(
+        &config,
+        &stocked_runner(),
+        &BTreeMap::new(),
+        &healthy_wiring(),
+        &store_at(dir.path()),
+        &scope_of(shim_dir_with_gh.path()),
+    );
+
+    assert!(findings
+        .iter()
+        .any(|f| f.check == "scope" && f.level == doctor::Level::Problem));
+}
+
+#[test]
+fn shims_in_path_but_not_first_is_a_warning() {
+    let config = Config::parse(ACCOUNTS).unwrap();
+    let dir = hardened_store();
+    let shims = shim_dir_with_gh();
+    let ambient = BTreeMap::from([(
+        "PATH".to_string(),
+        format!("/usr/bin:{}", shims.path().display()),
+    )]);
+
+    let findings = doctor::run(
+        &config,
+        &stocked_runner(),
+        &ambient,
+        &healthy_wiring(),
+        &store_at(dir.path()),
+        &scope_of(shims.path()),
+    );
+
+    assert!(findings
+        .iter()
+        .any(|f| f.check == "scope" && f.level == doctor::Level::Warn));
+}
+
+#[test]
+fn a_provider_cli_shadowed_by_an_earlier_path_entry_is_a_problem() {
+    let config = Config::parse(ACCOUNTS).unwrap();
+    let dir = hardened_store();
+    let shims = shim_dir_with_gh();
+    let earlier = tempfile::tempdir().unwrap();
+    let real = earlier.path().join("gh");
+    std::fs::write(&real, "#!/bin/sh\n").unwrap();
+    set_executable(&real);
+    let ambient = BTreeMap::from([(
+        "PATH".to_string(),
+        format!("{}:{}", earlier.path().display(), shims.path().display()),
+    )]);
+
+    let findings = doctor::run(
+        &config,
+        &stocked_runner(),
+        &ambient,
+        &healthy_wiring(),
+        &store_at(dir.path()),
+        &scope_of(shims.path()),
+    );
+
+    let finding = findings
+        .iter()
+        .find(|f| f.check == "scope" && f.level == doctor::Level::Problem)
+        .expect("a shadowed shim is a problem");
+    assert!(
+        finding.message.contains(real.to_str().unwrap()),
+        "the message should name what actually answers: {}",
+        finding.message
+    );
 }

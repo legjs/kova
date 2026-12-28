@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use crate::config::Config;
 use crate::provider::{always_cleared, Provider};
-use crate::sources::{self, fingerprint, Runner};
+use crate::sources::{self, fingerprint, ProcessRunner, Runner};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -20,6 +20,8 @@ pub enum Level {
     Warn,
     /// Something is or will be wrong.
     Problem,
+    /// A note, not a problem: nothing to fix, but worth knowing.
+    Info,
 }
 
 #[derive(Debug, Clone)]
@@ -82,6 +84,13 @@ pub struct Store {
     pub owner: u32,
 }
 
+/// Where kova's shims are, so the scope check can tell whether they are what
+/// `PATH` actually reaches.
+#[derive(Debug, Clone)]
+pub struct Scope {
+    pub shims: PathBuf,
+}
+
 /// The uid whose files this process can be expected to own.
 #[cfg(unix)]
 pub fn current_uid() -> u32 {
@@ -102,6 +111,7 @@ pub fn run(
     ambient_env: &BTreeMap<String, String>,
     git: &GitWiring,
     store: &Store,
+    scope: &Scope,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
 
@@ -114,6 +124,7 @@ pub fn run(
     check_ambient(ambient_env, &mut findings);
     check_git_wiring(git, &mut findings);
     check_repo_identity(config, git, &mut findings);
+    check_scope(scope, ambient_env, &mut findings);
 
     findings
 }
@@ -535,4 +546,96 @@ fn check_repo_identity(config: &Config, git: &GitWiring, findings: &mut Vec<Find
             &[&count, &pairs_text, &winner.name, &winner.name],
         )
     }));
+}
+
+/// Whether the shim directory is missing or empty.
+fn shim_dir_is_empty(dir: &std::path::Path) -> bool {
+    std::fs::read_dir(dir).map_or(true, |mut entries| entries.next().is_none())
+}
+
+/// Whether the shims on disk are the ones a shell actually reaches.
+///
+/// `doctor` is read-only and runs in a shell, so it sees the shell's `PATH`.
+/// The question this answers is whether that `PATH` leads to kova's wrappers
+/// or past them: a missing shim directory, a directory that is not on `PATH`,
+/// one that is not first, or a shim shadowed by an earlier entry all mean the
+/// wiring is not in effect. A broken link is a visible conclusion, not a
+/// silent fallback (R8).
+fn check_scope(scope: &Scope, env: &BTreeMap<String, String>, findings: &mut Vec<Finding>) {
+    if shim_dir_is_empty(&scope.shims) {
+        findings.push(Finding::new(
+            Level::Info,
+            "scope",
+            crate::cli_i18n::tf(
+                "no shims are installed in {}; kova's wrappers are not on PATH",
+                "{} 中没有安装 shim；kova 的包装器不在 PATH 上",
+                &[&scope.shims.display()],
+            ),
+        ));
+    } else {
+        let path_var = env
+            .get("PATH")
+            .map(std::ffi::OsString::from)
+            .unwrap_or_default();
+        let entries: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
+        let position = entries.iter().position(|dir| dir == &scope.shims);
+
+        match position {
+            None => findings.push(Finding::new(
+                Level::Problem,
+                "scope",
+                crate::cli_i18n::tf(
+                    "shims are installed in {}, but that directory is not on PATH; every invocation bypasses kova",
+                    "{} 中已安装 shim，但这个目录不在 PATH 上；每次调用都会绕过 kova",
+                    &[&scope.shims.display()],
+                ),
+            )),
+            Some(0) => {}
+            Some(index) => findings.push(Finding::new(
+                Level::Warn,
+                "scope",
+                crate::cli_i18n::tf(
+                    "{} is on PATH but not first (position {}); an earlier directory answers first",
+                    "{} 在 PATH 上但不是第一项（第 {} 项）；排在前面的目录会先被找到",
+                    &[&scope.shims.display(), &(index + 1)],
+                ),
+            )),
+        }
+
+        // When the directory is on PATH, a shim can still be shadowed by an
+        // earlier entry holding the real program. Asking which program PATH
+        // resolves to is the only way to tell.
+        if position.is_some() {
+            let runner = ProcessRunner::unshimmed();
+            for program in ["gh", "tea"] {
+                if !scope.shims.join(program).exists() {
+                    continue;
+                }
+                let Some(found) = runner.resolve_in(program, &path_var) else {
+                    continue;
+                };
+                if !found.starts_with(&scope.shims) {
+                    findings.push(Finding::new(
+                        Level::Problem,
+                        "scope",
+                        crate::cli_i18n::tf(
+                            "{} resolves to {}, not the shim in {}; the wrapper is shadowed",
+                            "{} 解析到 {}，而不是 {} 中的 shim；包装器被遮蔽了",
+                            &[&program, &found.display(), &scope.shims.display()],
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    findings.push(Finding::new(
+        Level::Info,
+        "scope",
+        crate::cli_i18n::t(
+            "processes launched from a GUI or IDE do not inherit the shell's PATH; use `kova exec` or an absolute path there",
+            "从 GUI 或 IDE 启动的进程不继承 shell 的 PATH；在那里请用 `kova exec` 或绝对路径",
+        )
+        .to_string(),
+    ));
 }

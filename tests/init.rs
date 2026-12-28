@@ -286,6 +286,11 @@ fn kova(home: &Path, args: &[&str], path: &str) -> std::process::Output {
 /// `~/.config/kova`, and everything kova records *about* the store has to
 /// follow it there.
 fn kova_at(home: &Path, config: Option<&Path>, args: &[&str], path: &str) -> std::process::Output {
+    // The shell the init path writes its line into: the shim directory leads
+    // PATH once that line is in effect. The tests pass the PATH of the shell
+    // they are simulating, so put it there explicitly rather than leaving
+    // doctor to report a scope the test did not mean to ask about.
+    let path = format!("{}:{path}", home.join(".local/share/kova/shims").display());
     let mut command = Command::new(env!("CARGO_BIN_EXE_kova"));
     command
         .args(args)

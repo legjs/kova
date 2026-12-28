@@ -1087,11 +1087,17 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut KovaApp) {
                                     .iter()
                                     .filter(|f| f.level == kova::doctor::Level::Ok)
                                     .count();
+                                let infos = state
+                                    .findings
+                                    .iter()
+                                    .filter(|f| f.level == kova::doctor::Level::Info)
+                                    .count();
                                 ui.row().gap(16).children(|ui| {
                                     for (label, count, colour) in [
                                         (crate::i18n::t("通过"), oks, theme.success),
                                         (crate::i18n::t("警告"), warnings, theme.warning),
                                         (crate::i18n::t("错误"), problems, theme.danger),
+                                        (crate::i18n::t("提示"), infos, theme.muted),
                                     ] {
                                         ui.column().gap(1).children(|ui| {
                                             ui.text(label).muted().text_size(11.0);
@@ -1105,6 +1111,7 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut KovaApp) {
                                 for finding in &state.findings {
                                     if finding.level == kova::doctor::Level::Problem
                                         || finding.level == kova::doctor::Level::Warn
+                                        || finding.level == kova::doctor::Level::Info
                                     {
                                         ui.row().gap(6).items_start().children(|ui| {
                                             let colour =
