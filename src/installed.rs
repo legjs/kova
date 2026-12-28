@@ -187,6 +187,28 @@ impl Journal {
         &self.entries
     }
 
+    /// The directories the recorded shim rows live in, once each, in row
+    /// order.
+    ///
+    /// A machine can have shims in more than one directory -- a `--shim-dir`
+    /// install on top of an older default one -- and doctor has to check the
+    /// directories kova actually wrote to rather than assume the default.
+    pub fn shim_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for entry in &self.entries {
+            if entry.kind != Kind::Shim {
+                continue;
+            }
+            let Some(parent) = entry.path.parent() else {
+                continue;
+            };
+            if !dirs.iter().any(|known| known == parent) {
+                dirs.push(parent.to_path_buf());
+            }
+        }
+        dirs
+    }
+
     /// Whether the journal file existed but could not be read as one.
     ///
     /// A caller that gets `true` must not treat [`Journal::entries`] as the

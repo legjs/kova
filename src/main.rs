@@ -1778,9 +1778,15 @@ fn doctor_report() -> Result<ExitCode, String> {
         owner: kova::doctor::current_uid(),
     };
 
-    let scope = kova::doctor::Scope {
-        shims: default_shim_dir().unwrap_or_default(),
-    };
+    // The journal names every directory kova has recorded shims in, which is
+    // what a `--shim-dir` install actually used. Fall back to the default only
+    // when there is no such row at all.
+    let journal = kova::installed::Journal::load(&store.dir);
+    let mut shims = journal.shim_dirs();
+    if shims.is_empty() {
+        shims.push(default_shim_dir().unwrap_or_default());
+    }
+    let scope = kova::doctor::Scope { shims };
     let findings = kova::doctor::run(&config, &runner(), &ambient, &wiring, &store, &scope);
 
     for finding in &findings {
@@ -2023,6 +2029,9 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
     // deliberately not installed here, so this line is the only place it is ever
     // mentioned to someone who just finished setting the machine up.
     guard_hint();
+    if installed_any {
+        restart_hint();
+    }
     println!();
     doctor_report()
 }
@@ -2048,6 +2057,25 @@ fn guard_hint() {
              hooks, so a commit made as the wrong account is refused instead of pushed",
             "另外，在仓库里：`kova guard install` 会把这项身份检查装进它的 git 钩子，\
              以错误账号提交时会被拦下，而不是推上去",
+        )
+    );
+}
+
+/// The line `init --write` ends with when it wrote a shim `PATH` export.
+///
+/// The shell that just ran `init` has not read the rc file, so the shims are
+/// installed but not reachable there yet. Doctor's scope check reports the same
+/// fact; this line says what to do about it (R8: a failure that names no remedy
+/// is one people learn to read past).
+fn restart_hint() {
+    println!();
+    println!(
+        "{}",
+        kova::cli_i18n::t(
+            "the shim PATH line only takes effect in a new shell: open one, or run \
+             `source ~/.zshrc`, before using gh or tea through kova",
+            "shim 的 PATH 行只会在新 shell 中生效：请打开一个新 shell，或运行 \
+             `source ~/.zshrc`，然后再通过 kova 使用 gh 或 tea",
         )
     );
 }

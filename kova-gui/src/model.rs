@@ -1222,9 +1222,15 @@ fn run_doctor_in(repo_dir: Option<&Path>, config_file: &Path) -> DoctorState {
         owner: doctor::current_uid(),
     };
 
-    let scope = Scope {
-        shims: shim_dir().unwrap_or_default(),
-    };
+    // The journal names every directory kova recorded shims in, so a
+    // `--shim-dir` install is checked where the shims actually are. Fall back
+    // to the default only when there is no such row at all.
+    let journal = kova::installed::Journal::load(&store.dir);
+    let mut shims = journal.shim_dirs();
+    if shims.is_empty() {
+        shims.push(shim_dir().unwrap_or_default());
+    }
+    let scope = Scope { shims };
     run_doctor_with(&config, &runner(), &ambient, &wiring, &store, &scope)
 }
 
@@ -1288,7 +1294,7 @@ pub fn level_label(level: Level) -> &'static str {
 
 /// The severity groups, in the order the view shows them: the worst news
 /// first.
-pub const LEVELS: [Level; 3] = [Level::Problem, Level::Warn, Level::Ok];
+pub const LEVELS: [Level; 4] = [Level::Problem, Level::Warn, Level::Info, Level::Ok];
 
 /// The config path, honouring `KOVA_CONFIG` exactly as the CLI does.
 fn config_path() -> Result<PathBuf, String> {
@@ -2824,7 +2830,7 @@ match = ["example.com/acme/**"]
     #[test]
     fn the_three_levels_have_distinct_labels_worst_first() {
         let labels: Vec<&'static str> = LEVELS.iter().map(|level| level_label(*level)).collect();
-        assert_eq!(labels, vec!["问题", "警告", "正常"]);
+        assert_eq!(labels, vec!["问题", "警告", "提示", "正常"]);
         for i in 0..labels.len() {
             for j in i + 1..labels.len() {
                 assert_ne!(labels[i], labels[j], "levels {i} and {j} share a label");
@@ -2843,7 +2849,7 @@ match = ["example.com/acme/**"]
         let store = store_at(dir.path());
 
         let scope = Scope {
-            shims: dir.path().join("shims"),
+            shims: vec![dir.path().join("shims")],
         };
         let findings = doctor::run(
             &config,
@@ -2897,7 +2903,7 @@ match = ["example.com/acme/**"]
             &healthy_wiring(),
             &store_at(dir.path()),
             &Scope {
-                shims: dir.path().join("shims"),
+                shims: vec![dir.path().join("shims")],
             },
         );
 
@@ -3089,7 +3095,7 @@ match = ["git.example.com/acme/**"]
             &wiring,
             &store_at(dir.path()),
             &Scope {
-                shims: dir.path().join("shims"),
+                shims: vec![dir.path().join("shims")],
             },
         );
 

@@ -88,7 +88,9 @@ pub struct Store {
 /// `PATH` actually reaches.
 #[derive(Debug, Clone)]
 pub struct Scope {
-    pub shims: PathBuf,
+    /// Every directory kova has recorded shims in. More than one when an
+    /// install with `--shim-dir` sits on top of the default one.
+    pub shims: Vec<PathBuf>,
 }
 
 /// The uid whose files this process can be expected to own.
@@ -562,32 +564,37 @@ fn shim_dir_is_empty(dir: &std::path::Path) -> bool {
 /// wiring is not in effect. A broken link is a visible conclusion, not a
 /// silent fallback (R8).
 fn check_scope(scope: &Scope, env: &BTreeMap<String, String>, findings: &mut Vec<Finding>) {
-    if shim_dir_is_empty(&scope.shims) {
-        findings.push(Finding::new(
-            Level::Info,
-            "scope",
-            crate::cli_i18n::tf(
-                "no shims are installed in {}; kova's wrappers are not on PATH",
-                "{} 中没有安装 shim；kova 的包装器不在 PATH 上",
-                &[&scope.shims.display()],
-            ),
-        ));
-    } else {
-        let path_var = env
-            .get("PATH")
-            .map(std::ffi::OsString::from)
-            .unwrap_or_default();
-        let entries: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
-        let position = entries.iter().position(|dir| dir == &scope.shims);
+    let path_var = env
+        .get("PATH")
+        .map(std::ffi::OsString::from)
+        .unwrap_or_default();
+    let entries: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
+    let runner = ProcessRunner::unshimmed();
+
+    for shims in &scope.shims {
+        if shim_dir_is_empty(shims) {
+            findings.push(Finding::new(
+                Level::Info,
+                "scope",
+                crate::cli_i18n::tf(
+                    "no shims are installed in {}; kova's wrappers are not on PATH",
+                    "{} 中没有安装 shim；kova 的包装器不在 PATH 上",
+                    &[&shims.display()],
+                ),
+            ));
+            continue;
+        }
+
+        let position = entries.iter().position(|dir| dir == shims);
 
         match position {
             None => findings.push(Finding::new(
                 Level::Problem,
                 "scope",
                 crate::cli_i18n::tf(
-                    "shims are installed in {}, but that directory is not on PATH; every invocation bypasses kova",
-                    "{} 中已安装 shim，但这个目录不在 PATH 上；每次调用都会绕过 kova",
-                    &[&scope.shims.display()],
+                    "shims are installed in {}, but that directory is not on PATH; every invocation bypasses kova. Open a new shell, or run `source ~/.zshrc`, so the PATH line takes effect",
+                    "{} 中已安装 shim，但这个目录不在 PATH 上；每次调用都会绕过 kova。请打开新 shell，或运行 `source ~/.zshrc`，让 PATH 行生效",
+                    &[&shims.display()],
                 ),
             )),
             Some(0) => {}
@@ -597,7 +604,7 @@ fn check_scope(scope: &Scope, env: &BTreeMap<String, String>, findings: &mut Vec
                 crate::cli_i18n::tf(
                     "{} is on PATH but not first (position {}); an earlier directory answers first",
                     "{} 在 PATH 上但不是第一项（第 {} 项）；排在前面的目录会先被找到",
-                    &[&scope.shims.display(), &(index + 1)],
+                    &[&shims.display(), &(index + 1)],
                 ),
             )),
         }
@@ -606,22 +613,23 @@ fn check_scope(scope: &Scope, env: &BTreeMap<String, String>, findings: &mut Vec
         // earlier entry holding the real program. Asking which program PATH
         // resolves to is the only way to tell.
         if position.is_some() {
-            let runner = ProcessRunner::unshimmed();
             for program in ["gh", "tea"] {
-                if !scope.shims.join(program).exists() {
+                if !shims.join(program).exists() {
                     continue;
                 }
                 let Some(found) = runner.resolve_in(program, &path_var) else {
                     continue;
                 };
-                if !found.starts_with(&scope.shims) {
+                // Another recorded shim directory is still a kova shim, not a
+                // real CLI shadowing this one.
+                if !scope.shims.iter().any(|dir| found.starts_with(dir)) {
                     findings.push(Finding::new(
                         Level::Problem,
                         "scope",
                         crate::cli_i18n::tf(
                             "{} resolves to {}, not the shim in {}; the wrapper is shadowed",
                             "{} 解析到 {}，而不是 {} 中的 shim；包装器被遮蔽了",
-                            &[&program, &found.display(), &scope.shims.display()],
+                            &[&program, &found.display(), &shims.display()],
                         ),
                     ));
                 }

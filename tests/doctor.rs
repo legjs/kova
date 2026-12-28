@@ -105,7 +105,7 @@ fn set_executable(_path: &Path) {}
 
 fn scope_of(shims: &Path) -> Scope {
     Scope {
-        shims: shims.to_path_buf(),
+        shims: vec![shims.to_path_buf()],
     }
 }
 
@@ -937,5 +937,42 @@ fn a_provider_cli_shadowed_by_an_earlier_path_entry_is_a_problem() {
         finding.message.contains(real.to_str().unwrap()),
         "the message should name what actually answers: {}",
         finding.message
+    );
+}
+
+#[test]
+fn every_recorded_shim_directory_is_checked() {
+    let config = Config::parse(ACCOUNTS).unwrap();
+    let dir = hardened_store();
+    let with_shims = shim_dir_with_gh();
+    let empty = tempfile::tempdir().unwrap();
+    let scope = Scope {
+        shims: vec![with_shims.path().to_path_buf(), empty.path().to_path_buf()],
+    };
+
+    let findings = doctor::run(
+        &config,
+        &stocked_runner(),
+        &BTreeMap::new(),
+        &healthy_wiring(),
+        &store_at(dir.path()),
+        &scope,
+    );
+
+    assert!(
+        findings.iter().any(|f| {
+            f.check == "scope"
+                && f.level == doctor::Level::Problem
+                && f.message.contains(&with_shims.path().display().to_string())
+        }),
+        "the directory with shims must be checked: {findings:#?}"
+    );
+    assert!(
+        findings.iter().any(|f| {
+            f.check == "scope"
+                && f.level == doctor::Level::Info
+                && f.message.contains(&empty.path().display().to_string())
+        }),
+        "a directory with no shims must still say so: {findings:#?}"
     );
 }

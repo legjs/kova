@@ -331,8 +331,39 @@ mod tests {
     fn the_groups_are_in_severity_order() {
         assert_eq!(
             model::LEVELS,
-            [Level::Problem, Level::Warn, Level::Ok],
+            [Level::Problem, Level::Warn, Level::Info, Level::Ok],
             "the worst news comes first"
+        );
+    }
+
+    /// An Info finding is counted and has a row behind the count.
+    #[test]
+    fn the_info_finding_is_drawn_in_the_panel() {
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+
+        let mut view = DoctorView::new();
+        view.state = Some(DoctorState {
+            findings: vec![model::DoctorFinding {
+                level: Level::Info,
+                check: "scope".to_string(),
+                message: "no shims are installed".to_string(),
+            }],
+            has_problems: false,
+        });
+        let mut app = App {
+            view,
+            config_file: None,
+        };
+        let output = ctx.frame(&mut target, &mut app);
+        assert!(output.drawn, "the panel must draw");
+
+        let text = text_of(&ctx);
+        assert!(
+            text.contains("提示")
+                && text.contains("scope")
+                && text.contains("no shims are installed"),
+            "an Info finding must be counted and listed: {text}"
         );
     }
 

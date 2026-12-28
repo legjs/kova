@@ -282,15 +282,30 @@ fn kova(home: &Path, args: &[&str], path: &str) -> std::process::Output {
     kova_at(home, None, args, path)
 }
 
+/// A shell that has read the `PATH` line `init --write` put in its rc file:
+/// the shim directory leads `PATH`.
+///
+/// Only for calls after the setup is complete. A fresh machine's shell has not
+/// read that line yet, and simulating it there would hide the scope problem
+/// `init` correctly reports until the user opens a new shell.
+fn kova_wired(home: &Path, args: &[&str], path: &str) -> std::process::Output {
+    kova_wired_at(home, None, args, path)
+}
+
+fn kova_wired_at(
+    home: &Path,
+    config: Option<&Path>,
+    args: &[&str],
+    path: &str,
+) -> std::process::Output {
+    let path = format!("{}:{path}", home.join(".local/share/kova/shims").display());
+    kova_at(home, config, args, &path)
+}
+
 /// [`kova`] with `KOVA_CONFIG` named explicitly: the store can live away from
 /// `~/.config/kova`, and everything kova records *about* the store has to
 /// follow it there.
 fn kova_at(home: &Path, config: Option<&Path>, args: &[&str], path: &str) -> std::process::Output {
-    // The shell the init path writes its line into: the shim directory leads
-    // PATH once that line is in effect. The tests pass the PATH of the shell
-    // they are simulating, so put it there explicitly rather than leaving
-    // doctor to report a scope the test did not mean to ask about.
-    let path = format!("{}:{path}", home.join(".local/share/kova/shims").display());
     let mut command = Command::new(env!("CARGO_BIN_EXE_kova"));
     command
         .args(args)
@@ -418,7 +433,7 @@ fn a_completed_setup_re_runs_without_duplicating_anything() {
     kova(home.path(), &["init", "--write"], &path);
     let fakes = complete_setup(home.path());
 
-    let first = kova(home.path(), &["init", "--write"], &fakes.path());
+    let first = kova_wired(home.path(), &["init", "--write"], &fakes.path());
     assert!(
         first.status.success(),
         "a completed setup should pass doctor; got:\n{}",
@@ -434,7 +449,7 @@ fn a_completed_setup_re_runs_without_duplicating_anything() {
     );
     assert!(zshrc.contains("# existing content"));
 
-    let second = kova(home.path(), &["init", "--write"], &fakes.path());
+    let second = kova_wired(home.path(), &["init", "--write"], &fakes.path());
     let text = stdout(&second);
 
     assert!(
@@ -450,6 +465,77 @@ fn a_completed_setup_re_runs_without_duplicating_anything() {
         std::fs::read_to_string(home.path().join(".zshrc")).unwrap(),
         zshrc,
         "the shell rc must be byte-identical after a second run"
+    );
+}
+
+/// On a fresh machine the shell that ran `init --write` has not read the new
+/// PATH line yet, so the shims are installed but unreachable. Doctor must say
+/// so, name the remedy, and the command must not report success.
+#[test]
+fn a_fresh_shell_is_told_the_path_line_needs_a_new_shell() {
+    let home = fresh_home();
+    let path = std::env::var("PATH").unwrap_or_default();
+    kova(home.path(), &["init", "--write"], &path);
+    let fakes = complete_setup(home.path());
+
+    // No shim directory on PATH: this is the shell that just ran init, before
+    // it has read the line init wrote into .zshrc.
+    let out = kova(home.path(), &["init", "--write"], &fakes.path());
+    let text = stdout(&out);
+    let shims = home.path().join(".local/share/kova/shims");
+
+    assert!(
+        !out.status.success(),
+        "the wiring is not active in this shell yet; got:\n{text}"
+    );
+    let scope_line = text
+        .lines()
+        .find(|line| line.contains(&shims.display().to_string()) && line.contains("not on PATH"))
+        .unwrap_or_else(|| {
+            panic!("doctor must report the shim directory as not on PATH; got:\n{text}")
+        });
+    assert!(
+        scope_line.contains("new shell") && scope_line.contains("source ~/.zshrc"),
+        "the problem must say what to do about it: {scope_line}"
+    );
+    assert!(
+        text.contains("shim PATH line only takes effect in a new shell"),
+        "init must end by saying the PATH line needs a new shell; got:\n{text}"
+    );
+}
+
+/// A `--shim-dir` install is recorded in the journal, so doctor checks that
+/// directory rather than the default one (R8: a confident conclusion about the
+/// wrong directory is worse than no conclusion).
+#[test]
+fn doctor_checks_the_shim_directory_init_recorded() {
+    let home = fresh_home();
+    let path = std::env::var("PATH").unwrap_or_default();
+    kova(home.path(), &["init", "--write"], &path);
+    let fakes = complete_setup(home.path());
+    let custom = home.path().join("opt-shims");
+
+    let out = kova(
+        home.path(),
+        &["init", "--write", "--shim-dir", custom.to_str().unwrap()],
+        &fakes.path(),
+    );
+    let text = stdout(&out);
+
+    assert!(
+        custom.join("gh").exists(),
+        "the custom shim should be installed:\n{text}"
+    );
+    assert!(
+        text.lines().any(|line| {
+            line.contains(&custom.display().to_string()) && line.contains("not on PATH")
+        }),
+        "doctor must check the recorded shim directory, not the default; got:\n{text}"
+    );
+    let default = home.path().join(".local/share/kova/shims");
+    assert!(
+        !text.contains(&default.display().to_string()),
+        "doctor must not claim the default directory is the one with shims; got:\n{text}"
     );
 }
 
@@ -499,7 +585,7 @@ fn a_shim_path_line_already_written_with_home_is_not_added_again() {
     );
     let fakes = complete_setup(home.path());
 
-    let out = kova(home.path(), &["init", "--write"], &fakes.path());
+    let out = kova_wired(home.path(), &["init", "--write"], &fakes.path());
 
     assert_eq!(
         std::fs::read_to_string(home.path().join(".zshrc")).unwrap(),
@@ -529,7 +615,7 @@ fn an_include_reached_through_another_included_file_is_not_added_again() {
     );
     let fakes = complete_setup(home.path());
 
-    let out = kova(home.path(), &["init", "--write"], &fakes.path());
+    let out = kova_wired(home.path(), &["init", "--write"], &fakes.path());
     let text = stdout(&out);
 
     assert_eq!(
@@ -907,7 +993,7 @@ fn an_init_write_puts_both_edits_in_the_journal() {
     kova(home.path(), &["init", "--write"], &path);
     let fakes = complete_setup(home.path());
 
-    let out = kova(home.path(), &["init", "--write"], &fakes.path());
+    let out = kova_wired(home.path(), &["init", "--write"], &fakes.path());
     let text = stdout(&out);
 
     let dir = home.path().join(".config/kova");
@@ -970,7 +1056,7 @@ fn the_journal_follows_kova_config() {
     // The store, moved out of `~/.config/kova` -- journal and all.
     std::fs::copy(home.path().join(".config/kova/accounts.toml"), &config).unwrap();
 
-    let out = kova_at(
+    let out = kova_wired_at(
         home.path(),
         Some(&config),
         &["init", "--write"],
@@ -1019,7 +1105,7 @@ fn init_write_prints_the_guard_hint_too() {
     );
     let fakes = complete_setup(home.path());
 
-    let out = kova(home.path(), &["init", "--write"], &fakes.path());
+    let out = kova_wired(home.path(), &["init", "--write"], &fakes.path());
     let text = stdout(&out);
     assert!(out.status.success(), "{text}");
 
@@ -1056,7 +1142,7 @@ fn init_write_then_uninstall_write_returns_the_files_to_their_bytes() {
         std::fs::read_to_string(&zshrc).unwrap(),
     );
 
-    let init = kova(home.path(), &["init", "--write"], &fakes.path());
+    let init = kova_wired(home.path(), &["init", "--write"], &fakes.path());
     assert!(init.status.success(), "{}", stdout(&init));
 
     let wired = std::fs::read_to_string(&gitconfig).unwrap();
@@ -1074,7 +1160,7 @@ fn init_write_then_uninstall_write_returns_the_files_to_their_bytes() {
     let rc = std::fs::read_to_string(&zshrc).unwrap();
     std::fs::write(&zshrc, format!("{rc}alias gs='git status'\n")).unwrap();
 
-    let out = kova(home.path(), &["uninstall", "--write"], &fakes.path());
+    let out = kova_wired(home.path(), &["uninstall", "--write"], &fakes.path());
     let text = stdout(&out);
     assert!(out.status.success(), "{text}");
 
@@ -1109,7 +1195,7 @@ fn init_writes_the_git_config_under_dot_config_and_uninstall_finds_it_without_a_
         &std::env::var("PATH").unwrap_or_default(),
     );
     let fakes = complete_setup(home.path());
-    let out = kova(home.path(), &["init", "--write"], &fakes.path());
+    let out = kova_wired(home.path(), &["init", "--write"], &fakes.path());
     let text = stdout(&out);
     assert!(out.status.success(), "{text}");
 
@@ -1127,7 +1213,7 @@ fn init_writes_the_git_config_under_dot_config_and_uninstall_finds_it_without_a_
     // An install from before the ledger: the rows are gone, the block is not.
     std::fs::remove_file(home.path().join(".config/kova/installed.toml")).unwrap();
 
-    let out = kova(home.path(), &["uninstall", "--write"], &fakes.path());
+    let out = kova_wired(home.path(), &["uninstall", "--write"], &fakes.path());
     let text = stdout(&out);
     assert!(out.status.success(), "{text}");
     assert_eq!(
