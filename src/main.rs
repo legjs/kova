@@ -2023,9 +2023,10 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
     }
 
     // --- 6. the line that puts them ahead of the real ones ------------------
+    let mut path_line_added = false;
     if installed_any {
         let snippet = kova::init::Snippet::path_export(&shim_dir, &home_dir()?);
-        report_snippet(
+        path_line_added = report_snippet(
             &config_dir,
             &shell_rc_path()?,
             &snippet,
@@ -2045,7 +2046,10 @@ fn init(write: bool, shim_dir: Option<PathBuf>, shims: &[String]) -> Result<Exit
     // deliberately not installed here, so this line is the only place it is ever
     // mentioned to someone who just finished setting the machine up.
     guard_hint();
-    if installed_any {
+    // Only when the PATH line was added by this run: a re-run in a shell
+    // where the line is already in effect has nothing to tell the user, and
+    // a hint that prints every time is one people learn to read past.
+    if path_line_added {
         restart_hint();
     }
     println!();
@@ -2085,13 +2089,26 @@ fn guard_hint() {
 /// is one people learn to read past).
 fn restart_hint() {
     println!();
+    // The file named is the one the line was written into -- a bash machine
+    // gets `.bashrc`, not `.zshrc` -- and the pair is named when it cannot be
+    // said: a remedy pointing at a file that may not exist is worse than none
+    // (R8).
+    let source = match shell_rc_path() {
+        Ok(rc) => format!("`source {}`", rc.display()),
+        Err(_) => kova::cli_i18n::t(
+            "`source ~/.zshrc` or `source ~/.bashrc`",
+            "`source ~/.zshrc` 或 `source ~/.bashrc`",
+        )
+        .to_string(),
+    };
     println!(
         "{}",
-        kova::cli_i18n::t(
-            "the shim PATH line only takes effect in a new shell: open one, or run \
-             `source ~/.zshrc`, before using gh or tea through kova",
-            "shim 的 PATH 行只会在新 shell 中生效：请打开一个新 shell，或运行 \
-             `source ~/.zshrc`，然后再通过 kova 使用 gh 或 tea",
+        kova::cli_i18n::tf(
+            "the shim PATH line only takes effect in a new shell: open one, or run {}, \
+             before using gh or tea through kova",
+            "shim 的 PATH 行只会在新 shell 中生效：请打开一个新 shell，或运行 {}，\
+             然后再通过 kova 使用 gh 或 tea",
+            &[&source],
         )
     );
 }
@@ -2118,18 +2135,24 @@ fn report_snippet(
     snippet: &kova::init::Snippet,
     kind: kova::installed::Kind,
     write: bool,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     use kova::init::Applied;
 
     let applied = kova::init::ensure(path, snippet)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
 
     match applied {
-        Applied::AlreadyPresent => step("ok", format!("{} ({})", path.display(), snippet.purpose)),
-        Applied::WouldAppend if !write => step(
-            "would append",
-            format!("{} ({})", path.display(), snippet.purpose),
-        ),
+        Applied::AlreadyPresent => {
+            step("ok", format!("{} ({})", path.display(), snippet.purpose));
+            Ok(false)
+        }
+        Applied::WouldAppend if !write => {
+            step(
+                "would append",
+                format!("{} ({})", path.display(), snippet.purpose),
+            );
+            Ok(false)
+        }
         Applied::FileMissing => {
             step(
                 "missing",
@@ -2138,6 +2161,9 @@ fn report_snippet(
             for line in snippet.contents.lines().filter(|l| !l.trim().is_empty()) {
                 println!("               {line}");
             }
+            // Not added by this run: the lines above are the remedy, and the
+            // new-shell hint would name an rc file the line is not in yet.
+            Ok(false)
         }
         // The dry run's "would append" is the arm above; this is a real run
         // with a block that is not in the file yet.
@@ -2156,9 +2182,9 @@ fn report_snippet(
             // of something that did not happen (R8).
             let state = if wrote.changed { "appended" } else { "ok" };
             step(state, format!("{} ({})", path.display(), snippet.purpose));
+            Ok(wrote.changed)
         }
     }
-    Ok(())
 }
 
 fn current_exe_path() -> Result<String, String> {

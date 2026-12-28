@@ -592,8 +592,8 @@ fn check_scope(scope: &Scope, env: &BTreeMap<String, String>, findings: &mut Vec
                 Level::Problem,
                 "scope",
                 crate::cli_i18n::tf(
-                    "shims are installed in {}, but that directory is not on PATH; every invocation bypasses kova. Open a new shell, or run `source ~/.zshrc`, so the PATH line takes effect",
-                    "{} 中已安装 shim，但这个目录不在 PATH 上；每次调用都会绕过 kova。请打开新 shell，或运行 `source ~/.zshrc`，让 PATH 行生效",
+                    "shims are installed in {}, but that directory is not on PATH; every invocation bypasses kova. Open a new shell, or source your shell rc file (`~/.zshrc` / `~/.bashrc`), so the PATH line takes effect",
+                    "{} 中已安装 shim，但这个目录不在 PATH 上；每次调用都会绕过 kova。请打开新 shell，或运行 `source` 你的 shell rc 文件（`~/.zshrc` / `~/.bashrc`），让 PATH 行生效",
                     &[&shims.display()],
                 ),
             )),

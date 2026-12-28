@@ -456,6 +456,10 @@ fn a_completed_setup_re_runs_without_duplicating_anything() {
         !text.contains("appended"),
         "a second run must append nothing; got:\n{text}"
     );
+    assert!(
+        !text.contains("only takes effect in a new shell"),
+        "a re-run whose PATH line is already in effect must not repeat the new-shell hint; got:\n{text}"
+    );
     assert_eq!(
         std::fs::read_to_string(home.path().join(".gitconfig")).unwrap(),
         gitconfig,
@@ -495,8 +499,10 @@ fn a_fresh_shell_is_told_the_path_line_needs_a_new_shell() {
             panic!("doctor must report the shim directory as not on PATH; got:\n{text}")
         });
     assert!(
-        scope_line.contains("new shell") && scope_line.contains("source ~/.zshrc"),
-        "the problem must say what to do about it: {scope_line}"
+        scope_line.contains("new shell")
+            && scope_line.contains("~/.zshrc")
+            && scope_line.contains("~/.bashrc"),
+        "the problem must say what to do about it, without naming a file the shell may not have: {scope_line}"
     );
     assert!(
         text.contains("shim PATH line only takes effect in a new shell"),
