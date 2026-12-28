@@ -1,9 +1,15 @@
 //! The doctor panel: what the library's read-only check found.
 //!
 //! The panel shows the findings grouped by severity, worst news first, and a
-//! status bar that says at a glance whether anything is wrong. It changes
-//! nothing: the doctor only describes, and the panel describes what it
-//! describes (R12).
+//! status bar that says at a glance whether anything is wrong. The check
+//! itself changes nothing: the doctor only describes, and the panel describes
+//! what it describes (R12).
+//!
+//! At the top sits the one thing this panel does change: the wiring preview.
+//! It lists what an undo would remove, before anything is clicked, and the
+//! button that removes it takes two clicks. It is a card of its own because
+//! it is not part of the check: it edits the user's dotfiles, so it says
+//! exactly what it would remove and what it did.
 //!
 //! The check itself belongs to the library. This panel gathers the findings,
 //! groups them and colours them; it does not decide what a finding means.
@@ -12,9 +18,31 @@ use std::path::Path;
 
 use cpui::{Color, Theme, Ui};
 use kova::doctor::Level;
+use kova::installed::Journal;
+use kova::uninstall::{Item, Outcome, Places};
 
 use crate::model::{self, DoctorState};
 use crate::widgets;
+
+/// What the journal had to say about the undo preview.
+///
+/// A list of things to undo is judged from two sources -- the journal and the
+/// files themselves -- and the two are not the same claim (Review Focus 5).
+/// A machine with no journal was judged from the files; a machine whose
+/// journal is damaged cannot be judged from it at all. Neither may read as
+/// "there is nothing to undo" (R8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum JournalState {
+    /// No preview has been planned yet.
+    #[default]
+    Unplanned,
+    /// There is no journal: the list was judged from the files themselves.
+    NoJournal,
+    /// The journal was read: it and the files are the list's sources.
+    Recorded,
+    /// The journal is there and unreadable.
+    Damaged,
+}
 
 /// The doctor's findings, and which groups the user has opened.
 ///
@@ -37,6 +65,20 @@ pub struct DoctorView {
     pub info_open: bool,
     /// The error of the last run, if it could not be run at all.
     pub error: Option<String>,
+    /// What an undo would remove (and, after one, what it did).
+    ///
+    /// Planned by [`DoctorView::run`] on the config file's directory, the one
+    /// `init`, `mcp` and `uninstall` all act on. A dry run: `plan` writes
+    /// nothing, so the list can be shown before anything is clicked.
+    pub preview: Vec<Item>,
+    /// Whether the 撤销 button has been clicked once and is waiting for its
+    /// second click.
+    ///
+    /// The two-step is the point: these are files kova does not own, and the
+    /// first click must be undoable by not clicking again.
+    pub confirm_undo: bool,
+    /// What the journal said when the preview was planned.
+    pub journal: JournalState,
 }
 
 impl DoctorView {
@@ -49,6 +91,9 @@ impl DoctorView {
             ok_open: false,
             info_open: true,
             error: None,
+            preview: Vec::new(),
+            confirm_undo: false,
+            journal: JournalState::Unplanned,
         }
     }
 
@@ -60,15 +105,76 @@ impl DoctorView {
     pub fn run(&mut self, config_file: Option<&Path>) {
         let Some(config_file) = config_file else {
             self.error = Some(crate::i18n::t("没有可用的账号配置文件").to_string());
+            self.preview.clear();
+            self.confirm_undo = false;
+            self.journal = JournalState::Unplanned;
             return;
         };
         self.state = Some(model::run_doctor_at(config_file, None));
         self.error = None;
+
+        // The undo preview is planned on the config file's directory, the same
+        // one the journal lives in. `plan` is a dry run: it reads, and it
+        // writes nothing, so what the card shows is what a write would do.
+        let dir = config_file.parent().unwrap_or_else(|| Path::new("."));
+        let journal = Journal::load(dir);
+        self.journal = if journal.damaged() {
+            JournalState::Damaged
+        } else if journal.entries().is_empty() {
+            JournalState::NoJournal
+        } else {
+            JournalState::Recorded
+        };
+        self.preview = kova::uninstall::plan(&journal, &places_for(dir));
+        self.confirm_undo = false;
+    }
+
+    /// Undo the previewed items: the one place in this panel that writes.
+    ///
+    /// The button calls this, and so do the tests. It refuses to write until
+    /// `confirm_undo` has been set -- by the first click -- so a stray call
+    /// cannot edit the user's dotfiles, and a run that cannot be undone at
+    /// all says so through `error` rather than reporting success (R8).
+    pub fn apply_undo(&mut self, dir: &Path) {
+        if !self.confirm_undo {
+            return;
+        }
+        if let Err(error) = kova::uninstall::apply(&mut self.preview, dir, true) {
+            self.error = Some(crate::i18n::fill(
+                crate::i18n::t("撤销失败：{}"),
+                &[crate::i18n::arg(&error)],
+            ));
+        }
+        self.confirm_undo = false;
+    }
+}
+
+/// The places the undo preview reads, from where the config file is.
+///
+/// The journal directory is the config file's, so the home is the one that
+/// directory sits in: `<home>/.config/kova` is what `paths::config_dir`
+/// produces. The process's own `HOME` is deliberately not consulted -- the
+/// panel's fixtures put a home around the config file, and a preview that
+/// read the developer's `~/.gitconfig` would be a test of the developer's
+/// machine (R8). A config directory somewhere else has no home to scan, and
+/// the preview then lists only what the journal recorded.
+fn places_for(dir: &Path) -> Places {
+    let Some(home) = dir
+        .parent()
+        .filter(|_| dir.file_name() == Some(std::ffi::OsStr::new("kova")))
+        .and_then(Path::parent)
+    else {
+        return Places::default();
+    };
+    let xdg_git_config = home.join(".config").join("git").join("config");
+    Places {
+        home: Some(home.to_path_buf()),
+        xdg_git_config: xdg_git_config.exists().then_some(xdg_git_config),
     }
 }
 
 /// Draw the panel.
-pub fn render(ui: &mut Ui<'_>, view: &mut DoctorView, _config_file: Option<&Path>) {
+pub fn render(ui: &mut Ui<'_>, view: &mut DoctorView, config_file: Option<&Path>) {
     let theme = ui.theme();
     ui.column().w_fill().h_fill().gap(14).children(|ui| {
         // The panel's name is in the head above; its one primary action,
@@ -99,6 +205,11 @@ pub fn render(ui: &mut Ui<'_>, view: &mut DoctorView, _config_file: Option<&Path
                 });
             return;
         }
+
+        // The wiring preview, at the top: what an undo would remove, and the
+        // two-step button that removes it. It is a card of its own rather than
+        // part of the check, because it is the one thing this panel does.
+        render_undo_card(ui, view, config_file.and_then(Path::parent));
 
         let state = view.state.as_ref().expect("checked above");
 
@@ -150,10 +261,168 @@ pub fn render(ui: &mut Ui<'_>, view: &mut DoctorView, _config_file: Option<&Path
         widgets::note(
             ui,
             crate::i18n::t(
-                "本面板只报告问题，不修改接线 · 保存账号时接线会自动应用 · 全流程非零退出，可进 CI",
+                "体检只报告问题；撤销接线需两次确认，只删除 kova 自己写的段落 · 保存账号时接线会自动应用 · 全流程非零退出，可进 CI",
             ),
         );
     });
+}
+
+/// The wiring preview: what an undo would remove, and the button that does it.
+///
+/// A dry run first -- the list is shown before anything is clicked -- and a
+/// two-step confirm, because these are files kova does not own. After a write
+/// every outcome is shown as it happened, so an item that needs a person is
+/// never counted as undone (R8).
+fn render_undo_card(ui: &mut Ui<'_>, view: &mut DoctorView, dir: Option<&Path>) {
+    let theme = ui.theme();
+    let pending = view
+        .preview
+        .iter()
+        .any(|item| item.outcome == Outcome::Pending);
+    ui.column()
+        .w_fill()
+        .bg(theme.surface)
+        .border(1.0, theme.border)
+        .rounded(theme.radius_lg)
+        .children(|ui| {
+            widgets::card_header(
+                ui,
+                crate::i18n::t("接线预览"),
+                crate::i18n::t("撤销只删除 kova 自己写的段落，不恢复备份"),
+            );
+            widgets::card_body(ui, |ui| {
+                // What the list is judged from. A machine with no journal was
+                // judged from the files themselves, and a damaged journal
+                // cannot be judged from at all; saying neither would make an
+                // empty list read as "nothing to undo" (Review Focus 5).
+                match view.journal {
+                    JournalState::NoJournal => {
+                        ui.text(crate::i18n::t(
+                            "没有记账：下面的清单按文件内容判断，不是按记账判断",
+                        ))
+                        .text_sm();
+                    }
+                    JournalState::Damaged => {
+                        // `plan` refuses to read the files when the journal is
+                        // damaged: a damaged ledger is not an empty one, and
+                        // scanning would replace the record kova promised not
+                        // to overwrite. So the card says nothing can be listed
+                        // here, not that the files were read and found clean.
+                        ui.text(crate::i18n::t(
+                            "记账文件损坏：读不了 kova 写过什么，因此这里列不出可撤销的项；请手动检查 gitconfig、shell rc 与 MCP 配置",
+                        ))
+                        .text_sm()
+                        .text_color(theme.warning);
+                    }
+                    JournalState::Recorded | JournalState::Unplanned => {}
+                }
+
+                if view.preview.is_empty() {
+                    match view.journal {
+                        JournalState::Recorded => {
+                            ui.text(crate::i18n::t("没有需要撤销的接线"))
+                                .muted()
+                                .text_sm();
+                        }
+                        JournalState::NoJournal => {
+                            ui.text(crate::i18n::t("在检查过的文件里没有找到 kova 写的段落"))
+                                .muted()
+                                .text_sm();
+                        }
+                        JournalState::Damaged | JournalState::Unplanned => {}
+                    }
+                }
+
+                for item in &view.preview {
+                    ui.row().w_fill().gap(8).items_center().children(|ui| {
+                        ui.text(item.what.clone());
+                        ui.spacer();
+                        render_outcome(ui, &item.outcome, &theme);
+                    });
+                }
+
+                let removed = view
+                    .preview
+                    .iter()
+                    .filter(|item| item.outcome == Outcome::Removed)
+                    .count();
+                let manual = view
+                    .preview
+                    .iter()
+                    .filter(|item| matches!(item.outcome, Outcome::NeedsManual(_)))
+                    .count();
+                if removed > 0 || manual > 0 {
+                    ui.row().w_fill().gap(8).children(|ui| {
+                        if removed > 0 {
+                            ui.text(crate::i18n::fill(
+                                crate::i18n::t("已撤销 {} 项"),
+                                &[crate::i18n::arg(&removed)],
+                            ))
+                            .text_sm()
+                            .text_color(theme.success);
+                        }
+                        if manual > 0 {
+                            ui.text(crate::i18n::fill(
+                                crate::i18n::t("{} 项需要手动处理"),
+                                &[crate::i18n::arg(&manual)],
+                            ))
+                            .text_sm()
+                            .text_color(theme.warning);
+                        }
+                    });
+                }
+
+                if !pending {
+                    return;
+                }
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    if view.confirm_undo {
+                        if ui.button(crate::i18n::t("确认撤销")).danger().small().clicked() {
+                            if let Some(dir) = dir {
+                                view.apply_undo(dir);
+                            }
+                        }
+                        if ui.button(crate::i18n::t("取消")).small().clicked() {
+                            view.confirm_undo = false;
+                        }
+                        ui.text(crate::i18n::t(
+                            "再点一次确认：会改写 gitconfig、shell rc 与 MCP 配置",
+                        ))
+                        .muted()
+                        .text_size(11.5);
+                    } else if ui.button(crate::i18n::t("撤销…")).small().clicked() {
+                        view.confirm_undo = true;
+                    }
+                });
+            });
+        });
+}
+
+/// What became of one previewed item, in words a person can act on.
+fn render_outcome(ui: &mut Ui<'_>, outcome: &Outcome, theme: &Theme) {
+    match outcome {
+        Outcome::Pending => {
+            ui.text(crate::i18n::t("将撤销")).muted().text_size(11.5);
+        }
+        Outcome::Removed => {
+            ui.text(crate::i18n::t("已撤销"))
+                .text_size(11.5)
+                .text_color(theme.success);
+        }
+        Outcome::AlreadyGone => {
+            ui.text(crate::i18n::t("已经不在了"))
+                .text_size(11.5)
+                .text_color(theme.muted_foreground);
+        }
+        Outcome::NeedsManual(reason) => {
+            ui.text(crate::i18n::fill(
+                crate::i18n::t("需要手动处理：{}"),
+                &[crate::i18n::arg(reason)],
+            ))
+            .text_size(11.5)
+            .text_color(theme.warning);
+        }
+    }
 }
 
 /// The summary card: the prototype's four numbers.
@@ -194,7 +463,7 @@ fn render_summary(ui: &mut Ui<'_>, state: &DoctorState) {
             widgets::card_header(
                 ui,
                 crate::i18n::t("doctor 只读体检"),
-                crate::i18n::t("不修改任何接线 · 有问题只报告，不修复"),
+                crate::i18n::t("检查本身不修改接线 · 有问题只报告，不修复"),
             );
             widgets::card_body(ui, |ui| {
                 ui.row().w_fill().gap(26).children(|ui| {
@@ -262,6 +531,7 @@ mod tests {
 
     use cpui::accesskit::Node;
     use cpui::{Context, Offscreen, Ui};
+    use kova::uninstall::Outcome;
 
     /// A frame of the panel, into the panel's own state.
     ///
@@ -425,7 +695,7 @@ mod tests {
             );
         }
         assert!(
-            text.contains("本面板只报告问题"),
+            text.contains("体检只报告问题"),
             "the read-only note must be the panel's last line: {text}"
         );
     }
@@ -458,6 +728,264 @@ mod tests {
         assert!(
             !state.findings.is_empty(),
             "the broken config must produce a finding"
+        );
+    }
+
+    /// Draws a frame of the panel and returns the text it showed.
+    ///
+    /// The view is handed in and out again, so a test can read `preview` and
+    /// `confirm_undo` after the frame the way a person reads the screen.
+    fn draw(view: &mut DoctorView, config_file: Option<&Path>) -> String {
+        let mut ctx = Context::new(Theme::light());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        let mut app = App {
+            view: std::mem::take(view),
+            config_file: config_file.map(Path::to_path_buf),
+        };
+        let output = ctx.frame(&mut target, &mut app);
+        assert!(output.drawn, "the panel must draw");
+        *view = app.view;
+        text_of(&ctx)
+    }
+
+    /// A home with kova's `[include]` block in its gitconfig, and the config
+    /// file under it.
+    ///
+    /// The panel's undo preview reads the home the config directory sits in
+    /// (`<home>/.config/kova`), so the fixture builds exactly that: a preview
+    /// that read the developer's own `~/.gitconfig` would be a test of the
+    /// developer's machine (R8).
+    struct Fixture {
+        _root: tempfile::TempDir,
+        gitconfig: std::path::PathBuf,
+        config_file: std::path::PathBuf,
+    }
+
+    fn fixture() -> Fixture {
+        let root = tempfile::tempdir().expect("tempdir");
+        let home = root.path();
+        let config_dir = home.join(".config").join("kova");
+        std::fs::create_dir_all(&config_dir).expect("config dir");
+        // The doctor checks these permissions, and a finding about the fixture's
+        // own mode would be noise in every test that renders the panel.
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&config_dir, std::fs::Permissions::from_mode(0o700))
+                .expect("config dir mode");
+        }
+        let config_file = config_dir.join("accounts.toml");
+        std::fs::write(
+            &config_file,
+            "[defaults]\naccount = \"me\"\ngitName = \"Me\"\n\n[[accounts]]\nname = \"me\"\n\
+             provider = \"github\"\nlogin = \"me\"\nemail = \"me@example.com\"\n",
+        )
+        .expect("write the config");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&config_file, std::fs::Permissions::from_mode(0o600))
+                .expect("config file mode");
+        }
+
+        let includes = config_dir.join("includes.gitconfig");
+        let snippet = kova::init::Snippet::gitconfig_include(&includes, home);
+        let gitconfig = home.join(".gitconfig");
+        std::fs::write(
+            &gitconfig,
+            format!("[user]\n\tname = Me\n{}", snippet.contents),
+        )
+        .expect("write the gitconfig");
+
+        Fixture {
+            _root: root,
+            gitconfig,
+            config_file,
+        }
+    }
+
+    /// The preview lists what an undo would remove, before anything is
+    /// clicked.
+    #[test]
+    fn the_panel_shows_what_undo_would_remove_before_anything_is_clicked() {
+        let fixture = fixture();
+        let mut view = DoctorView::new();
+        view.run(Some(&fixture.config_file));
+
+        let text = draw(&mut view, Some(&fixture.config_file));
+        assert!(text.contains("撤销"), "{text}");
+        assert!(
+            view.preview
+                .iter()
+                .any(|item| item.what.contains("gitconfig")),
+            "the preview must list the gitconfig block: {:?}",
+            view.preview
+        );
+        assert!(
+            std::fs::read_to_string(&fixture.gitconfig)
+                .unwrap()
+                .contains("kova"),
+            "showing the preview must not have written anything"
+        );
+    }
+
+    /// The first click only arms the button; the second one writes.
+    #[test]
+    fn undo_needs_a_second_click() {
+        let fixture = fixture();
+        let mut view = DoctorView::new();
+        view.run(Some(&fixture.config_file));
+        let dir = fixture.config_file.parent().unwrap();
+        let before = std::fs::read_to_string(&fixture.gitconfig).unwrap();
+
+        view.confirm_undo = true; // 第一次点击只做这件事
+        assert_eq!(std::fs::read_to_string(&fixture.gitconfig).unwrap(), before);
+
+        view.apply_undo(dir); // 第二次点击
+        assert!(!std::fs::read_to_string(&fixture.gitconfig)
+            .unwrap()
+            .contains("kova"));
+    }
+
+    /// Without the first click, `apply_undo` writes nothing either.
+    #[test]
+    fn apply_undo_without_the_confirmation_writes_nothing() {
+        let fixture = fixture();
+        let mut view = DoctorView::new();
+        view.run(Some(&fixture.config_file));
+        let before = std::fs::read_to_string(&fixture.gitconfig).unwrap();
+
+        view.apply_undo(fixture.config_file.parent().unwrap());
+
+        assert_eq!(std::fs::read_to_string(&fixture.gitconfig).unwrap(), before);
+    }
+
+    /// Review Focus 5: with no journal the card says the list was judged from
+    /// the files themselves, and never claims there was nothing to undo.
+    #[test]
+    fn no_journal_still_says_how_the_plan_was_reached() {
+        let fixture = fixture();
+        let mut view = DoctorView::new();
+        view.run(Some(&fixture.config_file));
+
+        let text = draw(&mut view, Some(&fixture.config_file));
+        assert!(text.contains("没有记账"), "{text}");
+        assert!(!text.contains("没有东西要撤销"), "{text}");
+    }
+
+    /// A journal that cannot be read is named, not read as "nothing to undo".
+    #[test]
+    fn a_damaged_journal_is_named_not_read_as_nothing_to_undo() {
+        let fixture = fixture();
+        let dir = fixture.config_file.parent().unwrap();
+        std::fs::write(dir.join("installed.toml"), "this is not = = toml")
+            .expect("write a damaged journal");
+
+        let mut view = DoctorView::new();
+        view.run(Some(&fixture.config_file));
+
+        let text = draw(&mut view, Some(&fixture.config_file));
+        assert!(text.contains("记账文件损坏"), "{text}");
+        assert!(!text.contains("没有东西要撤销"), "{text}");
+        // `plan` refuses to read the files when the journal is damaged, so the
+        // card must not claim the files were checked and found clean (R8).
+        assert!(
+            !text.contains("在检查过的文件里没有找到"),
+            "the files are not read when the journal is damaged: {text}"
+        );
+    }
+
+    /// A step that only a person can take is shown as such, never as undone
+    /// (R8).
+    #[test]
+    fn a_manual_step_is_shown_rather_than_reported_as_undone() {
+        let fixture = fixture();
+        let dir = fixture.config_file.parent().unwrap();
+        // Nothing else to undo: the hook is the whole list.
+        std::fs::write(&fixture.gitconfig, "[user]\n\tname = Me\n").expect("plain gitconfig");
+        let hook = dir.join("pre-commit");
+        std::fs::write(&hook, "#!/bin/sh\n").expect("write a hook");
+        std::fs::write(
+            dir.join("installed.toml"),
+            format!(
+                "[[entry]]\nkind = \"hook\"\npath = \"{}\"\n",
+                hook.display()
+            ),
+        )
+        .expect("write the journal");
+
+        let mut view = DoctorView::new();
+        view.run(Some(&fixture.config_file));
+        assert!(
+            view.preview
+                .iter()
+                .any(|item| matches!(item.outcome, Outcome::NeedsManual(_))),
+            "the hook must be a manual step: {:?}",
+            view.preview
+        );
+
+        view.confirm_undo = true;
+        view.apply_undo(dir);
+        let text = draw(&mut view, Some(&fixture.config_file));
+        assert!(text.contains("需要手动处理"), "{text}");
+        assert!(hook.exists(), "a repository's hook is guard's to remove");
+        assert!(
+            !text.contains("已撤销"),
+            "nothing was undone, so nothing may say it was: {text}"
+        );
+    }
+
+    /// After the write the card reports each outcome, and the button is gone.
+    #[test]
+    fn after_the_undo_the_card_says_what_happened() {
+        let fixture = fixture();
+        let mut view = DoctorView::new();
+        view.run(Some(&fixture.config_file));
+
+        view.confirm_undo = true;
+        view.apply_undo(fixture.config_file.parent().unwrap());
+        let text = draw(&mut view, Some(&fixture.config_file));
+
+        assert!(text.contains("已撤销"), "{text}");
+        assert!(
+            !text.contains("确认撤销"),
+            "nothing is left pending, so there is nothing left to confirm: {text}"
+        );
+    }
+
+    /// An Info finding is drawn, and is not counted among the problems.
+    #[test]
+    fn an_info_finding_is_rendered_and_not_counted_as_a_problem() {
+        let mut view = DoctorView::new();
+        view.state = Some(DoctorState {
+            findings: vec![model::DoctorFinding {
+                level: Level::Info,
+                check: "scope".to_string(),
+                message: "no shims are installed".to_string(),
+            }],
+            has_problems: false,
+        });
+
+        let text = draw(&mut view, None);
+        assert!(
+            text.contains("no shims are installed"),
+            "an Info finding must be on screen: {text}"
+        );
+        let nodes: Vec<&str> = text.split(" | ").collect();
+        let count_after = |label: &str| -> String {
+            let at = nodes
+                .iter()
+                .position(|node| *node == label)
+                .unwrap_or_else(|| panic!("the summary must name {label}: {text}"));
+            nodes[at + 1].to_string()
+        };
+        assert_eq!(
+            count_after("错误"),
+            "0",
+            "an Info finding is not a problem: {text}"
+        );
+        assert_eq!(
+            count_after("提示"),
+            "1",
+            "an Info finding is counted where it belongs: {text}"
         );
     }
 
