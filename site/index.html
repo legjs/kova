@@ -226,11 +226,35 @@
   <div class="wrap hero">
     <div class="tag"><i></i><span class="i18n-zh">按仓库解析身份</span><span class="i18n-en">identity, resolved per repository</span></div>
 
-    <h1 class="i18n-zh">多个 git 账户？<br><span>你只管用</span>，不用操心身份问题。</h1>
-    <h1 class="i18n-en">Multiple git accounts?<br><span>Just use them</span> — identity is not your problem.</h1>
+    <h1 class="i18n-zh">它替你把<span>『哪个仓库用哪个身份』</span>写进 git，<br>并在你提交前拦住用错的账号。</h1>
+    <h1 class="i18n-en">It writes <span>“which identity for which repository”</span> into git for you,<br>and stops the wrong account before you commit.</h1>
 
-    <p class="sub i18n-zh">remote URL 决定提交署名和凭据。身份属于仓库，不属于终端。</p>
-    <p class="sub i18n-en">The remote URL decides the author and the credential. Identity belongs to the repository, not to the terminal.</p>
+    <div class="ai">
+      <div class="line">
+        <code id="cmd-init">kova init --write</code>
+        <button class="copy" data-copy="cmd-init"><span class="i18n-zh">复制</span><span class="i18n-en">Copy</span></button>
+      </div>
+      <div class="row1">
+        <small class="i18n-zh">创建配置与账号文件，生成 git 接线</small>
+        <small class="i18n-en">creates the config and the accounts, generates the git wiring</small>
+      </div>
+      <div class="line">
+        <code id="cmd-guard">kova guard install</code>
+        <button class="copy" data-copy="cmd-guard"><span class="i18n-zh">复制</span><span class="i18n-en">Copy</span></button>
+      </div>
+      <div class="row1">
+        <small class="i18n-zh">把提交与推送前的身份检查装进这个仓库的钩子</small>
+        <small class="i18n-en">puts the identity check into this repository's commit and push hooks</small>
+      </div>
+      <div class="line">
+        <code id="cmd-show">kova exec --show</code>
+        <button class="copy" data-copy="cmd-show"><span class="i18n-zh">复制</span><span class="i18n-en">Copy</span></button>
+      </div>
+      <div class="row1">
+        <small class="i18n-zh">先看这条命令会注入什么，不运行任何命令</small>
+        <small class="i18n-en">prints what would be injected, and runs nothing</small>
+      </div>
+    </div>
 
     <div class="ai">
       <div class="row1">

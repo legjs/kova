@@ -362,7 +362,7 @@ pub(crate) fn translated(lang: Lang, zh: &'static str) -> &'static str {
         "深色" => ("Dark", "深色"),
         "添加账号" => ("Add account", "添加帳號"),
         "点「刷新」列出仓库" => ("Click Refresh to list repositories", "點「刷新」列出倉庫"),
-        "点一个仓库继续浏览" => ("Pick a repository to keep browsing", "點一個倉庫繼續瀏覽"),
+        "按仓库选择身份与凭据 · 提交前由 guard 拦下用错的账号" => ("Identity and credentials, chosen per repository · guard stops the wrong account before you commit", "按倉庫選擇身份與憑據 · 提交前由 guard 攔下用錯的帳號"),
         "点一个文件查看内容" => ("Pick a file to see its content", "點一個文件查看內容"),
         "点击「＋ 新增账号」新建账号，或点「编辑」修改已有账号" => ("Click \"＋ New account\" to create one, or Edit to change an existing one", "點擊「＋ 新增帳號」新建帳號，或點「編輯」修改已有帳號"),
         "点击复制元素描述到剪贴板" => ("Click to copy the element description to the clipboard", "點擊複製元素描述到剪貼板"),

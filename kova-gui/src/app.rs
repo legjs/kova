@@ -1636,9 +1636,11 @@ fn render_recent(ui: &mut Ui<'_>, app: &mut KovaApp) {
             ui.text(crate::i18n::t("最近打开"))
                 .font_semibold()
                 .text_size(17.0);
-            ui.text(crate::i18n::t("点一个仓库继续浏览"))
-                .muted()
-                .text_sm();
+            ui.text(crate::i18n::t(
+                "按仓库选择身份与凭据 · 提交前由 guard 拦下用错的账号",
+            ))
+            .muted()
+            .text_sm();
         });
         if recent.is_empty() {
             ui.text(crate::i18n::t("还没有打开过仓库：从左侧列表点一个开始。"))

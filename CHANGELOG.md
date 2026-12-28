@@ -12,6 +12,11 @@ Kova 每个版本的中文与 English 更新记录。 / Release notes for every 
 - 项目内所有 `gitwho` 命名统一为 `kova`：Rust 包名与 lib 名、GUI crate（`gitwho-gui` → `kova-gui`）、`GITWHO_*` 环境变量 → `KOVA_*`。
 - 配置目录改为 `~/.config/kova`，shim 目录改为 `~/.local/share/kova`。
 - 不再提供 `gitwho` 兼容命令；`kv` 短命令保留。
+- 新增 `kova exec --show`：先看这条命令会以哪个账号运行、注入哪些环境变量，再决定要不要跑——只打印账号、选择原因与每个变量的指纹，不打印值，也不运行任何命令（命令本身不存在也行）。账号不注入变量时直说，不打印空列表。
+- `kova doctor` 新增「作用域」检查组：shim 目录缺失、不在 `PATH`、不在 `PATH` 首位，或 `gh`/`tea` 被 `PATH` 里更靠前的同名命令抢答，都会被逐条点名；同时新增 `Info`（提示）等级——不算失败、不进问题计数，用于「GUI/IDE 启动的进程不继承 shell 的 `PATH`，请用 `kova exec` 或绝对路径」这类说明。
+- `kova mcp sync` 不再要求路径参数：默认处理 `~/.claude.json` 与 `./.mcp.json`（存在哪个处理哪个，都不存在则报错点名两处）；新增 `--check`：只读列出尚未包装的 server，有则退出 1，与 `--write` 互斥。
+- GUI 的诊断弹层新增「接线预览」卡片：逐条列出 `kova uninstall` 将撤销的项（没有记账时说明清单是按文件内容判断的），两次确认后一键撤销，只删 kova 自己写的段落，不恢复备份；`Info` 级发现以中性灰显示，不进问题计数。
+- 官网第一屏改为先说产品做什么：「它替你把『哪个仓库用哪个身份』写进 git，并在你提交前拦住用错的账号」，下配 `kova init --write`、`kova guard install`、`kova exec --show` 三条命令示例；功能介绍退到第二屏。
 - **升级步骤**：把旧配置目录改名后重跑接线。
 
   ```sh
@@ -30,6 +35,11 @@ Kova 每个版本的中文与 English 更新记录。 / Release notes for every 
 - Every `gitwho` name in the project is now `kova`: the Rust package and lib name, the GUI crate (`gitwho-gui` → `kova-gui`), and the `GITWHO_*` environment variables (`KOVA_*`).
 - The config directory is `~/.config/kova` and the shim directory is `~/.local/share/kova`.
 - The `gitwho` compatibility command is gone; the short `kv` alias stays.
+- New: `kova exec --show` shows which account a command would run as and which environment variables would be injected, before you decide to run it — the account, the reason it was chosen, and each variable's fingerprint, never the value, and nothing is executed (the command does not even have to exist). An account that injects nothing says so in words instead of an empty list.
+- `kova doctor` gains a “scope” check group: a shim directory that is missing, not on `PATH`, or not first on it, and a `gh`/`tea` answered by an earlier same-named program on `PATH`, are each named. A new `Info` level joins the findings — not a failure and not counted among problems — for notes like “GUI/IDE-launched processes do not inherit the shell's `PATH`; use `kova exec` or an absolute path”.
+- `kova mcp sync` no longer requires paths: it covers `~/.claude.json` and `./.mcp.json` by default (whichever exists; an error names both when neither does). New: `--check`, a read-only list of servers still unwrapped that exits 1 when there is one and is refused together with `--write`.
+- The GUI's doctor popover gains a wiring-preview card: every item `kova uninstall` would undo, listed one by one (saying when the list was judged from the files rather than the journal), with a two-click undo that removes only the blocks kova itself wrote and never restores a backup. `Info` findings render in neutral grey and stay out of the problem count.
+- The homepage's first screen now leads with what the product does — “It writes which identity for which repository into git for you, and stops the wrong account before you commit” — over three command examples, `kova init --write`, `kova guard install`, `kova exec --show`; the feature list stays on the second screen.
 - **Upgrading**: rename the old directories, then regenerate the wiring.
 
   ```sh
