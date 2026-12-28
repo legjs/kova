@@ -341,6 +341,8 @@ pub(crate) fn translated(lang: Lang, zh: &'static str) -> &'static str {
         "没有可写入的账号配置文件" => ("No writable accounts file", "沒有可寫入的帳號配置文件"),
         "没有可用的账号配置文件" => ("No usable accounts file", "沒有可用的帳號配置文件"),
         "没有记账：下面的清单按文件内容判断，不是按记账判断" => ("No journal: the list below was judged from the files themselves, not from a ledger", "沒有記帳：下面的清單按文件內容判斷，不是按記帳判斷"),
+        "没有记账，也没有可用的主目录：未检查 gitconfig 与 shell rc 文件" => ("No journal and no home directory to scan: your gitconfig and shell rc files were not checked", "沒有記帳，也沒有可用的主目錄：未檢查 gitconfig 與 shell rc 文件"),
+        "没有可用的主目录：未检查 gitconfig 与 shell rc 文件，下面的清单只按记账判断" => ("No home directory to scan: your gitconfig and shell rc files were not checked, so the list below is judged from the ledger alone", "沒有可用的主目錄：未檢查 gitconfig 與 shell rc 文件，下面的清單只按記帳判斷"),
         "没有需要撤销的接线" => ("No wiring to undo", "沒有需要撤銷的接線"),
         "没有可重新载入的账号配置文件" => ("No accounts file to reload", "沒有可重新載入的帳號配置文件"),
         "没有安装 gh，而它持有这个账号的 token；请先安装 gh" => ("gh is not installed, and it holds this account's token; install gh first", "沒有安裝 gh，而它持有这個帳號的 token；請先安裝 gh"),

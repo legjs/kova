@@ -9,7 +9,9 @@
 //! It lists what an undo would remove, before anything is clicked, and the
 //! button that removes it takes two clicks. It is a card of its own because
 //! it is not part of the check: it edits the user's dotfiles, so it says
-//! exactly what it would remove and what it did.
+//! exactly what it would remove and what it did. The same card is drawn at
+//! the top of the toolbar's doctor popover -- the surface the app actually
+//! opens -- from the same `DoctorView`, so the two can never disagree.
 //!
 //! The check itself belongs to the library. This panel gathers the findings,
 //! groups them and colours them; it does not decide what a finding means.
@@ -79,6 +81,14 @@ pub struct DoctorView {
     pub confirm_undo: bool,
     /// What the journal said when the preview was planned.
     pub journal: JournalState,
+    /// Whether the preview's fallback scan had a home to read.
+    ///
+    /// `Places::home` is the caller's -- the app passes what
+    /// `Places::from_env` resolved, a test passes its fixture -- and when it
+    /// is `None` the scan checked nothing. The card must say so rather than
+    /// let an empty list read as "the files were checked and found clean"
+    /// (R8).
+    pub scanned: bool,
 }
 
 impl DoctorView {
@@ -94,20 +104,26 @@ impl DoctorView {
             preview: Vec::new(),
             confirm_undo: false,
             journal: JournalState::Unplanned,
+            scanned: false,
         }
     }
 
-    /// Run the check against the config at `config_file`.
+    /// Run the check against the config at `config_file`, and plan the undo
+    /// preview against `places`.
     ///
-    /// The config path is an argument so the panel can be pointed at a
-    /// fixture: a test that ran against the user's own `accounts.toml` would
-    /// be a test of the user's machine (R8).
-    pub fn run(&mut self, config_file: Option<&Path>) {
+    /// Both are arguments so the panel can be pointed at a fixture: a test
+    /// that ran against the user's own `accounts.toml` and home would be a
+    /// test of the user's machine (R8). The app passes the config path it
+    /// resolved (honouring `KOVA_CONFIG` as the CLI does) and the places the
+    /// CLI's own `uninstall` would resolve -- `Places::from_env()` -- so the
+    /// GUI and the CLI list the same undo set on the same machine.
+    pub fn run(&mut self, config_file: Option<&Path>, places: &Places) {
         let Some(config_file) = config_file else {
             self.error = Some(crate::i18n::t("没有可用的账号配置文件").to_string());
             self.preview.clear();
             self.confirm_undo = false;
             self.journal = JournalState::Unplanned;
+            self.scanned = false;
             return;
         };
         self.state = Some(model::run_doctor_at(config_file, None));
@@ -125,7 +141,8 @@ impl DoctorView {
         } else {
             JournalState::Recorded
         };
-        self.preview = kova::uninstall::plan(&journal, &places_for(dir));
+        self.scanned = places.home.is_some();
+        self.preview = kova::uninstall::plan(&journal, places);
         self.confirm_undo = false;
     }
 
@@ -146,30 +163,6 @@ impl DoctorView {
             ));
         }
         self.confirm_undo = false;
-    }
-}
-
-/// The places the undo preview reads, from where the config file is.
-///
-/// The journal directory is the config file's, so the home is the one that
-/// directory sits in: `<home>/.config/kova` is what `paths::config_dir`
-/// produces. The process's own `HOME` is deliberately not consulted -- the
-/// panel's fixtures put a home around the config file, and a preview that
-/// read the developer's `~/.gitconfig` would be a test of the developer's
-/// machine (R8). A config directory somewhere else has no home to scan, and
-/// the preview then lists only what the journal recorded.
-fn places_for(dir: &Path) -> Places {
-    let Some(home) = dir
-        .parent()
-        .filter(|_| dir.file_name() == Some(std::ffi::OsStr::new("kova")))
-        .and_then(Path::parent)
-    else {
-        return Places::default();
-    };
-    let xdg_git_config = home.join(".config").join("git").join("config");
-    Places {
-        home: Some(home.to_path_buf()),
-        xdg_git_config: xdg_git_config.exists().then_some(xdg_git_config),
     }
 }
 
@@ -269,11 +262,15 @@ pub fn render(ui: &mut Ui<'_>, view: &mut DoctorView, config_file: Option<&Path>
 
 /// The wiring preview: what an undo would remove, and the button that does it.
 ///
+/// Drawn twice, from one state object and one write path: at the top of the
+/// doctor panel, and at the top of the toolbar's doctor popover -- the two
+/// surfaces the app shows, sharing `DoctorView` so they can never disagree.
+///
 /// A dry run first -- the list is shown before anything is clicked -- and a
 /// two-step confirm, because these are files kova does not own. After a write
 /// every outcome is shown as it happened, so an item that needs a person is
 /// never counted as undone (R8).
-fn render_undo_card(ui: &mut Ui<'_>, view: &mut DoctorView, dir: Option<&Path>) {
+pub(crate) fn render_undo_card(ui: &mut Ui<'_>, view: &mut DoctorView, dir: Option<&Path>) {
     let theme = ui.theme();
     let pending = view
         .preview
@@ -295,12 +292,29 @@ fn render_undo_card(ui: &mut Ui<'_>, view: &mut DoctorView, dir: Option<&Path>) 
                 // judged from the files themselves, and a damaged journal
                 // cannot be judged from at all; saying neither would make an
                 // empty list read as "nothing to undo" (Review Focus 5).
+                // A run whose places had no home scanned nothing, and must
+                // say that rather than let the empty list read as "checked
+                // and clean" (R8).
                 match view.journal {
-                    JournalState::NoJournal => {
+                    JournalState::NoJournal if view.scanned => {
                         ui.text(crate::i18n::t(
                             "没有记账：下面的清单按文件内容判断，不是按记账判断",
                         ))
                         .text_sm();
+                    }
+                    JournalState::NoJournal => {
+                        ui.text(crate::i18n::t(
+                            "没有记账，也没有可用的主目录：未检查 gitconfig 与 shell rc 文件",
+                        ))
+                        .text_sm()
+                        .text_color(theme.warning);
+                    }
+                    JournalState::Recorded if !view.scanned => {
+                        ui.text(crate::i18n::t(
+                            "没有可用的主目录：未检查 gitconfig 与 shell rc 文件，下面的清单只按记账判断",
+                        ))
+                        .text_sm()
+                        .text_color(theme.warning);
                     }
                     JournalState::Damaged => {
                         // `plan` refuses to read the files when the journal is
@@ -324,12 +338,17 @@ fn render_undo_card(ui: &mut Ui<'_>, view: &mut DoctorView, dir: Option<&Path>) 
                                 .muted()
                                 .text_sm();
                         }
-                        JournalState::NoJournal => {
+                        // Only a run that actually scanned may say the files
+                        // were checked: without a home the scan read nothing,
+                        // and "found nothing in the files checked" would be
+                        // a claim about a check that never happened (R8).
+                        JournalState::NoJournal if view.scanned => {
                             ui.text(crate::i18n::t("在检查过的文件里没有找到 kova 写的段落"))
                                 .muted()
                                 .text_sm();
                         }
-                        JournalState::Damaged | JournalState::Unplanned => {}
+                        JournalState::NoJournal | JournalState::Damaged
+                        | JournalState::Unplanned => {}
                     }
                 }
 
@@ -704,7 +723,7 @@ mod tests {
     #[test]
     fn a_run_that_cannot_happen_says_so() {
         let mut view = DoctorView::new();
-        view.run(None);
+        view.run(None, &Places::default());
         assert!(
             view.error.is_some(),
             "a run with no config must leave a complaint"
@@ -719,7 +738,7 @@ mod tests {
         std::fs::write(&path, "this is not toml = = =").expect("write a broken file");
 
         let mut view = DoctorView::new();
-        view.run(Some(&path));
+        view.run(Some(&path), &Places::default());
         assert!(
             view.error.is_none(),
             "a broken config is a finding, not a failure to run"
@@ -751,19 +770,19 @@ mod tests {
     /// A home with kova's `[include]` block in its gitconfig, and the config
     /// file under it.
     ///
-    /// The panel's undo preview reads the home the config directory sits in
-    /// (`<home>/.config/kova`), so the fixture builds exactly that: a preview
-    /// that read the developer's own `~/.gitconfig` would be a test of the
-    /// developer's machine (R8).
+    /// The home is the fixture's own, handed to `run` as the `Places` it
+    /// scans: a preview that read the developer's own `~/.gitconfig` would
+    /// be a test of the developer's machine (R8).
     struct Fixture {
         _root: tempfile::TempDir,
+        home: std::path::PathBuf,
         gitconfig: std::path::PathBuf,
         config_file: std::path::PathBuf,
     }
 
     fn fixture() -> Fixture {
         let root = tempfile::tempdir().expect("tempdir");
-        let home = root.path();
+        let home = root.path().to_path_buf();
         let config_dir = home.join(".config").join("kova");
         std::fs::create_dir_all(&config_dir).expect("config dir");
         // The doctor checks these permissions, and a finding about the fixture's
@@ -787,7 +806,7 @@ mod tests {
         }
 
         let includes = config_dir.join("includes.gitconfig");
-        let snippet = kova::init::Snippet::gitconfig_include(&includes, home);
+        let snippet = kova::init::Snippet::gitconfig_include(&includes, &home);
         let gitconfig = home.join(".gitconfig");
         std::fs::write(
             &gitconfig,
@@ -797,8 +816,17 @@ mod tests {
 
         Fixture {
             _root: root,
+            home,
             gitconfig,
             config_file,
+        }
+    }
+
+    /// The fixture's places: its own home, and no `XDG_CONFIG_HOME` override.
+    fn places(fixture: &Fixture) -> Places {
+        Places {
+            home: Some(fixture.home.clone()),
+            xdg_git_config: None,
         }
     }
 
@@ -808,7 +836,7 @@ mod tests {
     fn the_panel_shows_what_undo_would_remove_before_anything_is_clicked() {
         let fixture = fixture();
         let mut view = DoctorView::new();
-        view.run(Some(&fixture.config_file));
+        view.run(Some(&fixture.config_file), &places(&fixture));
 
         let text = draw(&mut view, Some(&fixture.config_file));
         assert!(text.contains("撤销"), "{text}");
@@ -832,7 +860,7 @@ mod tests {
     fn undo_needs_a_second_click() {
         let fixture = fixture();
         let mut view = DoctorView::new();
-        view.run(Some(&fixture.config_file));
+        view.run(Some(&fixture.config_file), &places(&fixture));
         let dir = fixture.config_file.parent().unwrap();
         let before = std::fs::read_to_string(&fixture.gitconfig).unwrap();
 
@@ -850,7 +878,7 @@ mod tests {
     fn apply_undo_without_the_confirmation_writes_nothing() {
         let fixture = fixture();
         let mut view = DoctorView::new();
-        view.run(Some(&fixture.config_file));
+        view.run(Some(&fixture.config_file), &places(&fixture));
         let before = std::fs::read_to_string(&fixture.gitconfig).unwrap();
 
         view.apply_undo(fixture.config_file.parent().unwrap());
@@ -864,7 +892,7 @@ mod tests {
     fn no_journal_still_says_how_the_plan_was_reached() {
         let fixture = fixture();
         let mut view = DoctorView::new();
-        view.run(Some(&fixture.config_file));
+        view.run(Some(&fixture.config_file), &places(&fixture));
 
         let text = draw(&mut view, Some(&fixture.config_file));
         assert!(text.contains("没有记账"), "{text}");
@@ -880,7 +908,7 @@ mod tests {
             .expect("write a damaged journal");
 
         let mut view = DoctorView::new();
-        view.run(Some(&fixture.config_file));
+        view.run(Some(&fixture.config_file), &places(&fixture));
 
         let text = draw(&mut view, Some(&fixture.config_file));
         assert!(text.contains("记账文件损坏"), "{text}");
@@ -913,7 +941,7 @@ mod tests {
         .expect("write the journal");
 
         let mut view = DoctorView::new();
-        view.run(Some(&fixture.config_file));
+        view.run(Some(&fixture.config_file), &places(&fixture));
         assert!(
             view.preview
                 .iter()
@@ -938,7 +966,7 @@ mod tests {
     fn after_the_undo_the_card_says_what_happened() {
         let fixture = fixture();
         let mut view = DoctorView::new();
-        view.run(Some(&fixture.config_file));
+        view.run(Some(&fixture.config_file), &places(&fixture));
 
         view.confirm_undo = true;
         view.apply_undo(fixture.config_file.parent().unwrap());
@@ -948,6 +976,58 @@ mod tests {
         assert!(
             !text.contains("确认撤销"),
             "nothing is left pending, so there is nothing left to confirm: {text}"
+        );
+    }
+
+    /// A run whose places had no home scanned nothing, and the card must
+    /// say that rather than let the empty list read as "checked and
+    /// clean" (R8).
+    #[test]
+    fn without_a_home_the_card_says_the_files_were_not_scanned() {
+        let fixture = fixture();
+        let mut view = DoctorView::new();
+        view.run(Some(&fixture.config_file), &Places::default());
+        assert!(!view.scanned, "no home means nothing was scanned");
+        assert!(
+            view.preview.is_empty(),
+            "with no home and no journal there is nothing to list: {:?}",
+            view.preview
+        );
+
+        let text = draw(&mut view, Some(&fixture.config_file));
+        assert!(
+            text.contains("未检查 gitconfig 与 shell rc 文件"),
+            "the card must say the files were not scanned: {text}"
+        );
+        assert!(
+            !text.contains("在检查过的文件里没有找到"),
+            "no check happened, so none may be claimed: {text}"
+        );
+    }
+
+    /// A journal that was read still says which of its two sources the list
+    /// came from when no home could be scanned.
+    #[test]
+    fn a_recorded_journal_without_a_home_says_the_files_were_not_scanned() {
+        let fixture = fixture();
+        let dir = fixture.config_file.parent().unwrap();
+        std::fs::write(
+            dir.join("installed.toml"),
+            "[[entry]]\nkind = \"shim\"\npath = \"/usr/local/bin/kv\"\n",
+        )
+        .expect("write the journal");
+
+        let mut view = DoctorView::new();
+        view.run(Some(&fixture.config_file), &Places::default());
+
+        let text = draw(&mut view, Some(&fixture.config_file));
+        assert!(
+            text.contains("未检查 gitconfig 与 shell rc 文件"),
+            "the card must say the files were not scanned: {text}"
+        );
+        assert!(
+            text.contains("只按记账判断"),
+            "the list is the ledger's alone and must say so: {text}"
         );
     }
 

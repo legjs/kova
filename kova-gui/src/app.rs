@@ -11,7 +11,7 @@
 //! account -- the switchable identity this whole tool exists for -- at the
 //! sidebar's foot.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use cpui::{App, Appearance, IconName, Options, Ui, Window};
 
@@ -1063,10 +1063,30 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut KovaApp) {
                         doctor.rect(),
                     );
                     if doctor.clicked() && app.doctor.state.is_none() {
-                        app.doctor.run(app.path.as_deref());
+                        // The places are resolved exactly as the CLI's
+                        // `uninstall` resolves them, so the GUI and the CLI
+                        // list the same undo set on the same machine: the
+                        // library's own `from_env`, never a guess of the
+                        // app's (R8).
+                        app.doctor
+                            .run(app.path.as_deref(), &kova::uninstall::Places::from_env());
                     }
                     ui.popover(&doctor).children(|ui| {
                         let theme = ui.theme();
+                        // The wiring preview, at the top: the same card the
+                        // doctor panel shows, from the same `DoctorView` and
+                        // the same write path, so the two surfaces can never
+                        // disagree. Only once there is something to show it
+                        // against -- before the first run the popover says
+                        // the check is running, and an empty card under that
+                        // would read as a finding (R8).
+                        if app.doctor.state.is_some() {
+                            doctor_view::render_undo_card(
+                                ui,
+                                &mut app.doctor,
+                                app.path.as_deref().and_then(Path::parent),
+                            );
+                        }
                         match &app.doctor.state {
                             None => {
                                 ui.text(crate::i18n::t("检查中…")).muted().text_sm();
@@ -2364,6 +2384,123 @@ mod tests {
                 "the toolbar must offer {label}"
             );
         }
+    }
+
+    /// Clicks the widget named `label`, wherever it is on screen.
+    ///
+    /// The press and the release are separate frames, the way a real click
+    /// reaches an immediate-mode frame: `clicked()` is true on the release.
+    fn click_labelled(ctx: &mut Context, target: &mut Offscreen, app: &mut KovaApp, label: &str) {
+        let bounds = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(label))
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("{label} must be on screen"));
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        (ctx.input.pressed, ctx.input.down) = (true, true);
+        ctx.frame(target, app);
+        (ctx.input.released, ctx.input.down) = (true, false);
+        ctx.frame(target, app);
+    }
+
+    /// The doctor popover carries the wiring preview, and its undo button
+    /// writes nothing on the first click.
+    ///
+    /// The popover is the doctor surface the app actually shows, so the
+    /// two-step undo must be reachable there: the same card the panel
+    /// renders, from the same `DoctorView` the app holds -- one state object,
+    /// one write path.
+    #[test]
+    fn the_doctor_popover_offers_the_two_step_undo() {
+        // A home with kova's `[include]` block in its gitconfig, and the
+        // config file under it: the shape the doctor panel's fixtures use.
+        let root = tempfile::tempdir().expect("tempdir");
+        let home = root.path().to_path_buf();
+        let config_dir = home.join(".config").join("kova");
+        std::fs::create_dir_all(&config_dir).expect("config dir");
+        let config_file = config_dir.join("accounts.toml");
+        std::fs::write(
+            &config_file,
+            "[defaults]\naccount = \"me\"\ngitName = \"Me\"\n\n[[accounts]]\nname = \"me\"\n\
+             provider = \"github\"\nlogin = \"me\"\nemail = \"me@example.com\"\n",
+        )
+        .expect("write the config");
+        let snippet =
+            kova::init::Snippet::gitconfig_include(&config_dir.join("includes.gitconfig"), &home);
+        let gitconfig = home.join(".gitconfig");
+        std::fs::write(
+            &gitconfig,
+            format!("[user]\n\tname = Me\n{}", snippet.contents),
+        )
+        .expect("write the gitconfig");
+
+        let mut ctx = Context::new(theme::kova());
+        let mut target = Offscreen::new(1120.0, 740.0, 1.0).expect("an offscreen target");
+        let mut app = KovaApp::with_accounts_path(Some(config_file.clone()));
+        ctx.frame(&mut target, &mut app);
+
+        // Open the popover: the click runs the doctor the way the app does,
+        // resolving the places from the environment as the CLI's uninstall
+        // does. The preview is then re-planned against the fixture's home, so
+        // what follows is the fixture's wiring, not this machine's.
+        click_labelled(&mut ctx, &mut target, &mut app, "诊断");
+        app.doctor.run(
+            Some(&config_file),
+            &kova::uninstall::Places {
+                home: Some(home.clone()),
+                xdg_git_config: None,
+            },
+        );
+        for _ in 0..30 {
+            ctx.frame(&mut target, &mut app);
+        }
+
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains("接线预览"),
+            "the popover must carry the wiring preview: {text}"
+        );
+        assert!(
+            text.contains("撤销…") && text.contains("gitconfig"),
+            "the preview must list the fixture's gitconfig block: {text}"
+        );
+
+        // The first click only arms the confirm: nothing is written until the
+        // second one.
+        click_labelled(&mut ctx, &mut target, &mut app, "撤销…");
+        assert!(
+            app.doctor.confirm_undo,
+            "the first click must arm the confirm"
+        );
+        assert!(
+            std::fs::read_to_string(&gitconfig)
+                .unwrap()
+                .contains("kova"),
+            "the first click must not have written anything"
+        );
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains("确认撤销"),
+            "the armed confirm must be on screen: {text}"
+        );
     }
 
     /// The fold hides the sidebar: the repository list is gone from the
