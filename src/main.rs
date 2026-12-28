@@ -24,6 +24,9 @@ Examples:
   with no remote yet, or no repository at all:
     kova exec --account Work -- gh repo list example-corp
 
+  See what would be injected, without running anything:
+    kova exec --show -- gh pr list
+
   To create a new repository on the server, set origin and push, use
   `kova publish` instead; see `kova publish --help`.";
 
@@ -34,6 +37,9 @@ const EXEC_EXAMPLES_ZH: &str = "\
 
   指定账号运行（目录还没有 remote，或根本不在仓库里时）：
     kova exec --account Work -- gh repo list example-corp
+
+  查看将会注入什么，而不运行任何命令：
+    kova exec --show -- gh pr list
 
   要在服务器上创建仓库、设置 origin 并推送，请用
   `kova publish`；见 `kova publish --help`。";
@@ -185,6 +191,11 @@ const ARG_HELP: &[(&str, &str, &str)] = &[
         "要运行的命令，写在 `--` 之后",
     ),
     (
+        "show",
+        "Print what would be injected, and run nothing",
+        "打印将会注入什么，不运行任何命令",
+    ),
+    (
         "account",
         "Use this account instead of resolving one from the current repo. `kova accounts` lists the names",
         "直接使用这个账号，而不是从当前仓库解析。`kova accounts` 可列出账号名",
@@ -328,6 +339,7 @@ fn localize_arg_help(mut sub: clap::Command) -> clap::Command {
         "local",
         "purge",
         "all",
+        "show",
     ];
     for (id, en, zh) in ARG_HELP {
         if sub.get_arguments().any(|arg| arg.get_id() == id) {
@@ -693,6 +705,9 @@ enum Command {
         /// `kova accounts` lists the names.
         #[arg(long)]
         account: Option<String>,
+        /// Print what would be injected, and run nothing
+        #[arg(long)]
+        show: bool,
         /// The command to run, after `--`.
         #[arg(trailing_var_arg = true, required = true)]
         command: Vec<String>,
@@ -1060,7 +1075,11 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Command::Exec { account, command } => match exec(account.as_deref(), &command) {
+        Command::Exec {
+            account,
+            show,
+            command,
+        } => match exec(account.as_deref(), &command, show) {
             Ok(code) => code,
             Err(message) => {
                 eprintln!("kova: {message}");
@@ -2919,7 +2938,7 @@ fn whoami(quiet: bool) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn exec(account_name: Option<&str>, command: &[String]) -> Result<ExitCode, String> {
+fn exec(account_name: Option<&str>, command: &[String], show: bool) -> Result<ExitCode, String> {
     let (program, args) = command.split_first().expect("clap requires a command");
 
     // Re-entered from our own token fetch through a shim we did not skip:
@@ -2934,6 +2953,9 @@ fn exec(account_name: Option<&str>, command: &[String]) -> Result<ExitCode, Stri
                 command.join(" ")
             ));
         }
+        if show {
+            return Ok(show_cleared());
+        }
         return run_with(program, args, &plan_cleared());
     }
 
@@ -2942,6 +2964,11 @@ fn exec(account_name: Option<&str>, command: &[String]) -> Result<ExitCode, Stri
     // accounts.toml can still reach gh and tea; failing it on either would
     // close the only door out of that state.
     if kova::shim::establishes_credentials(program, args) {
+        // `--show` promises the command is never run. A login command is no
+        // exception, and the note below would read as if it had run.
+        if show {
+            return Ok(show_cleared());
+        }
         eprintln!(
             "kova: {} establishes credentials, so no token was injected",
             std::path::Path::new(program)
@@ -2960,10 +2987,14 @@ fn exec(account_name: Option<&str>, command: &[String]) -> Result<ExitCode, Stri
     let config = Config::load(&config_path()?).map_err(|e| e.to_string())?;
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
 
-    let account = match account_name {
-        Some(name) => config
-            .account(name)
-            .ok_or_else(|| format!("no account named {name:?}; `kova accounts` lists them"))?,
+    let (account, reason) = match account_name {
+        Some(name) => {
+            let account = config
+                .account(name)
+                .ok_or_else(|| format!("no account named {name:?}; `kova accounts` lists them"))?;
+            let reason = kova::cli_i18n::t("named on the command line", "在命令行上指定");
+            (account, reason.to_string())
+        }
         // Unlike the credential path, a low-confidence resolution is allowed
         // here: running `gh` outside any repo, or inside a third-party clone,
         // should use the declared default. Refusing would be hostile rather
@@ -2977,12 +3008,40 @@ fn exec(account_name: Option<&str>, command: &[String]) -> Result<ExitCode, Stri
                     resolved.account.name
                 );
             }
-            resolved.account
+            // The same words `whoami` prints, so the two never disagree.
+            (resolved.account, reason_text(resolved.reason))
         }
     };
 
     let plan = plan_env(&runner(), account).map_err(|e| e.to_string())?;
+    // Printed only once the plan is in hand: a failure above leaves stdout
+    // empty rather than showing half a plan (R8). The command is not run and
+    // does not have to exist.
+    if show {
+        for line in kova::exec::describe(account, &reason, &plan) {
+            println!("{line}");
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     run_with(program, args, &plan)
+}
+
+/// `--show` for a command kova hands no credentials to: nothing is injected
+/// and everything kova manages is cleared, so there is no account to name.
+fn show_cleared() -> ExitCode {
+    let plan = plan_cleared();
+    println!(
+        "{}",
+        kova::cli_i18n::t(
+            "nothing is injected: every variable kova manages is cleared",
+            "不注入任何变量：kova 管理的每个变量都会被清除",
+        )
+    );
+    if !plan.remove.is_empty() {
+        let names = plan.remove.iter().cloned().collect::<Vec<_>>().join(", ");
+        println!("{}", kova::cli_i18n::tf("clear {}", "清除 {}", &[&names]));
+    }
+    ExitCode::SUCCESS
 }
 
 fn publish(

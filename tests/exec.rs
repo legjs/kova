@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use kova::config::Config;
-use kova::exec::{plan_cleared, plan_env};
+use kova::exec::{plan_cleared, plan_env, EnvPlan};
 use kova::sources::{Captured, MapRunner};
 
 const ACCOUNTS: &str = r#"
@@ -139,4 +139,75 @@ fn a_command_that_establishes_credentials_gets_everything_cleared_and_nothing_se
     for var in ["GH_TOKEN", "GITEA_TOKEN", "GITHUB_TOKEN"] {
         assert!(plan.remove.contains(var), "{var} not cleared");
     }
+}
+
+/// The reason a gitlab account gets nothing is the keychain, not a gap: the
+/// line says so in words instead of printing an empty list (R8).
+fn gitlab_account() -> kova::config::Account {
+    Config::parse(
+        r#"
+    [defaults]
+    account = "Local"
+
+    [[accounts]]
+    name = "Local"
+    provider = "gitlab"
+    login = "you"
+    url = "https://gitlab.example.net"
+    email = "you@example.net"
+"#,
+    )
+    .unwrap()
+    .account("Local")
+    .unwrap()
+    .clone()
+}
+
+#[test]
+fn describe_names_each_variable_and_its_fingerprint_and_never_the_value() {
+    let account = Config::parse(ACCOUNTS)
+        .unwrap()
+        .account("Personal")
+        .unwrap()
+        .clone();
+    let plan = EnvPlan {
+        set: [("GH_TOKEN".to_string(), "tok-abc".to_string())].into(),
+        remove: Default::default(),
+    };
+    let lines = kova::exec::describe(&account, "matched a remote URL rule", &plan);
+    let text = lines.join("\n");
+
+    assert!(text.contains("GH_TOKEN"), "{text}");
+    assert!(
+        text.contains(&kova::sources::fingerprint("tok-abc")),
+        "{text}"
+    );
+    assert!(!text.contains("tok-abc"), "the value leaked: {text}");
+    assert!(text.contains("matched a remote URL rule"), "{text}");
+}
+
+#[test]
+fn describe_says_so_when_nothing_is_injected() {
+    // A gitlab account injects nothing: its credential is the keychain's.
+    let account = gitlab_account();
+    let plan = EnvPlan {
+        set: Default::default(),
+        remove: Default::default(),
+    };
+    let text = kova::exec::describe(&account, "matched a directory prefix", &plan).join("\n");
+    assert!(
+        text.contains("nothing") || text.contains("不注入"),
+        "{text}"
+    );
+}
+
+/// The cleared variables are part of the plan, so `--show` has to say them:
+/// a shell's inherited token being scrubbed is the whole point of `exec` (R11).
+#[test]
+fn describe_lists_the_variables_that_will_be_cleared() {
+    let account = gitlab_account();
+    let plan = plan_cleared();
+    let text = kova::exec::describe(&account, "named on the command line", &plan).join("\n");
+    assert!(text.contains("GH_TOKEN"), "{text}");
+    assert!(text.contains("GITEA_TOKEN"), "{text}");
 }

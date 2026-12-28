@@ -775,3 +775,193 @@ fn the_shim_install_help_is_still_the_shims_own() {
         "the shim's install help is its own: {stdout}"
     );
 }
+
+// --- exec --show -------------------------------------------------------------
+
+#[test]
+fn exec_show_prints_the_plan_and_runs_nothing() {
+    // `sh -c 'exit 9'` would fail if it ran; exit 0 proves it did not.
+    let dir = tempfile::tempdir().unwrap();
+    let fakes = exec_fixture(dir.path());
+    let accounts = dir.path().join("accounts.toml");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["exec", "--show", "--", "sh", "-c", "exit 9"])
+        .current_dir(dir.path())
+        .env("KOVA_CONFIG", &accounts)
+        .env("KOVA_LANG", "en")
+        .env("PATH", fakes.path())
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("GH_TOKEN"), "{stdout}");
+    // R10: the plan names each variable with its fingerprint, never the value.
+    assert!(
+        stdout.contains(&kova::sources::fingerprint("personal-token")),
+        "the fingerprint should be shown: {stdout}"
+    );
+    assert!(
+        !stdout.contains("personal-token"),
+        "the token value leaked: {stdout}"
+    );
+}
+
+/// Every line on stdout goes through the CLI's language table, so `--show`
+/// speaks Chinese like the rest of kova's output.
+#[test]
+fn exec_show_is_bilingual() {
+    let dir = tempfile::tempdir().unwrap();
+    let fakes = exec_fixture(dir.path());
+    let accounts = dir.path().join("accounts.toml");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["exec", "--show", "--account", "SelfHosted", "--", "true"])
+        .current_dir(dir.path())
+        .env("KOVA_CONFIG", &accounts)
+        .env("KOVA_LANG", "zh-CN")
+        .env("PATH", fakes.path())
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("账号 SelfHosted"), "{stdout}");
+    assert!(stdout.contains("在命令行上指定"), "{stdout}");
+    assert!(stdout.contains("注入 GITEA_TOKEN"), "{stdout}");
+    assert!(stdout.contains("清除 "), "{stdout}");
+}
+
+#[test]
+fn exec_show_names_the_account_it_was_told_to_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let fakes = exec_fixture(dir.path());
+    let accounts = dir.path().join("accounts.toml");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args([
+            "exec",
+            "--show",
+            "--account",
+            "SelfHosted",
+            "--",
+            "sh",
+            "-c",
+            "exit 9",
+        ])
+        .current_dir(dir.path())
+        .env("KOVA_CONFIG", &accounts)
+        .env("KOVA_LANG", "en")
+        .env("PATH", fakes.path())
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("SelfHosted"), "{stdout}");
+    assert!(
+        stdout.contains("command line"),
+        "the reason should say the account was named: {stdout}"
+    );
+    assert!(stdout.contains("GITEA_TOKEN"), "{stdout}");
+    assert!(
+        !stdout.contains("gitea-token"),
+        "the token value leaked: {stdout}"
+    );
+}
+
+#[test]
+fn exec_show_with_no_home_fails_without_printing_a_half_plan() {
+    // Review Focus 1: a failure must not leave "inject …" lines on stdout.
+    let dir = tempfile::tempdir().unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["exec", "--show", "--", "true"])
+        .current_dir(dir.path())
+        .env_remove("HOME")
+        .env_remove("USERPROFILE")
+        .env_remove("KOVA_CONFIG")
+        .env("KOVA_LANG", "en")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        output.stdout.is_empty(),
+        "stdout must stay empty: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+/// A login command is the one path `exec` runs without a plan. `--show` still
+/// only prints: the promise is that the command never runs.
+#[test]
+fn exec_show_never_runs_a_login_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let fakes = exec_fixture(dir.path());
+    let accounts = dir.path().join("accounts.toml");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["exec", "--show", "--", "gh", "auth", "login"])
+        .current_dir(dir.path())
+        .env("KOVA_CONFIG", &accounts)
+        .env("KOVA_LANG", "en")
+        .env("PATH", fakes.path())
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("nothing is injected"), "{stdout}");
+    assert!(
+        !stdout.contains("args: auth login"),
+        "the command ran: {stdout}"
+    );
+}
+
+/// A token the CLI cannot supply is a failure before the plan exists, so the
+/// plan is not printed in part (R8).
+#[test]
+fn exec_show_without_a_token_prints_nothing_at_all() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("accounts.toml"), EXEC_ACCOUNTS).unwrap();
+    // No login is registered with gh, so the token cannot be read.
+    let fakes = FakeTools::new();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["exec", "--show", "--", "true"])
+        .current_dir(dir.path())
+        .env("KOVA_CONFIG", dir.path().join("accounts.toml"))
+        .env("KOVA_LANG", "en")
+        .env("PATH", fakes.path())
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        output.stdout.is_empty(),
+        "stdout must stay empty: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}

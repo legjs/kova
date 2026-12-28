@@ -62,6 +62,51 @@ pub fn plan_env(runner: &dyn Runner, account: &Account) -> Result<EnvPlan, Token
     })
 }
 
+/// What `kova exec --show` prints, one fact per line.
+///
+/// Each injected variable is named together with its fingerprint -- the only
+/// form a secret takes in output (R10). The value is not printed, not even
+/// behind a debug switch: a plan is for deciding whether to run the command,
+/// not for reading the credential out of kova. A plan that injects nothing
+/// says so in words rather than printing an empty list (R8).
+///
+/// Pure formatting of a plan already in hand: no IO, no clock (R15).
+pub fn describe(account: &Account, reason: &str, plan: &EnvPlan) -> Vec<String> {
+    use crate::cli_i18n::{t, tf};
+
+    let mut lines = vec![tf(
+        "account {} -- {}",
+        "账号 {} —— {}",
+        &[&account.name, &reason],
+    )];
+
+    if plan.set.is_empty() {
+        lines.push(
+            t(
+                "nothing is injected by this account: its credential is not an \
+                 environment variable",
+                "这个账号不注入任何变量：它的凭据不在环境变量里",
+            )
+            .to_string(),
+        );
+    } else {
+        for (name, value) in &plan.set {
+            lines.push(tf(
+                "inject {} = fingerprint {}",
+                "注入 {} = 指纹 {}",
+                &[name, &sources::fingerprint(value)],
+            ));
+        }
+    }
+
+    if !plan.remove.is_empty() {
+        let names = plan.remove.iter().cloned().collect::<Vec<_>>().join(", ");
+        lines.push(tf("clear {}", "清除 {}", &[&names]));
+    }
+
+    lines
+}
+
 fn cleared() -> BTreeSet<String> {
     always_cleared().into_iter().map(String::from).collect()
 }
