@@ -211,6 +211,11 @@ const ARG_HELP: &[(&str, &str, &str)] = &[
         "直接应用修改，而不是只报告",
     ),
     (
+        "check",
+        "Report servers still launching unwrapped; exits 1 if any. Never writes",
+        "报告仍在未经包装启动的服务器；有任何一项时退出 1。只读，不写入",
+    ),
+    (
         "shim_dir",
         "Where to write the `gh`/`tea` wrappers",
         "`gh`/`tea` 包装脚本的写入位置",
@@ -282,8 +287,8 @@ const ARG_HELP: &[(&str, &str, &str)] = &[
     ),
     (
         "paths",
-        "`.mcp.json` files to process",
-        "要处理的 `.mcp.json` 文件",
+        "MCP config files to process. Defaults to `~/.claude.json` and `./.mcp.json`, whichever exist",
+        "要处理的 MCP 配置文件。默认处理 `~/.claude.json` 与 `./.mcp.json` 中存在的文件",
     ),
     (
         "names",
@@ -340,6 +345,7 @@ fn localize_arg_help(mut sub: clap::Command) -> clap::Command {
         "purge",
         "all",
         "show",
+        "check",
     ];
     for (id, en, zh) in ARG_HELP {
         if sub.get_arguments().any(|arg| arg.get_id() == id) {
@@ -593,17 +599,23 @@ fn localized_cli() -> clap::Command {
                 if subsub.get_name() == "sync" {
                     subsub = subsub
                         .about(kova::cli_i18n::t(
-                            "Rewrite `.mcp.json` so provider servers launch through `exec`",
-                            "改写 `.mcp.json`，让 provider 的服务器经过 `exec` 启动",
+                            "Rewrite MCP configs so provider servers launch through `exec`",
+                            "改写 MCP 配置，让 provider 的服务器经过 `exec` 启动",
                         ))
                         .long_about(kova::cli_i18n::t(
-                            "Rewrite `.mcp.json` so provider servers launch through `exec`.\n\
-                             Prints what it would change and stops, unless `--write` is given: these\n\
-                             files are usually committed, so an accidental rewrite is a diff someone\n\
-                             has to review.",
-                            "改写 `.mcp.json`，让 provider 的服务器经过 `exec` 启动。\n\
+                            "Rewrite MCP configs so provider servers launch through `exec`.\n\
+                             With no path argument, `~/.claude.json` and `./.mcp.json` are processed\n\
+                             when they exist. Prints what it would change and stops, unless\n\
+                             `--write` is given: these files are usually committed, so an accidental\n\
+                             rewrite is a diff someone has to review. With `--check`, reports which\n\
+                             servers still launch unwrapped and exits 1 if there are any; it never\n\
+                             writes.",
+                            "改写 MCP 配置，让 provider 的服务器经过 `exec` 启动。\n\
+                             不给路径参数时，处理存在的 `~/.claude.json` 与 `./.mcp.json`。\n\
                              默认只打印将要改什么然后停止，给了 `--write` 才执行：这些\n\
-                             文件通常会被提交，误改就是需要人审的 diff。",
+                             文件通常会被提交，误改就是需要人审的 diff。\n\
+                             给了 `--check` 时，报告哪些服务器仍在未经包装启动，有任何一项\n\
+                             就退出 1；它从不写入。",
                         ));
                 }
                 if subsub.get_name() == "help" {
@@ -938,12 +950,16 @@ enum McpAction {
     /// files are usually committed, so an accidental rewrite is a diff someone
     /// has to review.
     Sync {
-        /// `.mcp.json` files to process.
-        #[arg(required = true)]
+        /// MCP config files to process. Defaults to `~/.claude.json` and
+        /// `./.mcp.json`, whichever exist.
         paths: Vec<PathBuf>,
         /// Apply the changes instead of only reporting them.
         #[arg(long)]
         write: bool,
+        /// Report servers still launching unwrapped; exits 1 if any. Never
+        /// writes.
+        #[arg(long)]
+        check: bool,
     },
 }
 
@@ -2237,7 +2253,29 @@ fn sync_config(dir: Option<PathBuf>, write: bool) -> Result<ExitCode, String> {
 }
 
 fn mcp(action: McpAction) -> Result<ExitCode, String> {
-    let McpAction::Sync { paths, write } = action;
+    let McpAction::Sync {
+        paths,
+        write,
+        check,
+    } = action;
+
+    if check && write {
+        return Err(kova::cli_i18n::t(
+            "`--check` and `--write` cannot be used together: --check never writes",
+            "`--check` 与 `--write` 不能同时使用：--check 不会写入",
+        )
+        .to_string());
+    }
+
+    let paths = if paths.is_empty() {
+        default_mcp_paths()?
+    } else {
+        paths
+    };
+
+    if check {
+        return mcp_check(&paths);
+    }
 
     let kova = current_exe_path()?;
 
@@ -2261,6 +2299,79 @@ fn mcp(action: McpAction) -> Result<ExitCode, String> {
     }
 
     Ok(ExitCode::SUCCESS)
+}
+
+/// The files `mcp sync` processes when no path is given: the ones Claude Code
+/// and a project keep. A file that is not there is skipped; when neither is
+/// there, saying so is the point -- a quiet no-op would look like success (R8).
+fn default_mcp_paths() -> Result<Vec<PathBuf>, String> {
+    let mut paths = Vec::new();
+    let home = home_dir();
+    let claude = home.as_ref().ok().map(|home| home.join(".claude.json"));
+    if let Some(claude) = &claude {
+        if claude.exists() {
+            paths.push(claude.clone());
+        }
+    }
+    let project = PathBuf::from(".mcp.json");
+    if project.exists() {
+        paths.push(project);
+    }
+    if paths.is_empty() {
+        let claude = claude
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "~/.claude.json".to_string());
+        return Err(kova::cli_i18n::tf(
+            "no MCP config to process: looked for {} and ./.mcp.json",
+            "没有可处理的 MCP 配置：查找过 {} 与 ./.mcp.json",
+            &[&claude],
+        ));
+    }
+    Ok(paths)
+}
+
+/// `mcp sync --check`: read-only, one line per server still launching without
+/// `exec`, and exit 1 when there is at least one.
+fn mcp_check(paths: &[PathBuf]) -> Result<ExitCode, String> {
+    let mut any_unwrapped = false;
+    for path in paths {
+        let json = std::fs::read_to_string(path).map_err(|error| {
+            kova::cli_i18n::tf(
+                "cannot read {}: {}",
+                "无法读取 {}：{}",
+                &[&path.display(), &error],
+            )
+        })?;
+        let servers = kova::mcp::unwrapped_servers(&json)
+            .map_err(|error| kova::cli_i18n::tf("{}: {}", "{}：{}", &[&path.display(), &error]))?;
+        if servers.is_empty() {
+            println!(
+                "{}",
+                kova::cli_i18n::tf(
+                    "{}: nothing unwrapped",
+                    "{}：没有尚未包装的服务器",
+                    &[&path.display()],
+                )
+            );
+        } else {
+            any_unwrapped = true;
+            for server in servers {
+                println!(
+                    "{}",
+                    kova::cli_i18n::tf(
+                        "not wrapped: {} {}",
+                        "尚未包装：{} {}",
+                        &[&path.display(), &server],
+                    )
+                );
+            }
+        }
+    }
+    Ok(if any_unwrapped {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 fn shim(action: ShimAction) -> Result<(), String> {

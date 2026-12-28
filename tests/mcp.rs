@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::process::Command;
 
 use kova::mcp;
 
@@ -479,4 +480,225 @@ fn wrapping_and_unwrapping_is_a_round_trip() {
     let before: serde_json::Value = serde_json::from_str(REAL_SHAPE).unwrap();
     let after: serde_json::Value = serde_json::from_str(&done.json).unwrap();
     assert_eq!(after["mcpServers"], before["mcpServers"]);
+}
+
+// --- `mcp sync` at the CLI: default files and --check ----------------------
+
+#[test]
+fn check_reports_an_unwrapped_server_and_exits_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("claude.json");
+    std::fs::write(
+        &config,
+        r#"{"numStartups":3,"mcpServers":{"gh":{"command":"npx","args":["github-mcp"]}}}"#,
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["mcp", "sync", "--check", config.to_str().unwrap()])
+        .env("KOVA_CONFIG", dir.path().join("accounts.toml"))
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("gh"));
+    assert!(
+        !std::fs::read_to_string(&config).unwrap().contains("kova"),
+        "--check must not write"
+    );
+}
+
+#[test]
+fn wrapping_keeps_top_level_keys_that_are_not_mcp_servers() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("claude.json");
+    std::fs::write(
+        &config,
+        r#"{"numStartups":3,"tipsHistory":["a"],"mcpServers":{"gh":{"command":"npx","args":["github-mcp"]}}}"#,
+    )
+    .unwrap();
+
+    let status = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["mcp", "sync", "--write", config.to_str().unwrap()])
+        .env("KOVA_CONFIG", dir.path().join("accounts.toml"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let after = std::fs::read_to_string(&config).unwrap();
+    assert!(
+        after.contains("\"numStartups\":3") || after.contains("\"numStartups\": 3"),
+        "{after}"
+    );
+    assert!(after.contains("tipsHistory"), "{after}");
+    assert!(
+        after.contains("kova"),
+        "the server should now be wrapped: {after}"
+    );
+}
+
+#[test]
+fn check_exits_zero_when_everything_is_wrapped_and_files_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join(".mcp.json");
+    let wrapped = r#"{"mcpServers":{"gh":{"command":"/usr/local/bin/kova","args":["exec","--","npx","github-mcp"]}}}"#;
+    std::fs::write(&config, wrapped).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["mcp", "sync", "--check", config.to_str().unwrap()])
+        .env("KOVA_CONFIG", dir.path().join("accounts.toml"))
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), wrapped);
+    assert!(!dir.path().join("backups").exists());
+    assert!(!dir.path().join("installed.toml").exists());
+}
+
+#[test]
+fn check_and_write_together_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join(".mcp.json");
+    std::fs::write(&config, NEEDS_WRAPPING).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args([
+            "mcp",
+            "sync",
+            "--check",
+            "--write",
+            config.to_str().unwrap(),
+        ])
+        .env("KOVA_CONFIG", dir.path().join("accounts.toml"))
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--check"), "{stderr}");
+    assert!(stderr.contains("--write"), "{stderr}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), NEEDS_WRAPPING);
+    assert!(!dir.path().join("backups").exists());
+    assert!(!dir.path().join("installed.toml").exists());
+}
+
+#[test]
+fn no_paths_processes_claude_json_and_project_mcp_json_that_exist() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    let claude = home.join(".claude.json");
+    let mcp_json = project.join(".mcp.json");
+    std::fs::write(
+        &claude,
+        r#"{"numStartups":3,"mcpServers":{"gh":{"command":"npx","args":["github-mcp"]}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &mcp_json,
+        r#"{"mcpServers":{"glab":{"command":"npx","args":["gitlab-mcp"]}}}"#,
+    )
+    .unwrap();
+
+    let status = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["mcp", "sync", "--write"])
+        .current_dir(&project)
+        .env("HOME", &home)
+        .env("KOVA_CONFIG", dir.path().join("accounts.toml"))
+        .status()
+        .unwrap();
+
+    assert!(status.success());
+    let claude_after = std::fs::read_to_string(&claude).unwrap();
+    assert!(claude_after.contains("kova"), "{claude_after}");
+    assert!(claude_after.contains("numStartups"), "{claude_after}");
+    let mcp_after = std::fs::read_to_string(&mcp_json).unwrap();
+    assert!(mcp_after.contains("kova"), "{mcp_after}");
+}
+
+#[test]
+fn no_paths_processes_only_the_default_files_that_exist() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    // Only the project file exists; the missing ~/.claude.json is skipped, not
+    // reported as an error.
+    let mcp_json = project.join(".mcp.json");
+    std::fs::write(
+        &mcp_json,
+        r#"{"mcpServers":{"glab":{"command":"npx","args":["gitlab-mcp"]}}}"#,
+    )
+    .unwrap();
+
+    let status = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["mcp", "sync", "--write"])
+        .current_dir(&project)
+        .env("HOME", &home)
+        .env("KOVA_CONFIG", dir.path().join("accounts.toml"))
+        .status()
+        .unwrap();
+
+    assert!(status.success());
+    assert!(std::fs::read_to_string(&mcp_json).unwrap().contains("kova"));
+}
+
+#[test]
+fn no_paths_without_either_file_errors_and_names_both_locations() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["mcp", "sync"])
+        .current_dir(&project)
+        .env("HOME", &home)
+        .env("KOVA_CONFIG", dir.path().join("accounts.toml"))
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(".claude.json"), "{stderr}");
+    assert!(stderr.contains(".mcp.json"), "{stderr}");
+    assert!(
+        output.stdout.is_empty(),
+        "stdout must stay empty: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
+fn check_is_bilingual() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join(".mcp.json");
+    std::fs::write(&config, NEEDS_WRAPPING).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .args(["mcp", "sync", "--check", config.to_str().unwrap()])
+        .env("KOVA_CONFIG", dir.path().join("accounts.toml"))
+        .env("KOVA_LANG", "zh-CN")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("尚未包装"), "{stdout}");
+    assert!(stdout.contains("gh"), "{stdout}");
 }
