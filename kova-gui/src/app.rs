@@ -11,7 +11,7 @@
 //! account -- the switchable identity this whole tool exists for -- at the
 //! sidebar's foot.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use cpui::{App, Appearance, IconName, Options, Ui, Window};
 
@@ -1081,11 +1081,7 @@ fn render_title_bar(ui: &mut Ui<'_>, app: &mut KovaApp) {
                         // the check is running, and an empty card under that
                         // would read as a finding (R8).
                         if app.doctor.state.is_some() {
-                            doctor_view::render_undo_card(
-                                ui,
-                                &mut app.doctor,
-                                app.path.as_deref().and_then(Path::parent),
-                            );
+                            doctor_view::render_undo_card(ui, &mut app.doctor, app.path.as_deref());
                         }
                         match &app.doctor.state {
                             None => {
@@ -2502,6 +2498,39 @@ mod tests {
         assert!(
             text.contains("确认撤销"),
             "the armed confirm must be on screen: {text}"
+        );
+
+        // The second click writes, and then re-runs the check: the outcome
+        // report stays on the card while the findings below it describe the
+        // machine as it now is (R8) -- never the wiring just removed.
+        click_labelled(&mut ctx, &mut target, &mut app, "确认撤销");
+        for _ in 0..30 {
+            ctx.frame(&mut target, &mut app);
+        }
+        assert!(
+            !std::fs::read_to_string(&gitconfig)
+                .unwrap()
+                .contains("kova"),
+            "the second click must have undone the wiring"
+        );
+        assert!(
+            app.doctor
+                .applied
+                .iter()
+                .any(|item| item.outcome == kova::uninstall::Outcome::Removed),
+            "the outcome report must stay on the card: {:?}",
+            app.doctor.applied
+        );
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains("已撤销"),
+            "the card must report what happened: {text}"
         );
     }
 

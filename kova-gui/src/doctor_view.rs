@@ -73,6 +73,12 @@ pub struct DoctorView {
     /// `init`, `mcp` and `uninstall` all act on. A dry run: `plan` writes
     /// nothing, so the list can be shown before anything is clicked.
     pub preview: Vec<Item>,
+    /// What the last undo did, item by item, with the outcome each had.
+    ///
+    /// Kept when the check is re-run after an apply: an outcome is a fact
+    /// about the past and stays on the card, while the findings and the
+    /// preview describe the machine as it now is (R8).
+    pub applied: Vec<Item>,
     /// Whether the 撤销 button has been clicked once and is waiting for its
     /// second click.
     ///
@@ -102,6 +108,7 @@ impl DoctorView {
             info_open: true,
             error: None,
             preview: Vec::new(),
+            applied: Vec::new(),
             confirm_undo: false,
             journal: JournalState::Unplanned,
             scanned: false,
@@ -152,17 +159,29 @@ impl DoctorView {
     /// `confirm_undo` has been set -- by the first click -- so a stray call
     /// cannot edit the user's dotfiles, and a run that cannot be undone at
     /// all says so through `error` rather than reporting success (R8).
-    pub fn apply_undo(&mut self, dir: &Path) {
+    ///
+    /// After a successful apply the check is re-run and the preview
+    /// re-planned, because the machine changed: findings that still
+    /// described the undone wiring would be a stale claim about it (R8).
+    /// What the undo did is kept -- in [`Self::applied`] -- because an
+    /// outcome is a fact about the past, not a description of the machine.
+    pub fn apply_undo(&mut self, dir: &Path, config_file: Option<&Path>, places: &Places) {
         if !self.confirm_undo {
             return;
         }
-        if let Err(error) = kova::uninstall::apply(&mut self.preview, dir, true) {
-            self.error = Some(crate::i18n::fill(
-                crate::i18n::t("撤销失败：{}"),
-                &[crate::i18n::arg(&error)],
-            ));
-        }
         self.confirm_undo = false;
+        match kova::uninstall::apply(&mut self.preview, dir, true) {
+            Ok(()) => {
+                self.applied = std::mem::take(&mut self.preview);
+                self.run(config_file, places);
+            }
+            Err(error) => {
+                self.error = Some(crate::i18n::fill(
+                    crate::i18n::t("撤销失败：{}"),
+                    &[crate::i18n::arg(&error)],
+                ));
+            }
+        }
     }
 }
 
@@ -202,7 +221,7 @@ pub fn render(ui: &mut Ui<'_>, view: &mut DoctorView, config_file: Option<&Path>
         // The wiring preview, at the top: what an undo would remove, and the
         // two-step button that removes it. It is a card of its own rather than
         // part of the check, because it is the one thing this panel does.
-        render_undo_card(ui, view, config_file.and_then(Path::parent));
+        render_undo_card(ui, view, config_file);
 
         let state = view.state.as_ref().expect("checked above");
 
@@ -269,8 +288,10 @@ pub fn render(ui: &mut Ui<'_>, view: &mut DoctorView, config_file: Option<&Path>
 /// A dry run first -- the list is shown before anything is clicked -- and a
 /// two-step confirm, because these are files kova does not own. After a write
 /// every outcome is shown as it happened, so an item that needs a person is
-/// never counted as undone (R8).
-pub(crate) fn render_undo_card(ui: &mut Ui<'_>, view: &mut DoctorView, dir: Option<&Path>) {
+/// never counted as undone (R8); and the check is re-run, so the findings the
+/// card sits above describe the machine as it now is, not the wiring the undo
+/// removed.
+pub(crate) fn render_undo_card(ui: &mut Ui<'_>, view: &mut DoctorView, config_file: Option<&Path>) {
     let theme = ui.theme();
     let pending = view
         .preview
@@ -352,7 +373,7 @@ pub(crate) fn render_undo_card(ui: &mut Ui<'_>, view: &mut DoctorView, dir: Opti
                     }
                 }
 
-                for item in &view.preview {
+                for item in view.preview.iter().chain(view.applied.iter()) {
                     ui.row().w_fill().gap(8).items_center().children(|ui| {
                         ui.text(item.what.clone());
                         ui.spacer();
@@ -360,13 +381,17 @@ pub(crate) fn render_undo_card(ui: &mut Ui<'_>, view: &mut DoctorView, dir: Opti
                     });
                 }
 
+                // The summary counts what the last undo did -- `applied`, not
+                // `preview`: after a write the preview is re-planned against
+                // the machine as it now is, and counting it instead would
+                // report the outcomes as if they were still pending (R8).
                 let removed = view
-                    .preview
+                    .applied
                     .iter()
                     .filter(|item| item.outcome == Outcome::Removed)
                     .count();
                 let manual = view
-                    .preview
+                    .applied
                     .iter()
                     .filter(|item| matches!(item.outcome, Outcome::NeedsManual(_)))
                     .count();
@@ -397,8 +422,14 @@ pub(crate) fn render_undo_card(ui: &mut Ui<'_>, view: &mut DoctorView, dir: Opti
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                     if view.confirm_undo {
                         if ui.button(crate::i18n::t("确认撤销")).danger().small().clicked() {
-                            if let Some(dir) = dir {
-                                view.apply_undo(dir);
+                            if let Some(config_file) = config_file {
+                                let dir =
+                                    config_file.parent().unwrap_or_else(|| Path::new("."));
+                                view.apply_undo(
+                                    dir,
+                                    Some(config_file),
+                                    &kova::uninstall::Places::from_env(),
+                                );
                             }
                         }
                         if ui.button(crate::i18n::t("取消")).small().clicked() {
@@ -867,7 +898,7 @@ mod tests {
         view.confirm_undo = true; // 第一次点击只做这件事
         assert_eq!(std::fs::read_to_string(&fixture.gitconfig).unwrap(), before);
 
-        view.apply_undo(dir); // 第二次点击
+        view.apply_undo(dir, Some(&fixture.config_file), &places(&fixture)); // 第二次点击
         assert!(!std::fs::read_to_string(&fixture.gitconfig)
             .unwrap()
             .contains("kova"));
@@ -881,7 +912,11 @@ mod tests {
         view.run(Some(&fixture.config_file), &places(&fixture));
         let before = std::fs::read_to_string(&fixture.gitconfig).unwrap();
 
-        view.apply_undo(fixture.config_file.parent().unwrap());
+        view.apply_undo(
+            fixture.config_file.parent().unwrap(),
+            Some(&fixture.config_file),
+            &places(&fixture),
+        );
 
         assert_eq!(std::fs::read_to_string(&fixture.gitconfig).unwrap(), before);
     }
@@ -951,7 +986,7 @@ mod tests {
         );
 
         view.confirm_undo = true;
-        view.apply_undo(dir);
+        view.apply_undo(dir, Some(&fixture.config_file), &places(&fixture));
         let text = draw(&mut view, Some(&fixture.config_file));
         assert!(text.contains("需要手动处理"), "{text}");
         assert!(hook.exists(), "a repository's hook is guard's to remove");
@@ -969,13 +1004,72 @@ mod tests {
         view.run(Some(&fixture.config_file), &places(&fixture));
 
         view.confirm_undo = true;
-        view.apply_undo(fixture.config_file.parent().unwrap());
+        view.apply_undo(
+            fixture.config_file.parent().unwrap(),
+            Some(&fixture.config_file),
+            &places(&fixture),
+        );
         let text = draw(&mut view, Some(&fixture.config_file));
 
         assert!(text.contains("已撤销"), "{text}");
         assert!(
             !text.contains("确认撤销"),
             "nothing is left pending, so there is nothing left to confirm: {text}"
+        );
+    }
+
+    /// Fix wave (whole-branch review, Important 1): after the second click
+    /// the check is re-run, so the findings describe the machine as it now
+    /// is. A finding that still named the undone wiring would be a stale
+    /// claim sitting next to the card that just removed it (R8).
+    #[test]
+    fn after_the_undo_the_findings_no_longer_describe_the_undone_wiring() {
+        let fixture = fixture();
+        let dir = fixture.config_file.parent().unwrap();
+        // A recorded shim, installed: the scope check reports its directory
+        // as wiring that is not on PATH -- the finding that describes the
+        // wiring the undo removes.
+        let shims = dir.join("shims");
+        std::fs::create_dir(&shims).expect("shim dir");
+        std::fs::write(shims.join("gh"), "#!/bin/sh\n").expect("write the shim");
+        std::fs::write(
+            dir.join("installed.toml"),
+            format!(
+                "[[entry]]\nkind = \"shim\"\npath = \"{}\"\n",
+                shims.join("gh").display()
+            ),
+        )
+        .expect("write the journal");
+
+        let mut view = DoctorView::new();
+        view.run(Some(&fixture.config_file), &places(&fixture));
+        let before = view.state.as_ref().expect("a run").findings.clone();
+        assert!(
+            before.iter().any(|finding| finding.check == "scope"
+                && finding.level == Level::Problem
+                && finding.message.contains(&shims.display().to_string())),
+            "before the undo the scope check must describe the wiring: {before:?}"
+        );
+
+        view.confirm_undo = true;
+        view.apply_undo(dir, Some(&fixture.config_file), &places(&fixture));
+
+        assert!(!shims.join("gh").exists(), "the shim must be gone");
+        let after = view.state.as_ref().expect("a re-run").findings.clone();
+        assert!(
+            !after
+                .iter()
+                .any(|finding| finding.message.contains(&shims.display().to_string())),
+            "the findings must not still describe the removed wiring: {after:?}"
+        );
+        // The outcome report stays: what the undo did is a fact about the
+        // past, kept on the card beside the fresh findings.
+        assert!(
+            view.applied
+                .iter()
+                .any(|item| item.outcome == Outcome::Removed),
+            "the undo report must stay visible: {:?}",
+            view.applied
         );
     }
 
