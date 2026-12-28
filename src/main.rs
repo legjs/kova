@@ -1800,7 +1800,11 @@ fn doctor_report() -> Result<ExitCode, String> {
     let journal = kova::installed::Journal::load(&store.dir);
     let mut shims = journal.shim_dirs();
     if shims.is_empty() {
-        shims.push(default_shim_dir().unwrap_or_default());
+        // A home that cannot be resolved is not a shim directory: an empty
+        // path would be reported as one (R8).
+        if let Ok(dir) = default_shim_dir() {
+            shims.push(dir);
+        }
     }
     let scope = kova::doctor::Scope { shims };
     let findings = kova::doctor::run(&config, &runner(), &ambient, &wiring, &store, &scope);

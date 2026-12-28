@@ -577,6 +577,34 @@ fn doctor_reports_a_world_readable_config_file() {
 }
 
 #[test]
+fn doctor_with_no_home_names_no_empty_shim_directory() {
+    // Fix wave (whole-branch review, minor 3): with `KOVA_CONFIG` set but no
+    // home, the default shim directory cannot be resolved -- and an empty
+    // path printed as a directory would be a claim about nowhere (R8).
+    let dir = tempfile::tempdir().unwrap();
+    let fakes = fixture(dir.path());
+
+    let output = Command::new(env!("CARGO_BIN_EXE_kova"))
+        .arg("doctor")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("KOVA_CONFIG", dir.path().join("accounts.toml"))
+        .env("PATH", fakes.path())
+        // The assertion is on the English output.
+        .env("KOVA_LANG", "en")
+        .env_remove("HOME")
+        .env_remove("USERPROFILE")
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("no shims are installed in ;"),
+        "an unresolved home must not be printed as an empty shim directory: {stdout}"
+    );
+}
+
+#[test]
 fn kova_lang_switches_the_help_to_chinese() {
     let output = Command::new(env!("CARGO_BIN_EXE_kova"))
         .arg("--help")

@@ -1228,7 +1228,11 @@ fn run_doctor_in(repo_dir: Option<&Path>, config_file: &Path) -> DoctorState {
     let journal = kova::installed::Journal::load(&store.dir);
     let mut shims = journal.shim_dirs();
     if shims.is_empty() {
-        shims.push(shim_dir().unwrap_or_default());
+        // A home that cannot be resolved is not a shim directory: an empty
+        // path would be reported as one (R8).
+        if let Some(dir) = shim_dir() {
+            shims.push(dir);
+        }
     }
     let scope = Scope { shims };
     run_doctor_with(&config, &runner(), &ambient, &wiring, &store, &scope)
