@@ -93,6 +93,12 @@ So: edit the config (see [the schema](#the-config) below), log the CLIs in
 (see [Logging the CLIs in](#logging-the-clis-in) below), and run it a third
 time. Now it finishes, and ends by running `doctor`.
 
+Until you open a new shell, that third run still exits 1: the shell running
+it has not read the `PATH` line `init` just wrote, so `doctor`'s scope check
+reports it — with the remedy (open a new shell) printed right there. That
+nonzero exit is expected on a fresh machine, not a failure of the setup; a
+chained `kova init --write && …` script should not read it as one.
+
 ### Step 1 from what is already on disk
 
 `kova init --discover <roots>` walks the given directories, reads every
