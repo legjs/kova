@@ -942,10 +942,17 @@ pub fn list_gitlab_group(
     account: &kova::config::Account,
     runner: &dyn Runner,
 ) -> Result<RepoGroup, String> {
+    // A listing walks every page of the server's answer, and a busy
+    // self-hosted GitLab can take longer than a single interactive request;
+    // the CLI's own listing allows 30s per request, and the transport's
+    // default 12s cut a slow page off with a connection error that says
+    // nothing about the server (R8).
     let mut session = crate::remote_auth::GitlabSession::open(
         account,
         runner,
-        std::sync::Arc::new(crate::remote_http::ReqwestTransport::new()),
+        std::sync::Arc::new(crate::remote_http::ReqwestTransport {
+            timeout: std::time::Duration::from_secs(30),
+        }),
     )
     .map_err(|error| error.message)?;
     let mut repos = Vec::new();
