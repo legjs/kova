@@ -876,7 +876,7 @@ fn render_repositories(
 /// context menu: one list of what "open" can mean, so the two menus cannot
 /// drift apart (R8). Every item is about the folder that is here; the
 /// browser item is about the server's page for it.
-fn open_with_menu(ui: &mut Ui<'_>, repo: &model::RepoRow) {
+pub(crate) fn open_with_menu(ui: &mut Ui<'_>, repo: &model::RepoRow) {
     if ui
         .menu_item(crate::i18n::t("在终端打开"))
         .icon(IconName::Terminal)

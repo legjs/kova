@@ -1455,6 +1455,17 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut KovaApp) {
                                 format!("{}（{}）", repo.full_name, repo.description),
                                 row.1.rect(),
                             );
+                            // The row's context menu, the same items as a
+                            // card's: a right-click asks about the folder
+                            // that is here, and the sidebar's list is where
+                            // the user is looking when it asks. Cloned rows
+                            // only -- an uncloned row has no folder to open
+                            // or reveal, and items that do nothing are
+                            // worse than no menu (R8).
+                            if repo.local_path.is_some() {
+                                ui.context_menu(&row.1)
+                                    .children(|ui| repos_view::open_with_menu(ui, repo));
+                            }
                             if row.1.clicked() {
                                 if let Some(path) = repo.local_path.clone() {
                                     app.files.open(&path);
@@ -3588,5 +3599,92 @@ mod picker_tree_app_probe {
             text.contains("文件树文件 · README.md"),
             "the tree row must be named in the picker: {text}"
         );
+    }
+}
+
+#[cfg(test)]
+mod sidebar_context_menu_tests {
+    use super::*;
+    use crate::model::{RepoGroup, RepoRow};
+    use cpui::{Context, Offscreen};
+
+    fn row(local: Option<std::path::PathBuf>) -> RepoRow {
+        RepoRow {
+            full_name: "acme/app".to_string(),
+            private: false,
+            clone_url: "https://example.com/acme/app.git".to_string(),
+            ssh_url: String::new(),
+            html_url: "https://example.com/acme/app".to_string(),
+            updated_at: String::new(),
+            description: String::new(),
+            fork: false,
+            archived: false,
+            local_path: local,
+        }
+    }
+
+    fn app_with(local: Option<std::path::PathBuf>) -> KovaApp {
+        let mut app = KovaApp::with_accounts_path(None);
+        app.repos.state.groups = vec![RepoGroup {
+            account: "Acct".to_string(),
+            provider: "github".to_string(),
+            repos: vec![row(local)],
+        }];
+        app.repos.state.listed = true;
+        app
+    }
+
+    fn text_of(ctx: &Context) -> String {
+        ctx.accessibility()
+            .nodes
+            .iter()
+            .map(|(_, node)| node)
+            .filter_map(|node| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join("")
+    }
+
+    /// A secondary press on the sidebar row, then the frame that follows.
+    fn right_click_row(ctx: &mut Context, target: &mut Offscreen, app: &mut KovaApp) {
+        let node = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.value() == Some("acme/app"))
+            .map(|(_, node)| node.clone())
+            .expect("the acme/app row is on screen");
+        let bounds = node.bounds().expect("the row has bounds");
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        ctx.input.secondary = true;
+        ctx.frame(target, app);
+        ctx.input.secondary = false;
+        ctx.frame(target, app);
+    }
+
+    /// A cloned sidebar row right-click offers the open-with actions; an
+    /// uncloned one offers nothing rather than items that do nothing (R8).
+    #[test]
+    fn the_sidebar_row_context_menu_follows_the_folder() {
+        for (local, expect_menu) in [
+            (Some(std::path::PathBuf::from("/tmp/acme-app")), true),
+            (None, false),
+        ] {
+            let mut app = app_with(local);
+            let mut ctx = Context::new(crate::theme::kova());
+            let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+            ctx.frame(&mut target, &mut app);
+            right_click_row(&mut ctx, &mut target, &mut app);
+
+            let text = text_of(&ctx);
+            assert_eq!(
+                text.contains("在访达中显示"),
+                expect_menu,
+                "the menu must follow the folder: {text}"
+            );
+        }
     }
 }
