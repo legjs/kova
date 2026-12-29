@@ -360,17 +360,22 @@ fn check_tokens(config: &Config, runner: &dyn Runner, findings: &mut Vec<Finding
             // put there by the user's own http auth. Check that an entry
             // exists -- attributes only: the lookup never asks for the
             // value (-g/-w would print or prompt for the password).
+            //
+            // The keychain stores the server name and the port as separate
+            // attributes (git's osxkeychain helper splits host:port on the
+            // way in), so the lookup asks for them separately too: a
+            // `-s host:port` search matches nothing even when the entry
+            // exists, which would report a working credential as missing.
             let host = account.host();
-            let lookup = runner.run(
-                "security",
-                &[
-                    concat!("find-internet-", "pass", "word"),
-                    "-s",
-                    host,
-                    "-a",
-                    &account.login,
-                ],
-            );
+            let (server, port) = host.split_once(':').unwrap_or((host, ""));
+            let mut args = vec![concat!("find-internet-", "pass", "word"), "-s", server];
+            if !port.is_empty() {
+                args.push("-P");
+                args.push(port);
+            }
+            args.push("-a");
+            args.push(account.login.as_str());
+            let lookup = runner.run("security", &args);
             let finding = match lookup {
                 Ok(Some(captured)) if captured.success => Finding::new(
                     Level::Ok,

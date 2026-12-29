@@ -199,3 +199,55 @@ fn gitlab_injects_nothing_and_reads_no_cli_token() {
         .expect("a gitlab account's env plan needs no token");
     assert!(plan.set.is_empty(), "nothing is injected for gitlab");
 }
+
+#[test]
+fn doctor_finds_a_keychain_entry_for_a_host_with_a_port() {
+    // The keychain stores the server name and the port as separate
+    // attributes, so the lookup must ask for them separately: a
+    // `-s host:port` search matches nothing even when the entry exists.
+    let mut config = Config::parse(ACCOUNTS).expect("parses");
+    for account in &mut config.accounts {
+        if account.provider == Provider::Gitlab {
+            account.url = Some("http://192.168.13.28:1711".to_string());
+        }
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = store_at(dir.path());
+
+    let ported_key = MapRunner::key(
+        "security",
+        &[
+            concat!("find-internet-", "pass", "word"),
+            "-s",
+            "192.168.13.28",
+            "-P",
+            "1711",
+            "-a",
+            "acme-user",
+        ],
+    );
+    let found = MapRunner::new(HashMap::from([(
+        ported_key,
+        ok("keychain: \"/Users/x/Library/Keychains/login.keychain-db\"\n"),
+    )]));
+
+    let findings = doctor::run(
+        &config,
+        &found,
+        &BTreeMap::new(),
+        &doctor::GitWiring::default(),
+        &store,
+        &doctor::Scope {
+            shims: vec![std::path::PathBuf::from("/nonexistent/kova-shims")],
+        },
+    );
+
+    let token_findings: Vec<_> = findings.iter().filter(|f| f.check == "tokens").collect();
+    assert!(
+        token_findings
+            .iter()
+            .any(|f| f.level == doctor::Level::Ok && f.message.contains("192.168.13.28:1711")),
+        "the ported entry must be ok: {:?}",
+        token_findings
+    );
+}
