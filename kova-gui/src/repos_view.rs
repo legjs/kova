@@ -872,6 +872,88 @@ fn render_repositories(
 /// and a card with two full-width lines of path would leave the right half
 /// of the panel empty.
 ///
+/// The 打开方式 items, shared by the button's dropdown and the card's
+/// context menu: one list of what "open" can mean, so the two menus cannot
+/// drift apart (R8). Every item is about the folder that is here; the
+/// browser item is about the server's page for it.
+fn open_with_menu(ui: &mut Ui<'_>, repo: &model::RepoRow) {
+    if ui
+        .menu_item(crate::i18n::t("在终端打开"))
+        .icon(IconName::Terminal)
+        .clicked()
+    {
+        if let Some(path) = &repo.local_path {
+            std::process::Command::new("open")
+                .arg("-b")
+                .arg("com.apple.Terminal")
+                .arg(path)
+                .spawn()
+                .ok();
+        }
+    }
+    if ui
+        .menu_item(crate::i18n::t("在访达中显示"))
+        .icon(IconName::FolderOpen)
+        .clicked()
+    {
+        if let Some(path) = &repo.local_path {
+            std::process::Command::new("open")
+                .arg("-R")
+                .arg(path)
+                .spawn()
+                .ok();
+        }
+    }
+    if ui
+        .menu_item(crate::i18n::t("用 VS Code 打开"))
+        .icon(IconName::Code)
+        .clicked()
+    {
+        if let Some(path) = &repo.local_path {
+            std::process::Command::new("open")
+                .arg("-b")
+                .arg("com.microsoft.VSCode")
+                .arg(path)
+                .spawn()
+                .ok();
+        }
+    }
+    if ui
+        .menu_item(crate::i18n::t("用 Cursor 打开"))
+        .icon(IconName::Code)
+        .clicked()
+    {
+        if let Some(path) = &repo.local_path {
+            std::process::Command::new("open")
+                .arg("-b")
+                .arg("com.todesktop.230313mzl4w4u92")
+                .arg(path)
+                .spawn()
+                .ok();
+        }
+    }
+    if ui
+        .menu_item(crate::i18n::t("用默认编辑器打开"))
+        .icon(IconName::FileText)
+        .clicked()
+    {
+        if let Some(path) = &repo.local_path {
+            std::process::Command::new("open").arg(path).spawn().ok();
+        }
+    }
+    ui.menu_separator();
+    if ui
+        .menu_item(crate::i18n::t("在浏览器打开仓库页"))
+        .icon(IconName::Globe)
+        .clicked()
+    {
+        std::process::Command::new("open")
+            .arg(&repo.html_url)
+            .spawn()
+            .ok();
+    }
+}
+
 /// Returns the repository the card asked to open.
 #[allow(clippy::too_many_arguments)]
 fn render_repo(
@@ -996,83 +1078,8 @@ fn render_repo(
                     .outline()
                     .small()
                     .response();
-                ui.dropdown_menu(&open_with).children(|ui| {
-                    if ui
-                        .menu_item(crate::i18n::t("在终端打开"))
-                        .icon(IconName::Terminal)
-                        .clicked()
-                    {
-                        if let Some(path) = &repo.local_path {
-                            std::process::Command::new("open")
-                                .arg("-b")
-                                .arg("com.apple.Terminal")
-                                .arg(path)
-                                .spawn()
-                                .ok();
-                        }
-                    }
-                    if ui
-                        .menu_item(crate::i18n::t("在访达中显示"))
-                        .icon(IconName::FolderOpen)
-                        .clicked()
-                    {
-                        if let Some(path) = &repo.local_path {
-                            std::process::Command::new("open")
-                                .arg("-R")
-                                .arg(path)
-                                .spawn()
-                                .ok();
-                        }
-                    }
-                    if ui
-                        .menu_item(crate::i18n::t("用 VS Code 打开"))
-                        .icon(IconName::Code)
-                        .clicked()
-                    {
-                        if let Some(path) = &repo.local_path {
-                            std::process::Command::new("open")
-                                .arg("-b")
-                                .arg("com.microsoft.VSCode")
-                                .arg(path)
-                                .spawn()
-                                .ok();
-                        }
-                    }
-                    if ui
-                        .menu_item(crate::i18n::t("用 Cursor 打开"))
-                        .icon(IconName::Code)
-                        .clicked()
-                    {
-                        if let Some(path) = &repo.local_path {
-                            std::process::Command::new("open")
-                                .arg("-b")
-                                .arg("com.todesktop.230313mzl4w4u92")
-                                .arg(path)
-                                .spawn()
-                                .ok();
-                        }
-                    }
-                    if ui
-                        .menu_item(crate::i18n::t("用默认编辑器打开"))
-                        .icon(IconName::FileText)
-                        .clicked()
-                    {
-                        if let Some(path) = &repo.local_path {
-                            std::process::Command::new("open").arg(path).spawn().ok();
-                        }
-                    }
-                    ui.menu_separator();
-                    if ui
-                        .menu_item(crate::i18n::t("在浏览器打开仓库页"))
-                        .icon(IconName::Globe)
-                        .clicked()
-                    {
-                        std::process::Command::new("open")
-                            .arg(&repo.html_url)
-                            .spawn()
-                            .ok();
-                    }
-                });
+                ui.dropdown_menu(&open_with)
+                    .children(|ui| open_with_menu(ui, repo));
             });
 
             // The description, when the provider gave one: the question a
@@ -1101,6 +1108,16 @@ fn render_repo(
                 }
             });
         });
+
+    // The card's context menu, for a cloned repository only: the actions
+    // a right-click asks for ("open with my editor", "show me the folder")
+    // are about the folder that is here, so an uncloned card offers none
+    // rather than items that would do nothing (R8). The same items as the
+    // 打开方式 menu, from one place.
+    if repo.local_path.is_some() {
+        ui.context_menu(&card_clicked.1)
+            .children(|ui| open_with_menu(ui, repo));
+    }
 
     // The card as a whole: browse when it is here, ask about cloning when
     // it is not. A click that landed on one of the buttons above was taken
@@ -2369,6 +2386,125 @@ mod async_refresh_tests {
         assert!(
             app.view.error.is_some(),
             "no config file is reported as an error, not silence"
+        );
+    }
+}
+
+#[cfg(test)]
+mod context_menu_tests {
+    use super::*;
+    use crate::model::{RepoGroup, RepoRow};
+    use cpui::{App, Context, Offscreen, Ui};
+
+    struct Host {
+        view: ReposView,
+    }
+    impl App for Host {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            let _ = render(ui, &mut self.view, None, None);
+        }
+    }
+
+    fn row(local: Option<std::path::PathBuf>) -> RepoRow {
+        RepoRow {
+            full_name: "acme/app".to_string(),
+            private: false,
+            clone_url: "https://example.com/acme/app.git".to_string(),
+            ssh_url: String::new(),
+            html_url: "https://example.com/acme/app".to_string(),
+            updated_at: String::new(),
+            description: String::new(),
+            fork: false,
+            archived: false,
+            local_path: local,
+        }
+    }
+
+    fn view_with(local: Option<std::path::PathBuf>) -> Host {
+        let mut view = ReposView::default();
+        view.state.groups = vec![RepoGroup {
+            account: "Acct".to_string(),
+            provider: "github".to_string(),
+            repos: vec![row(local)],
+        }];
+        view.state.listed = true;
+        Host { view }
+    }
+
+    /// Every piece of text on the drawn frame, joined.
+    fn text_of(ctx: &Context) -> String {
+        ctx.accessibility()
+            .nodes
+            .iter()
+            .map(|(_, node)| node)
+            .filter_map(|node| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join("")
+    }
+
+    /// A secondary press at the middle of the card, then the frame that
+    /// follows it: the two frames the popup needs to open.
+    fn right_click_card(ctx: &mut Context, target: &mut Offscreen, app: &mut Host) {
+        let node = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.bounds()
+                    .is_some_and(|bounds| bounds.x0 >= 0.0 && bounds.y0 >= 0.0)
+                    && (node.value() == Some("acme/app") || node.label() == Some("acme/app"))
+            })
+            .map(|(_, node)| node.clone())
+            .unwrap_or_else(|| panic!("the acme/app card is on screen"));
+        let bounds = node.bounds().expect("the card has bounds");
+        let at = (
+            (bounds.x0 + bounds.x1) as f32 / 2.0,
+            (bounds.y0 + bounds.y1) as f32 / 2.0,
+        );
+        ctx.input.pointer = Some(at);
+        ctx.input.secondary = true;
+        ctx.frame(target, app);
+        ctx.input.secondary = false;
+        ctx.frame(target, app);
+    }
+
+    /// A cloned card's context menu offers the open-with actions: the
+    /// folder is here, so "open with my editor" and "show me the folder"
+    /// are the questions a right-click asks.
+    #[test]
+    fn a_cloned_card_right_click_offers_open_with_and_finder() {
+        let mut app = view_with(Some(std::path::PathBuf::from("/tmp/acme-app")));
+        let mut ctx = Context::new(crate::theme::kova());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        ctx.frame(&mut target, &mut app);
+        right_click_card(&mut ctx, &mut target, &mut app);
+
+        let text = text_of(&ctx);
+        assert!(
+            text.contains("在访达中显示"),
+            "the Finder action must be offered: {text}"
+        );
+        assert!(
+            text.contains("用 VS Code 打开"),
+            "the open-with actions must be offered: {text}"
+        );
+    }
+
+    /// An uncloned card has no context menu: the actions it would hold are
+    /// about a folder that is not here, and items that do nothing are
+    /// worse than no menu (R8).
+    #[test]
+    fn an_uncloned_card_right_click_offers_nothing() {
+        let mut app = view_with(None);
+        let mut ctx = Context::new(crate::theme::kova());
+        let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
+        ctx.frame(&mut target, &mut app);
+        right_click_card(&mut ctx, &mut target, &mut app);
+
+        let text = text_of(&ctx);
+        assert!(
+            !text.contains("在访达中显示"),
+            "there is no folder to reveal, so no menu: {text}"
         );
     }
 }
