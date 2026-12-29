@@ -129,7 +129,7 @@ pub fn t(zh: &'static str) -> &'static str {
 
 /// Translates into `lang` regardless of the current UI language (pure:
 /// used by tests that must not race with other tests' UI frames).
-pub(crate) fn translated(lang: Lang, zh: &'static str) -> &'static str {
+pub(crate) fn translated(lang: Lang, zh: &str) -> &str {
     let (en, tw) = match zh {
         "** 只能作为一个路径段使用" => ("** can only be used as a single path segment", "** 只能作為一個路徑段使用"),
         "0 行匹配" => ("0 matching lines", "0 行匹配"),

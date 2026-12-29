@@ -162,11 +162,15 @@ fn account_problem(problem: &str) -> Option<String> {
 /// screen: the one the panel is talking about and the one inside the
 /// message. So the account is taken off the front and the panel says it
 /// once (R8).
-pub fn repos_error(message: &str) -> String {
-    // The library's messages all start with the account's name and a colon.
-    let rest = match message.split_once(": ") {
-        Some((_account, rest)) => rest,
-        None => message,
+pub fn repos_error(account: &str, message: &str) -> String {
+    // The library's errors always start with the account's name and a
+    // colon (every ReposError Display does); this GUI's own GitLab errors
+    // never do -- they are already-localized sentences from the i18n
+    // table, produced with `fill` so they are not keys it can match. The
+    // prefix is the honest way to tell whose sentence this is.
+    let rest = match message.strip_prefix(&format!("{account}: ")) {
+        Some(rest) => rest,
+        None => return message.to_string(),
     };
 
     // The library's messages name the program: "gh could not list
@@ -367,7 +371,8 @@ mod tests {
         ];
 
         for message in messages {
-            let chinese = repos_error(message);
+            let (account, _) = message.split_once(": ").unwrap();
+            let chinese = repos_error(account, message);
             assert!(
                 chinese.chars().any(|c| c > '\u{7f}'),
                 "the message must be in Chinese: {chinese}"
@@ -384,7 +389,10 @@ mod tests {
     /// A provider's own words are kept: they say what went wrong.
     #[test]
     fn what_the_provider_said_is_kept() {
-        let chinese = repos_error("Personal: gh could not list repositories: bad credentials");
+        let chinese = repos_error(
+            "Personal",
+            "gh could not list repositories: bad credentials",
+        );
 
         assert!(
             chinese.contains("bad credentials"),
@@ -395,12 +403,31 @@ mod tests {
     /// A message nobody has translated says only that something was wrong.
     #[test]
     fn an_unknown_repos_message_is_not_half_translated() {
-        let chinese = repos_error("something nobody has seen before");
+        // A library error nobody has translated still folds into the
+        // generic label: half-translating a sentence we do not understand
+        // would say something else (R8). A sentence without the account
+        // prefix cannot come from the library at all.
+        let chinese = repos_error("Personal", "Personal: something nobody has seen before");
 
         assert_eq!(
             chinese, "列出仓库失败",
             "a message we do not understand must not be guessed at"
         );
+    }
+
+    /// The GitLab listing's errors are this GUI's own sentences, already
+    /// localized; the reason (the status code, the missing credential)
+    /// must reach the screen instead of a label that says nothing.
+    #[test]
+    fn a_gitlab_error_keeps_its_reason_instead_of_the_generic_label() {
+        let messages = [
+            "GitLab API \u{8ba4}\u{8bc1}\u{5931}\u{8d25}\u{ff1a}\u{8bf7}\u{786e}\u{8ba4} Access Token \u{6709}\u{6548}\u{4e14} scope \u{542b} api\u{ff08}HTTP 401\u{ff09}",
+            "GitLab\u{ff1a}\u{6ca1}\u{6709}\u{94a5}\u{5319}\u{4e32}\u{51ed}\u{636e}\u{ff0c}\u{8bf7}\u{5728}\u{8d26}\u{53f7}\u{5bf9}\u{8bdd}\u{6846}\u{7684} HTTP \u{51ed}\u{636e}\u{91cc}\u{4fdd}\u{5b58}\u{7528}\u{6237}\u{540d}\u{548c} \u{4e2a}\u{4eba} Access Token\u{ff08}scope api\u{ff09}",
+        ];
+        for message in messages {
+            let shown = repos_error("\u{516c}\u{53f8}", message);
+            assert_eq!(shown, message, "the reason must survive: {shown}");
+        }
     }
 
     /// A message nobody has translated says only that something was wrong.

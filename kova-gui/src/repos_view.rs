@@ -304,7 +304,7 @@ pub fn render(
         for (account, message) in &view.state.failures {
             ui.alert(format!(
                 "{account}：{}",
-                crate::messages::repos_error(message)
+                crate::messages::repos_error(account, message)
             ))
             .danger();
         }

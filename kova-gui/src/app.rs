@@ -1323,7 +1323,7 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut KovaApp) {
                 ui.alert(format!(
                     "{}：{}",
                     account,
-                    crate::messages::repos_error(message)
+                    crate::messages::repos_error(account, message)
                 ))
                 .danger();
             }
