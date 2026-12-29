@@ -1320,15 +1320,16 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut KovaApp) {
             // not swallowed (a GitLab token/scope error used to vanish and
             // leave an empty list).
             for (account, message) in &app.repos.state.failures {
-                ui.alert(format!(
-                    "{}：{}",
-                    account,
-                    crate::messages::repos_error(account, message)
-                ))
-                .danger();
+                crate::widgets::error_banner(
+                    ui,
+                    format!(
+                        "{account}：{}",
+                        crate::messages::repos_error(account, message)
+                    ),
+                );
             }
             if let Some(error) = &app.repos.error {
-                ui.alert(error.clone()).danger();
+                crate::widgets::error_banner(ui, error.clone());
             }
 
             // The list, scrolling: the repositories in the shared order

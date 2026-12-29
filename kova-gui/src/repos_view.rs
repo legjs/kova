@@ -302,11 +302,13 @@ pub fn render(
         // others do not exist, and a silent account is the failure this
         // project exists to prevent (R8).
         for (account, message) in &view.state.failures {
-            ui.alert(format!(
-                "{account}：{}",
-                crate::messages::repos_error(account, message)
-            ))
-            .danger();
+            crate::widgets::error_banner(
+                ui,
+                format!(
+                    "{account}：{}",
+                    crate::messages::repos_error(account, message)
+                ),
+            );
         }
 
         if let Some(path) = render_repositories(ui, view, &theme, config_file, waker) {
@@ -424,7 +426,7 @@ fn render_toolbar(
         }
 
         if let Some(error) = &view.error {
-            ui.alert(error.clone()).danger();
+            crate::widgets::error_banner(ui, error.clone());
         }
     });
     let _ = theme;

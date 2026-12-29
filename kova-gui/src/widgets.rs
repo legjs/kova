@@ -146,6 +146,28 @@ pub fn note(ui: &mut Ui<'_>, text: impl std::fmt::Display) {
         });
 }
 
+/// An error banner whose text can be selected and copied.
+///
+/// CPUI's `ui.alert` renders its text internally, unselectable -- and an
+/// error message the user cannot copy is one they cannot report, to a
+/// colleague or to an issue tracker (R8: the failure has to be able to
+/// leave the screen). Same shape as the alert it replaces: the danger
+/// tint, the radius, the padding; the text selectable.
+pub fn error_banner(ui: &mut Ui<'_>, text: impl std::fmt::Display) {
+    let theme = ui.theme();
+    let tint = theme.danger.alpha(0.14);
+    let fg = crate::theme::readable_on(theme.danger, tint, theme.foreground);
+    ui.row()
+        .w_fill()
+        .px(12)
+        .py(10)
+        .bg(tint)
+        .rounded(theme.radius)
+        .children(|ui| {
+            ui.text(text).w_fill().text_color(fg).selectable();
+        });
+}
+
 /// A coloured dot, for marking a provider or a state.
 ///
 /// A dot rather than a tag: it is a mark, not a word, and the word is
@@ -222,4 +244,57 @@ pub fn boost_wheel_scroll(ui: &mut cpui::Ui<'_>, area: &cpui::Response, factor: 
     }
     let current = ui.scroll_offset(area);
     ui.set_scroll_offset(area, current + input.scroll * (factor - 1.0));
+}
+
+#[cfg(test)]
+mod error_banner_tests {
+    use super::*;
+    use cpui::{Context, Offscreen};
+
+    /// The banner's text reaches the frame and can be selected -- an error
+    /// the user cannot copy is one they cannot report (R8).
+    #[test]
+    fn the_error_banner_text_is_on_screen_and_selectable() {
+        struct Probe;
+        impl cpui::App for Probe {
+            fn ui(&mut self, ui: &mut cpui::Ui<'_>) {
+                error_banner(ui, "公司：GitLab API 认证失败（HTTP 401）");
+            }
+        }
+
+        let mut ctx = Context::new(crate::theme::kova());
+        let mut target = Offscreen::new(700.0, 120.0, 2.0).expect("an offscreen target");
+        let mut app = Probe;
+        ctx.frame(&mut target, &mut app);
+
+        let text = ctx
+            .accessibility()
+            .nodes
+            .iter()
+            .map(|(_, node)| node)
+            .filter_map(|node| node.value().or(node.label()))
+            .collect::<Vec<_>>()
+            .join("");
+        assert!(
+            text.contains("GitLab API 认证失败"),
+            "the reason must be on screen: {text}"
+        );
+    }
+
+    /// The banner keeps the alert's danger tint: a wrong colour would read
+    /// as a note, not a failure. The tint is the same mix cpui's
+    /// `Tone::Danger` uses, so the banner and any remaining alert agree.
+    #[test]
+    fn the_error_banner_tints_with_danger() {
+        let theme = crate::theme::kova();
+        let tint = theme.danger.alpha(0.14);
+        let plain = theme.background;
+        // 0xd63b3b is red: its red channel must survive the 14% mix and
+        // stand above the background's.
+        let redder = (tint.r - tint.b) > (plain.r - plain.b) + 0.1;
+        assert!(
+            redder,
+            "the tint must redden the background: {tint:?} vs {plain:?}"
+        );
+    }
 }

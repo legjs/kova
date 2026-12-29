@@ -172,6 +172,32 @@ pub fn fonts() -> FontSet {
     fonts
 }
 
+/// `text`, moved toward `foreground` until it reads on `background` at the
+/// 4.5:1 contrast WCAG asks of body text -- cpui's own `readable`, which is
+/// `pub(crate)` there, restated here for the selectable error banner.
+pub fn readable_on(text: Color, background: Color, foreground: Color) -> Color {
+    (0..=10)
+        .map(|step| text.mix(foreground, step as f32 / 10.0))
+        .find(|&c| contrast_ratio(c, background) >= 4.5)
+        .unwrap_or(foreground)
+}
+
+/// WCAG contrast ratio. Rec. 709 relative luminance, gamma-encoded.
+fn contrast_ratio(a: Color, b: Color) -> f32 {
+    fn relative(c: Color) -> f32 {
+        let channel = |v: f32| {
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
+    }
+    let (a, b) = (relative(a), relative(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
 #[cfg(test)]
 mod tests {
     /// The hover row is theme-aware: light grey in the light theme, a
