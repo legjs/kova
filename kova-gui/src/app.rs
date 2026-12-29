@@ -1499,6 +1499,24 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut KovaApp) {
                 });
             crate::widgets::boost_wheel_scroll(ui, &list_pane.1, 3.0);
 
+            // The status bar: the running states in one place, at the
+            // sidebar's foot. A clone's progress line is longer than a row
+            // is wide, and a switch that looked frozen was the refresh's
+            // other half -- both live here now, where neither is truncated
+            // and neither is missed (R8).
+            if let Some(status) = sidebar_status(app) {
+                ui.row()
+                    .w_fill()
+                    .px(8)
+                    .py(6)
+                    .gap(8)
+                    .items_center()
+                    .children(|ui| {
+                        ui.spinner().size(11.0);
+                        ui.text(status).muted().text_size(11.0).truncate();
+                    });
+            }
+
             // The account, at the foot: the switchable identity this tool
             // exists for, where the reference design puts the user. The
             // avatar is the provider's mark; the menu switches accounts,
@@ -1511,6 +1529,25 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut KovaApp) {
 /// The account at the sidebar's foot: the avatar, the name, and the menu
 /// that switches -- one identity at a time, because one listing is one
 /// account's view of the world (R9).
+/// What the sidebar's status bar says, or `None` when nothing runs.
+///
+/// One line for the running states, in the order a user waits in them:
+/// the clone first (it ends in a repository opening), the refresh
+/// second (it ends in a list). Nothing running hides the bar -- a bar
+/// that always said "空闲" would be noise the eye learns to skip (R8).
+fn sidebar_status(app: &KovaApp) -> Option<String> {
+    if let Some(job) = &app.repos.clone {
+        return Some(crate::i18n::fill(
+            crate::i18n::t("克隆中 · {} · {}"),
+            &[crate::i18n::arg(&job.repo), crate::i18n::arg(&job.progress)],
+        ));
+    }
+    if app.repos.refreshing {
+        return Some(crate::i18n::t("正在刷新仓库列表…").to_string());
+    }
+    None
+}
+
 fn render_account(ui: &mut Ui<'_>, app: &mut KovaApp) {
     let theme = ui.theme();
 
@@ -3686,5 +3723,33 @@ mod sidebar_context_menu_tests {
                 "the menu must follow the folder: {text}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod sidebar_status_tests {
+    use super::*;
+
+    /// The bar says what runs, in the order a user waits in it: the clone
+    /// first, the refresh second, nothing when idle.
+    #[test]
+    fn the_status_bar_follows_what_runs() {
+        let mut app = KovaApp::with_accounts_path(None);
+        assert_eq!(sidebar_status(&app), None, "idle hides the bar");
+
+        app.repos.refreshing = true;
+        assert_eq!(
+            sidebar_status(&app).as_deref(),
+            Some("正在刷新仓库列表…"),
+            "the refresh is the second thing waited for"
+        );
+
+        app.repos.clone = Some(repos_view::CloneJob::for_tests(
+            "acme/app",
+            "remote: Compressing objects",
+        ));
+        let status = sidebar_status(&app).expect("the clone is the first thing waited for");
+        assert!(status.contains("acme/app"), "{status}");
+        assert!(status.contains("Compressing"), "{status}");
     }
 }

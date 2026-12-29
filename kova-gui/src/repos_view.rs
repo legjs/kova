@@ -62,6 +62,20 @@ pub struct CloneJob {
     receiver: std::sync::mpsc::Receiver<CloneEvent>,
 }
 
+impl CloneJob {
+    /// A job with no worker behind it, for tests that only read its state.
+    #[cfg(test)]
+    pub fn for_tests(repo: &str, progress: &str) -> CloneJob {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        drop(sender);
+        CloneJob {
+            repo: repo.to_string(),
+            progress: progress.to_string(),
+            receiver,
+        }
+    }
+}
+
 /// The repos panel's state.
 ///
 /// The listing is not held here: it is fetched when the user asks for it and
