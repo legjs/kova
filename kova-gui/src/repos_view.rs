@@ -891,6 +891,13 @@ fn render_repositories(
 /// drift apart (R8). Every item is about the folder that is here; the
 /// browser item is about the server's page for it.
 pub(crate) fn open_with_menu(ui: &mut Ui<'_>, repo: &model::RepoRow) {
+    // The folder items need the folder: an uncloned repository offers
+    // none of them rather than items that would do nothing (R8). The
+    // browser item is about the server's page, which exists either way.
+    let Some(_path) = &repo.local_path else {
+        browser_item(ui, repo);
+        return;
+    };
     if ui
         .menu_item(crate::i18n::t("在终端打开"))
         .icon(IconName::Terminal)
@@ -941,6 +948,13 @@ pub(crate) fn open_with_menu(ui: &mut Ui<'_>, repo: &model::RepoRow) {
         }
     }
     ui.menu_separator();
+    browser_item(ui, repo);
+}
+
+/// The server's page for the repository: the one action that is about
+/// the server rather than the folder, so it is offered for an uncloned
+/// repository too.
+fn browser_item(ui: &mut Ui<'_>, repo: &model::RepoRow) {
     if ui
         .menu_item(crate::i18n::t("在浏览器打开仓库页"))
         .icon(IconName::Globe)
@@ -1113,10 +1127,8 @@ fn render_repo(
     // are about the folder that is here, so an uncloned card offers none
     // rather than items that would do nothing (R8). The same items as the
     // 打开方式 menu, from one place.
-    if repo.local_path.is_some() {
-        ui.context_menu(&card_clicked.1)
-            .children(|ui| open_with_menu(ui, repo));
-    }
+    ui.context_menu(&card_clicked.1)
+        .children(|ui| open_with_menu(ui, repo));
 
     // The card as a whole: browse when it is here, ask about cloning when
     // it is not. A click that landed on one of the buttons above was taken
@@ -2496,11 +2508,11 @@ mod context_menu_tests {
         );
     }
 
-    /// An uncloned card has no context menu: the actions it would hold are
-    /// about a folder that is not here, and items that do nothing are
-    /// worse than no menu (R8).
+    /// An uncloned card's menu holds the server's page and none of the
+    /// folder actions: there is no folder to reveal or open with, and
+    /// items that do nothing are worse than no items (R8).
     #[test]
-    fn an_uncloned_card_right_click_offers_nothing() {
+    fn an_uncloned_card_right_click_offers_the_server_page_only() {
         let mut app = view_with(None);
         let mut ctx = Context::new(crate::theme::kova());
         let mut target = Offscreen::new(1000.0, 700.0, 1.0).expect("an offscreen target");
@@ -2509,8 +2521,12 @@ mod context_menu_tests {
 
         let text = text_of(&ctx);
         assert!(
+            text.contains("在浏览器打开仓库页"),
+            "the server's page exists whether or not the folder does: {text}"
+        );
+        assert!(
             !text.contains("在访达中显示"),
-            "there is no folder to reveal, so no menu: {text}"
+            "there is no folder to reveal: {text}"
         );
     }
 }

@@ -1456,16 +1456,12 @@ fn render_sidebar(ui: &mut Ui<'_>, app: &mut KovaApp) {
                                 row.1.rect(),
                             );
                             // The row's context menu, the same items as a
-                            // card's: a right-click asks about the folder
-                            // that is here, and the sidebar's list is where
-                            // the user is looking when it asks. Cloned rows
-                            // only -- an uncloned row has no folder to open
-                            // or reveal, and items that do nothing are
-                            // worse than no menu (R8).
-                            if repo.local_path.is_some() {
-                                ui.context_menu(&row.1)
-                                    .children(|ui| repos_view::open_with_menu(ui, repo));
-                            }
+                            // card's: the folder actions when the folder
+                            // is here, and the server's page always -- the
+                            // sidebar's list is where the user is looking
+                            // when a right-click asks.
+                            ui.context_menu(&row.1)
+                                .children(|ui| repos_view::open_with_menu(ui, repo));
                             if row.1.clicked() {
                                 if let Some(path) = repo.local_path.clone() {
                                     app.files.open(&path);
@@ -3702,11 +3698,12 @@ mod sidebar_context_menu_tests {
         ctx.frame(target, app);
     }
 
-    /// A cloned sidebar row right-click offers the open-with actions; an
-    /// uncloned one offers nothing rather than items that do nothing (R8).
+    /// A cloned sidebar row right-click offers the folder actions; an
+    /// uncloned one offers the server's page and none of the folder
+    /// items, which would do nothing (R8).
     #[test]
     fn the_sidebar_row_context_menu_follows_the_folder() {
-        for (local, expect_menu) in [
+        for (local, expect_folder_items) in [
             (Some(std::path::PathBuf::from("/tmp/acme-app")), true),
             (None, false),
         ] {
@@ -3719,8 +3716,12 @@ mod sidebar_context_menu_tests {
             let text = text_of(&ctx);
             assert_eq!(
                 text.contains("在访达中显示"),
-                expect_menu,
-                "the menu must follow the folder: {text}"
+                expect_folder_items,
+                "the folder items must follow the folder: {text}"
+            );
+            assert!(
+                text.contains("在浏览器打开仓库页"),
+                "the server's page is offered either way: {text}"
             );
         }
     }
