@@ -582,8 +582,8 @@ fn check_scope(scope: &Scope, env: &BTreeMap<String, String>, findings: &mut Vec
                 Level::Info,
                 "scope",
                 crate::cli_i18n::tf(
-                    "no shims are installed in {}; kova's wrappers are not on PATH",
-                    "{} 中没有安装 shim；kova 的包装器不在 PATH 上",
+                    "no gh/tea wrappers are installed in {}; run `kova init --write` if you want gh and tea to go through kova",
+                    "{} 里没有安装 gh/tea 包装器；如果想让 gh 和 tea 经过 kova，运行 `kova init --write`",
                     &[&shims.display()],
                 ),
             ));
@@ -597,8 +597,8 @@ fn check_scope(scope: &Scope, env: &BTreeMap<String, String>, findings: &mut Vec
                 Level::Problem,
                 "scope",
                 crate::cli_i18n::tf(
-                    "shims are installed in {}, but that directory is not on PATH; every invocation bypasses kova. Open a new shell, or source your shell rc file (`~/.zshrc` / `~/.bashrc`), so the PATH line takes effect",
-                    "{} 中已安装 shim，但这个目录不在 PATH 上；每次调用都会绕过 kova。请打开新 shell，或运行 `source` 你的 shell rc 文件（`~/.zshrc` / `~/.bashrc`），让 PATH 行生效",
+                    "kova's gh/tea wrappers are installed in {}, but this terminal cannot see them (they are not in its PATH). In this terminal, gh and tea run without kova and use whatever account is logged in by default. Open a new terminal window, or run `source ~/.zshrc` (or `~/.bashrc`), and this goes away",
+                    "kova 的 gh/tea 包装器装在 {}，但这个终端看不到它们（不在它的 PATH 里）。在这个终端里 gh 和 tea 不经过 kova，用的是默认登录的账号。开一个新终端窗口，或运行 `source ~/.zshrc`（或 `~/.bashrc`），这条就会消失",
                     &[&shims.display()],
                 ),
             )),
@@ -607,8 +607,8 @@ fn check_scope(scope: &Scope, env: &BTreeMap<String, String>, findings: &mut Vec
                 Level::Warn,
                 "scope",
                 crate::cli_i18n::tf(
-                    "{} is on PATH but not first (position {}); an earlier directory answers first",
-                    "{} 在 PATH 上但不是第一项（第 {} 项）；排在前面的目录会先被找到",
+                    "{} is on PATH but sits at position {}; another directory's gh/tea is found before kova's",
+                    "{} 在 PATH 里但排第 {} 位；别的目录里的 gh/tea 会先被找到，轮不到 kova 的",
                     &[&shims.display(), &(index + 1)],
                 ),
             )),
@@ -632,8 +632,8 @@ fn check_scope(scope: &Scope, env: &BTreeMap<String, String>, findings: &mut Vec
                         Level::Problem,
                         "scope",
                         crate::cli_i18n::tf(
-                            "{} resolves to {}, not the shim in {}; the wrapper is shadowed",
-                            "{} 解析到 {}，而不是 {} 中的 shim；包装器被遮蔽了",
+                            "typing {} actually runs {}, not kova's wrapper in {}; an earlier PATH entry wins",
+                            "敲 {} 实际运行的是 {}，不是 kova 装在 {} 里的包装器；PATH 里排在前面的一项抢先了",
                             &[&program, &found.display(), &shims.display()],
                         ),
                     ));
@@ -646,8 +646,8 @@ fn check_scope(scope: &Scope, env: &BTreeMap<String, String>, findings: &mut Vec
         Level::Info,
         "scope",
         crate::cli_i18n::t(
-            "processes launched from a GUI or IDE do not inherit the shell's PATH; use `kova exec` or an absolute path there",
-            "从 GUI 或 IDE 启动的进程不继承 shell 的 PATH；在那里请用 `kova exec` 或绝对路径",
+            "apps and editors (VS Code, this GUI, …) do not load your terminal's PATH, so gh/tea started there skip kova; start them as `kova exec -- gh …`, or from a terminal",
+            "从应用或编辑器（VS Code、本 GUI……）里启动的 gh/tea 不会走 kova，因为它们读不到终端的 PATH；要么用 `kova exec -- gh …` 启动，要么从终端里运行",
         )
         .to_string(),
     ));

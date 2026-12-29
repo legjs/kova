@@ -494,12 +494,14 @@ fn a_fresh_shell_is_told_the_path_line_needs_a_new_shell() {
     );
     let scope_line = text
         .lines()
-        .find(|line| line.contains(&shims.display().to_string()) && line.contains("not on PATH"))
+        .find(|line| {
+            line.contains(&shims.display().to_string()) && line.contains("cannot see them")
+        })
         .unwrap_or_else(|| {
-            panic!("doctor must report the shim directory as not on PATH; got:\n{text}")
+            panic!("doctor must report that this terminal cannot see the wrappers; got:\n{text}")
         });
     assert!(
-        scope_line.contains("new shell")
+        scope_line.contains("new terminal")
             && scope_line.contains("~/.zshrc")
             && scope_line.contains("~/.bashrc"),
         "the problem must say what to do about it, without naming a file the shell may not have: {scope_line}"
@@ -534,7 +536,7 @@ fn doctor_checks_the_shim_directory_init_recorded() {
     );
     assert!(
         text.lines().any(|line| {
-            line.contains(&custom.display().to_string()) && line.contains("not on PATH")
+            line.contains(&custom.display().to_string()) && line.contains("cannot see them")
         }),
         "doctor must check the recorded shim directory, not the default; got:\n{text}"
     );
