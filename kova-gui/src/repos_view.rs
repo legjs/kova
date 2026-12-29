@@ -904,41 +904,26 @@ pub(crate) fn open_with_menu(ui: &mut Ui<'_>, repo: &model::RepoRow) {
                 .ok();
         }
     }
-    if ui
-        .menu_item(crate::i18n::t("用 VS Code 打开"))
-        .icon(IconName::Code)
-        .clicked()
-    {
-        if let Some(path) = &repo.local_path {
-            std::process::Command::new("open")
-                .arg("-b")
-                .arg("com.microsoft.VSCode")
-                .arg(path)
-                .spawn()
-                .ok();
-        }
-    }
-    if ui
-        .menu_item(crate::i18n::t("用 Cursor 打开"))
-        .icon(IconName::Code)
-        .clicked()
-    {
-        if let Some(path) = &repo.local_path {
-            std::process::Command::new("open")
-                .arg("-b")
-                .arg("com.todesktop.230313mzl4w4u92")
-                .arg(path)
-                .spawn()
-                .ok();
-        }
-    }
-    if ui
-        .menu_item(crate::i18n::t("用默认编辑器打开"))
-        .icon(IconName::FileText)
-        .clicked()
-    {
-        if let Some(path) = &repo.local_path {
-            std::process::Command::new("open").arg(path).spawn().ok();
+    // The editors are read from the machine, not named in advance: a
+    // menu item for an app that is not installed is one that does nothing
+    // (R8), and the machine's own list is the honest one.
+    for app in crate::open_with::folder_editors() {
+        if ui
+            .menu_item(crate::i18n::fill(
+                crate::i18n::t("用 {} 打开"),
+                &[crate::i18n::arg(&app.name)],
+            ))
+            .icon(IconName::Code)
+            .clicked()
+        {
+            if let Some(path) = &repo.local_path {
+                std::process::Command::new("open")
+                    .arg("-a")
+                    .arg(&app.path)
+                    .arg(path)
+                    .spawn()
+                    .ok();
+            }
         }
     }
     ui.menu_separator();
@@ -2484,9 +2469,16 @@ mod context_menu_tests {
             text.contains("在访达中显示"),
             "the Finder action must be offered: {text}"
         );
+        // The open-with items are the machine's own editors, so the honest
+        // assertion is that the menu offers the first of them by name.
+        let first = crate::open_with::folder_editors()
+            .first()
+            .expect("the machine has at least one folder editor")
+            .name
+            .clone();
         assert!(
-            text.contains("用 VS Code 打开"),
-            "the open-with actions must be offered: {text}"
+            text.contains(&format!("用 {first} 打开")),
+            "the machine's editors must be offered: {text}"
         );
     }
 

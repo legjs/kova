@@ -32,6 +32,7 @@ pub mod markdown;
 pub mod material_icons;
 pub mod messages;
 pub mod model;
+pub mod open_with;
 pub mod remote_auth;
 pub mod remote_http;
 pub mod remote_repo;

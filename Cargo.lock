@@ -1668,6 +1668,7 @@ dependencies = [
  "kova",
  "objc2 0.6.5",
  "objc2-core-foundation",
+ "plist",
  "reqwest",
  "serde_json",
  "syntect",

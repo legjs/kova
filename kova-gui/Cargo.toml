@@ -33,6 +33,9 @@ serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 toml_edit = "0.22"
 globset = "0.4"
+# Reads each application bundle's Info.plist to find the ones that edit
+# folders: the 打开方式 menu offers what is installed, not a guess.
+plist = "1"
 
 # The menu bar item (Task 10): NSStatusItem/NSMenu are reached through
 # objc2's Objective-C runtime -- CPUI 0.2 has no tray wrapper. macOS only:

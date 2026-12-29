@@ -371,6 +371,7 @@ pub(crate) fn translated(lang: Lang, zh: &str) -> &str {
         "现在由 provider 决定使用哪些环境变量：请删掉这个字段，并写明 `login`（gitea 还要写 `url`）" => ("Which environment variables are used is now decided by provider: delete this field and write `login` (gitea also needs `url`)", "現在由 provider 決定使用哪些環境變量：請刪掉这個字段，並寫明 `login`（gitea 還要寫 `url`）"),
         "用 Cursor 打开" => ("Open with Cursor", "用 Cursor 打開"),
         "用 VS Code 打开" => ("Open with VS Code", "用 VS Code 打開"),
+        "用 {} 打开" => ("Open with {}", "用 {} 打開"),
         "用默认编辑器打开" => ("Open with default editor", "用默認編輯器打開"),
         "由 kova 读写 accounts.toml" => ("accounts.toml is read and written by kova", "由 kova 讀寫 accounts.toml"),
         "界面为中文，CLI 输出为英文" => ("UI language; CLI output stays English", "介面為中文，CLI 輸出為英文"),
